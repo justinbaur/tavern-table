@@ -125,9 +125,13 @@ export async function resolveDeck(
 ): Promise<ResolveResult> {
   const found = new Map<DeckLine, SfCard>();
   const problems: string[] = [];
-  let pending = lines;
   const total = lines.length;
   const report = () => onProgress?.({ done: found.size, total });
+  // Name-only token lines can't use the collection endpoint: "Goblin" or
+  // "Treasure" match ordinary cards or double-faced tokens. Search instead.
+  const isNamedToken = (l: DeckLine) => l.section === 'token' && !l.scryfallId && !(l.set && l.collector);
+  const tokenLines: DeckLine[] = lines.filter(isNamedToken);
+  let pending = lines.filter((l) => !isNamedToken(l));
 
   // Pass 1: exact identifiers. Pass 2: retry misses by name only.
   for (const pass of [0, 1]) {
@@ -142,12 +146,20 @@ export async function resolveDeck(
       chunk.forEach((l, j) => {
         const hit = res.data.find((c) => matches(ids[j], c));
         if (hit) found.set(l, hit);
+        else if (l.section === 'token') tokenLines.push(l); // printing not found: search by name
         else misses.push(l);
       });
       report();
     }
     pending = misses;
     if (!pending.length) break;
+  }
+
+  for (const l of tokenLines) {
+    const c = await findToken(l.name);
+    if (c) found.set(l, c);
+    else problems.push(`Token not found on Scryfall: ${l.source}`);
+    report();
   }
 
   // Pass 3: fuzzy, one at a time (handles typos and odd punctuation).
@@ -173,6 +185,35 @@ export async function resolveDeck(
     else entries.set(key, { defId: c.id, qty: l.qty, section: l.section });
   }
   return { deck: { name, entries: [...entries.values()], defs: [...defs.values()] }, problems };
+}
+
+/**
+ * Find a token by name, e.g. "Treasure", "Goblin 1/1", "Spirit Token 1/1".
+ * Prefers an exact single-faced token, newest printing first.
+ */
+export async function findToken(raw: string): Promise<SfCard | null> {
+  let name = raw.trim().replace(/\s+token$/i, '');
+  const pt = /\s+(\d+|\*)\/(\d+|\*)$/.exec(name);
+  if (pt) name = name.slice(0, pt.index).replace(/\s+token$/i, '');
+  const ptFilter = pt && pt[1] !== '*' && pt[2] !== '*' ? ` pow=${pt[1]} tou=${pt[2]}` : '';
+  const queries = [
+    `!"${name}" (t:token OR t:emblem)${ptFilter}`,
+    `name:"${name}" (t:token OR t:emblem)${ptFilter}`,
+    // helper cards like The Monarch or The Initiative aren't typed as tokens
+    `!"${name}"`,
+  ];
+  for (const q of queries) {
+    try {
+      const res = await sf<{ data: SfCard[] }>(
+        `/cards/search?q=${encodeURIComponent(q)}&include_extras=true&unique=cards&order=released&dir=desc`,
+      );
+      const exact = res.data.filter((c) => norm(c.name) === norm(name));
+      return exact.find((c) => c.layout === 'token' || c.layout === 'emblem') ?? exact[0] ?? res.data[0] ?? null;
+    } catch (e) {
+      if ((e as { status?: number }).status !== 404) throw e;
+    }
+  }
+  return null;
 }
 
 const tokenCache = new Map<string, CardDef[]>();

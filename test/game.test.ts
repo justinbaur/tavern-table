@@ -98,6 +98,21 @@ describe('game start and mulligans', () => {
     expect(engine.state.phase).to.equal('mulligan');
   });
 
+  it('keeps decklist tokens out of the library and offers them to the player', () => {
+    const t = table(2);
+    const d = deck('t');
+    d.defs.push(def('tok-goblin', 'Goblin', 'Token Creature — Goblin', { isToken: true }));
+    d.entries.push({ defId: 'tok-goblin', qty: 1, section: 'token' });
+    t.run(t.ids[0], { type: 'setDeck', deck: d });
+    t.run(t.ids[1], { type: 'setDeck', deck: deck('u') });
+    t.run(t.ids[0], { type: 'start' });
+    const p = t.engine.state.players[t.ids[0]];
+    expect(p.tokens).to.deep.equal(['tok-goblin']);
+    expect(t.engine.state.defs['tok-goblin'].name).to.equal('Goblin');
+    expect(Object.values(t.engine.state.cards).some((c) => c.defId === 'tok-goblin')).to.equal(false);
+    expect(p.zones.library.length + p.zones.hand.length).to.equal(39);
+  });
+
   it('runs a London mulligan with one free mulligan, then starts turn 1', () => {
     const { engine, run, ids } = started(2);
     const [a, b] = ids;
@@ -261,14 +276,39 @@ describe('turns', () => {
     const { engine, run, ids } = playing(2);
     const a = ids.find((id) => id === engine.state.turn.active)!;
     const handBefore = engine.state.players[a].zones.hand.length;
-    run(a, { type: 'nextStep' }); // upkeep -> draw (turn 1, skipped)
+    run(a, { type: 'nextStep' }); // upkeep -> main 1 (turn 1 draw skipped)
     expect(engine.state.players[a].zones.hand.length).to.equal(handBefore);
+    expect(engine.state.turn.step).to.equal('main1');
     run(a, { type: 'passTurn' });
     const b = engine.state.turn.active!;
     const bBefore = engine.state.players[b].zones.hand.length;
-    run(b, { type: 'nextStep' });
-    expect(engine.state.turn.step).to.equal('draw');
+    run(b, { type: 'nextStep' }); // upkeep -> auto draw -> main 1
+    expect(engine.state.turn.step).to.equal('main1');
     expect(engine.state.players[b].zones.hand.length).to.equal(bBefore + 1);
+  });
+
+  it('moves to main 1 when the active player draws in their upkeep', () => {
+    const { engine, run } = playing(3);
+    const a = engine.state.turn.active!;
+    expect(engine.state.turn.step).to.equal('upkeep');
+    const other = engine.state.order.find((id) => id !== a)!;
+    run(other, { type: 'draw', n: 1 }); // someone else drawing doesn't advance
+    expect(engine.state.turn.step).to.equal('upkeep');
+    run(a, { type: 'draw', n: 1 });
+    expect(engine.state.turn.step).to.equal('main1');
+  });
+
+  it('stops at the draw step when auto-draw is off, and drawing there advances', () => {
+    const t = table(3);
+    t.run(t.ids[0], { type: 'settings', settings: { autoDraw: false } });
+    t.ids.forEach((id, i) => t.run(id, { type: 'setDeck', deck: deck(`d${i}`) }));
+    t.run(t.ids[0], { type: 'start' });
+    t.ids.forEach((id) => t.run(id, { type: 'keep' }));
+    const a = t.engine.state.turn.active!;
+    t.run(a, { type: 'nextStep' });
+    expect(t.engine.state.turn.step).to.equal('draw');
+    t.run(a, { type: 'draw', n: 1 });
+    expect(t.engine.state.turn.step).to.equal('main1');
   });
 
   it('skips conceded players', () => {

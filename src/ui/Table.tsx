@@ -174,6 +174,12 @@ export function Table() {
       id="table-viewport"
       ref={ref}
       className="table-viewport"
+      style={{
+        // the plank texture pans and scales with the table
+        ['--wx' as string]: `${camera.x}px`,
+        ['--wy' as string]: `${camera.y}px`,
+        ['--wz' as string]: camera.zoom,
+      }}
       onPointerDownCapture={onPointerDownCapture}
       onPointerDown={onPointerDown}
       onContextMenu={(e) => e.preventDefault()}

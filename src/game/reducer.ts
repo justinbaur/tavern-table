@@ -363,7 +363,7 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
         const main: CardId[] = [];
         for (const e of deck.entries) {
           for (let i = 0; i < e.qty; i++) {
-            if (e.section === 'side') continue;
+            if (e.section === 'side' || e.section === 'token') continue;
             const zone: ZoneName = e.section === 'commander' ? 'command' : e.section === 'planar' ? 'planar' : 'library';
             const c = newInstance(d, e.defId, pid, zone);
             if (zone === 'command') p.zones.command.push(c.id);
@@ -371,6 +371,7 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
             else main.push(c.id);
           }
         }
+        p.tokens = [...new Set(deck.entries.filter((e) => e.section === 'token').map((e) => e.defId))];
         const perm = a.perms[pid];
         if (!perm || perm.length !== main.length) fail('Unresolved start');
         p.zones.library = perm.map((i) => main[i]);
@@ -481,6 +482,10 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
       const p = me();
       const n = drawCards(d, p.id, a.n);
       log(d, actor, t, `${p.name} draws ${cardsPhrase(n)}${n < a.n ? ' — library is empty!' : ''}`, { key: `draw:${p.id}` });
+      // the active player drawing in upkeep/draw is taken as their draw for the turn
+      if (d.phase === 'playing' && d.turn.active === p.id && (d.turn.step === 'upkeep' || d.turn.step === 'draw')) {
+        d.turn.step = 'main1';
+      }
       return;
     }
     case 'mill': {
@@ -691,11 +696,14 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
         return;
       }
       d.turn.step = STEPS[i + 1];
-      if (d.turn.step === 'draw' && d.settings.autoDraw && d.turn.active) {
+      if (d.turn.step === 'draw' && d.turn.active) {
+        // the starting player skips their first draw in a 2-player game
         const skip = d.turn.number === 1 && d.order.length === 2;
-        if (!skip) {
+        if (skip) d.turn.step = 'main1';
+        else if (d.settings.autoDraw) {
           const n = drawCards(d, d.turn.active, 1);
           log(d, d.turn.active, t, `${pname(d, d.turn.active)} draws ${cardsPhrase(n)} for the turn`);
+          d.turn.step = 'main1';
         }
       }
       return;

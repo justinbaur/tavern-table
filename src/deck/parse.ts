@@ -41,7 +41,10 @@ const SECTIONS: Record<string, DeckSection | 'ignore'> = {
   'planar deck': 'planar',
   planechase: 'planar',
   about: 'ignore',
-  tokens: 'ignore',
+  tokens: 'token',
+  token: 'token',
+  'tokens & emblems': 'token',
+  emblems: 'token',
 };
 
 function sectionHeader(line: string): DeckSection | 'ignore' | null {
@@ -133,7 +136,7 @@ function boardToSection(value: string): DeckSection | 'ignore' {
   if (v.includes('commander')) return 'commander';
   if (v.includes('side') || v.includes('maybe') || v.includes('companion')) return 'side';
   if (v.includes('plan')) return 'planar';
-  if (v.includes('token')) return 'ignore';
+  if (v.includes('token') || v.includes('emblem')) return 'token';
   return 'main';
 }
 

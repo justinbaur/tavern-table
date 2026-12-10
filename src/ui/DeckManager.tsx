@@ -12,7 +12,14 @@ export function deckSummary(deck: Deck) {
   const commanders = deck.entries
     .filter((e) => e.section === 'commander')
     .map((e) => deck.defs.find((d) => d.id === e.defId)?.name ?? '?');
-  return { main: count('main'), commander: count('commander'), side: count('side'), planar: count('planar'), commanders };
+  return {
+    main: count('main'),
+    commander: count('commander'),
+    side: count('side'),
+    planar: count('planar'),
+    tokens: deck.entries.filter((e) => e.section === 'token').length,
+    commanders,
+  };
 }
 
 export function DeckManager({ onUse, activeId }: { onUse?: (s: SavedDeck) => void; activeId?: string | null }) {
@@ -67,6 +74,7 @@ export function DeckManager({ onUse, activeId }: { onUse?: (s: SavedDeck) => voi
                   {sum.commanders.length ? sum.commanders.join(' & ') + ' · ' : ''}
                   {sum.main + sum.commander} cards
                   {sum.planar ? ` · ${sum.planar} planes` : ''}
+                  {sum.tokens ? ` · ${sum.tokens} tokens` : ''}
                 </span>
               </div>
               {onUse && (
@@ -102,6 +110,10 @@ Deck
 1 Arcane Signet
 10 Forest
 ...
+
+Tokens
+1 Treasure
+1 Goblin 1/1
 
 Paste a list from ManaBox (Share → Export as Text), Moxfield, Archidekt or Arena.`;
 
@@ -164,7 +176,13 @@ function ImportPanel({ onResolved, onCancel }: { onResolved: (d: Deck, problems:
   );
 }
 
-const SECTION_LABEL: Record<DeckSection, string> = { commander: 'Commander', main: 'Deck', side: 'Sideboard', planar: 'Planes' };
+const SECTION_LABEL: Record<DeckSection, string> = {
+  commander: 'Commander',
+  main: 'Deck',
+  side: 'Sideboard',
+  planar: 'Planes',
+  token: 'Tokens',
+};
 
 function DeckReview({
   deck: initial,
@@ -194,6 +212,9 @@ function DeckReview({
     });
   };
 
+  const removeEntry = (defId: string, section: DeckSection) =>
+    setDeck((d) => ({ ...d, entries: d.entries.filter((e) => !(e.defId === defId && e.section === section)) }));
+
   const bySection = (sec: DeckSection) =>
     deck.entries
       .filter((e) => e.section === sec)
@@ -216,6 +237,7 @@ function DeckReview({
       <p className="muted">
         {sum.commander} commander · {sum.main} in library{sum.side ? ` · ${sum.side} sideboard` : ''}
         {sum.planar ? ` · ${sum.planar} planes` : ''}
+        {sum.tokens ? ` · ${sum.tokens} tokens` : ''}
         {sum.commander > 0 && sum.main + sum.commander !== 100 && <span className="warn"> — Commander decks are usually 100 cards</span>}
       </p>
       {sum.commander === 0 && (
@@ -232,7 +254,7 @@ function DeckReview({
         </details>
       )}
       <div className="review-sections">
-        {(['commander', 'main', 'planar', 'side'] as DeckSection[]).map((sec) => {
+        {(['commander', 'main', 'planar', 'token', 'side'] as DeckSection[]).map((sec) => {
           const rows = bySection(sec);
           if (!rows.length) return null;
           return (
@@ -241,7 +263,7 @@ function DeckReview({
               <ul>
                 {rows.map((r) => (
                   <li key={r.defId} className="review-row">
-                    <span className="qty">{r.qty}</span>
+                    <span className="qty">{sec === 'token' ? '' : r.qty}</span>
                     <span className="thumb">
                       <CardImage def={r.def} />
                     </span>
@@ -258,6 +280,11 @@ function DeckReview({
                     {sec === 'commander' && (
                       <button title="Move to deck" onClick={() => setSection(r.defId, 'commander', 'main')}>
                         ↓
+                      </button>
+                    )}
+                    {sec === 'token' && (
+                      <button title="Remove token" onClick={() => removeEntry(r.defId, 'token')}>
+                        ✕
                       </button>
                     )}
                     {sec === 'side' && (

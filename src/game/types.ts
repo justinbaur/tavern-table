@@ -56,7 +56,8 @@ export interface CardInstance {
   isToken: boolean;
 }
 
-export type DeckSection = 'commander' | 'main' | 'side' | 'planar';
+/** 'token' entries never enter the game as cards; they're offered in the token dialog. */
+export type DeckSection = 'commander' | 'main' | 'side' | 'planar' | 'token';
 
 export interface DeckEntry {
   defId: string;
@@ -82,6 +83,8 @@ export interface Player {
   cmdDamage: Record<PlayerId, number>;
   zones: Record<PileZone, CardId[]>;
   deckName: string | null;
+  /** Token defs listed in the player's imported deck (absent in older saves). */
+  tokens?: string[];
   mulligans: number;
   kept: boolean;
   /** Cards still owed to the library bottom after a London mulligan. */

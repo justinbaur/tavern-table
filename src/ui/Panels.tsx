@@ -216,15 +216,26 @@ export function TokenDialog() {
   const [error, setError] = useState<string | null>(null);
 
   // tokens referenced by cards this player owns
+  // tokens listed in the controller's imported decklist
+  const deckTokens = useMemo(() => {
+    if (!dlg) return [];
+    return (game.players[dlg.controller]?.tokens ?? []).map((id) => game.defs[id]).filter((d): d is CardDef => !!d);
+  }, [dlg, game.players, game.defs]);
+
+  // tokens Scryfall says the controller's cards can make
   const related = useMemo(() => {
     if (!dlg) return [];
     const seen = new Map<string, string>();
+    for (const d of deckTokens) seen.set(d.name, '');
     for (const c of Object.values(game.cards)) {
       if (c.owner !== (dlg.controller === me ? me : dlg.controller)) continue;
       for (const t of game.defs[c.defId]?.tokens ?? []) if (!seen.has(t.name)) seen.set(t.name, t.id);
     }
-    return [...seen].map(([name, id]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
-  }, [dlg, game.cards, game.defs, me]);
+    return [...seen]
+      .filter(([, id]) => id)
+      .map(([name, id]) => ({ id, name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [dlg, game.cards, game.defs, me, deckTokens]);
 
   useEffect(() => {
     if (!dlg) {
@@ -280,9 +291,21 @@ export function TokenDialog() {
           </label>
           <button onClick={close}>✕</button>
         </header>
+        {deckTokens.length > 0 && (
+          <div className="deck-tokens">
+            <span className="muted">Your deck's tokens</span>
+            <div className="token-results">
+              {deckTokens.map((d) => (
+                <button key={d.id} className="token-result" onClick={() => create(d)} title={d.name}>
+                  <CardImage def={d} />
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         {related.length > 0 && (
           <div className="related">
-            <span className="muted">From your deck:</span>
+            <span className="muted">{deckTokens.length ? 'Also made by your cards:' : 'From your deck:'}</span>
             {related.map((t) => (
               <button key={t.id} disabled={busy} onClick={() => createRelated(t.id)}>
                 {t.name}

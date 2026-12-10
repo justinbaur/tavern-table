@@ -10,7 +10,7 @@ A browser-based, peer-to-peer tabletop for **Magic: The Gathering**, built for 1
 - **Built-in Magic actions:**
   - draw, mill, scry, surveil, look at the top N, search your library, shuffle
   - tap/untap, untap all, face-down, transform, counters
-  - tokens (searched on Scryfall, plus the tokens your deck makes), token copies
+  - tokens: list them in a `Tokens` section of your decklist (or a "Tokens" board in a CSV) and they show up first in the token dialog. You can also search Scryfall or pick from the tokens your cards make. Token copies too.
   - reveal, discard at random
 - **Light automation:**
   - a turn and step tracker that untaps your permanents when your turn starts and can draw for you in the draw step

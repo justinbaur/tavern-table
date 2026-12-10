@@ -44,6 +44,23 @@ describe('parseText', () => {
   });
 });
 
+describe('token sections', () => {
+  it('reads a Tokens section, including power/toughness descriptors', () => {
+    const { lines } = parseText('Deck\n1 Krenko, Mob Boss\n\nTokens\n1 Goblin 1/1\nTreasure\n1 Clue (TMKM) 18');
+    expect(lines.map((l) => [l.name, l.section, l.set])).to.deep.equal([
+      ['Krenko, Mob Boss', 'main', undefined],
+      ['Goblin 1/1', 'token', undefined],
+      ['Treasure', 'token', undefined],
+      ['Clue', 'token', 'tmkm'],
+    ]);
+  });
+
+  it('maps a CSV "Tokens" board', () => {
+    const csv = 'Name,Set code,Collector number,Quantity,Board\nGoblin,tm19,9,1,Tokens\nSol Ring,c21,263,1,Main';
+    expect(parseManaboxCsv(csv).lines.map((l) => l.section)).to.deep.equal(['token', 'main']);
+  });
+});
+
 describe('parseCsv', () => {
   it('handles quoted commas, escaped quotes and CRLF', () => {
     expect(parseCsv('a,"b, c","say ""hi"""\r\n1,2,3\r\n')).to.deep.equal([
