@@ -3,13 +3,15 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { STEPS, STEP_LABELS, type CardId } from '../game/types';
+import { MAX_DICE, STEPS, STEP_LABELS, type CardId } from '../game/types';
 import { largeImage } from '../deck/scryfall';
 import { dispatch, useStore, type MenuItem } from '../store';
 import { CardBack, CardFace } from './CardFace';
 import { beginCardPointer, useDrag } from './drag';
 import { cardMenu, showMenu } from './menus';
-import { canSee, cardOps } from './ops';
+import { askNumber, canSee, cardOps } from './ops';
+
+const DICE = [4, 6, 8, 10, 12, 20];
 import { hoverCard, useClearHoverOnUnmount } from './PlayerArea';
 
 // ------------------------------------------------------------------ top bar
@@ -39,7 +41,18 @@ export function TopBar() {
 
   const diceMenu = (e: React.MouseEvent) =>
     showMenu(e, [
-      ...[4, 6, 8, 10, 12, 20].map((sides) => ({ label: `Roll d${sides}`, onClick: () => dispatch({ type: 'roll', sides }) })),
+      ...DICE.map((sides) => ({ label: `Roll d${sides}`, onClick: () => dispatch({ type: 'roll', sides }) })),
+      {
+        label: 'Roll several…',
+        submenu: DICE.map((sides) => ({
+          label: `Nd${sides}…`,
+          onClick: () =>
+            askNumber(`How many d${sides}? (max ${MAX_DICE})`, 2, (count) =>
+              dispatch({ type: 'roll', sides, count: Math.min(MAX_DICE, count) }),
+            ),
+        })),
+      },
+      { divider: true, label: '' },
       { label: 'Flip a coin', onClick: () => dispatch({ type: 'coin' }) },
       ...(hasPlanar
         ? [
@@ -277,14 +290,15 @@ export function ContextMenu() {
   const set = useStore((s) => s.set);
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ x: 0, y: 0 });
+  const [flip, setFlip] = useState(false);
 
   useLayoutEffect(() => {
     if (!menu || !ref.current) return;
     const r = ref.current.getBoundingClientRect();
-    setPos({
-      x: Math.min(menu.x, window.innerWidth - r.width - 8),
-      y: Math.min(menu.y, window.innerHeight - r.height - 8),
-    });
+    const x = Math.min(menu.x, window.innerWidth - r.width - 8);
+    setPos({ x, y: Math.min(menu.y, window.innerHeight - r.height - 8) });
+    // open submenus leftwards when there isn't room for one on the right
+    setFlip(x + r.width * 2 + 8 > window.innerWidth);
   }, [menu]);
 
   useEffect(() => {
@@ -298,7 +312,12 @@ export function ContextMenu() {
 
   if (!menu) return null;
   return (
-    <div className="ctx-menu" ref={ref} style={{ left: pos.x, top: pos.y }} onContextMenu={(e) => e.preventDefault()}>
+    <div
+      className={`ctx-menu${flip ? ' flip' : ''}`}
+      ref={ref}
+      style={{ left: pos.x, top: pos.y }}
+      onContextMenu={(e) => e.preventDefault()}
+    >
       <MenuList items={menu.items} close={() => set({ menu: null })} />
     </div>
   );

@@ -60,7 +60,7 @@ export type Action =
   | { type: 'nextStep' }
   | { type: 'passTurn' }
   // ---- shared / random ----
-  | { type: 'roll'; sides: number; result?: number }
+  | { type: 'roll'; sides: number; count?: number; results?: number[] }
   | { type: 'coin'; result?: 'heads' | 'tails' }
   | { type: 'planarRoll'; result?: 'blank' | 'chaos' | 'planeswalk' }
   | { type: 'planeswalk' }

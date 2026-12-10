@@ -119,10 +119,19 @@ export interface LogEntry {
   /** Def ids referenced by the entry, rendered as hoverable thumbnails. */
   cards?: string[];
   kind?: 'chat' | 'system' | 'action';
+  /** Structured outcome of a die roll / coin flip, for the table animation. */
+  roll?: LogRoll;
   /** Rapid repeated changes (life clicks, counters) coalesce on this key. */
   key?: string;
   base?: number;
 }
+
+export type LogRoll =
+  | { kind: 'die'; sides: number; results: number[] }
+  | { kind: 'coin'; results: ('heads' | 'tails')[] }
+  | { kind: 'planar'; results: ('blank' | 'chaos' | 'planeswalk')[] };
+
+export const MAX_DICE = 20;
 
 export interface GameState {
   seq: number;

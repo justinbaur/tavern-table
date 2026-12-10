@@ -19,7 +19,7 @@ A browser-based, peer-to-peer tabletop for **Magic: The Gathering**, built for 1
   - a shared action log with chat
   - undo of your last action
 - **Commander:** command zone, commander tax counter, and per-opponent commander damage, which also reduces life.
-- **Extras:** dice (d4–d20), coin flips, and Planechase (put planes in a `Planes` section of your deck).
+- **Extras:** dice (d4–d20, including several at once, like 3d6), coin flips, and Planechase (put planes in a `Planes` section of your deck). Each roll plays a short animation on every player's screen, then the result stays on the roller's mat for 30 seconds.
 - **Resilience:** the host autosaves the game. Players and the host can refresh and rejoin with the same code.
 
 Hidden information is trust-based: your hand is only drawn on your screen, but a peer with dev tools could inspect the game state. It's meant for friends.

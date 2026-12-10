@@ -350,6 +350,33 @@ describe('host engine', () => {
     expect(() => run(a, { type: 'undo' })).to.throw(/Someone else/);
   });
 
+  it('rolls several dice and records a structured roll in the log', () => {
+    const { engine, run, ids, mirror } = playing();
+    run(ids[0], { type: 'roll', sides: 6, count: 3 });
+    const entry = engine.state.log.at(-1)!;
+    expect(entry.roll?.kind).to.equal('die');
+    const results = entry.roll!.results as number[];
+    expect(results).to.have.length(3);
+    expect(results.every((r) => r >= 1 && r <= 6)).to.equal(true);
+    expect(entry.text).to.contain(`3d6: ${results.join(', ')}`);
+    run(ids[0], { type: 'coin' });
+    expect(engine.state.log.at(-1)!.roll?.kind).to.equal('coin');
+    expect(mirror()).to.deep.equal(engine.state);
+  });
+
+  it('caps dice rolls and rejects oversized results from the wire', () => {
+    const { engine, run, ids } = playing();
+    run(ids[0], { type: 'roll', sides: 20, count: 500 });
+    expect(engine.state.log.at(-1)!.roll!.results).to.have.length(20);
+    const env: ActionEnvelope = {
+      seq: engine.state.seq + 1,
+      actor: ids[0],
+      t: 0,
+      action: { type: 'roll', sides: 6, results: new Array(50).fill(6) },
+    };
+    expect(() => reduce(engine.state, env)).to.throw(ActionError);
+  });
+
   it('rejects malformed shuffle orders from the wire', () => {
     const { engine, ids } = playing();
     const env: ActionEnvelope = { seq: engine.state.seq + 1, actor: ids[0], t: 0, action: { type: 'shuffle', order: ['bogus'] } };

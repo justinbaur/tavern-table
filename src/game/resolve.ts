@@ -3,7 +3,7 @@
 
 import type { Action } from './actions';
 import { CARD_H, CARD_W, MAT, lineY, rowForType, type Rect, type Row } from './geometry';
-import type { CardId, GameState, PlayerId } from './types';
+import { MAX_DICE, type CardId, type GameState, type PlayerId } from './types';
 
 export type Rng = () => number;
 
@@ -46,8 +46,10 @@ export function resolve(s: GameState, a: Action, actor: PlayerId | null, rng: Rn
       return me ? { ...a, order: shuffled([...me.zones.library, ...me.zones.hand], rng) } : a;
     case 'shuffle':
       return me ? { ...a, order: shuffled(me.zones.library, rng) } : a;
-    case 'roll':
-      return { ...a, result: 1 + Math.floor(rng() * a.sides) };
+    case 'roll': {
+      const count = Math.max(1, Math.min(MAX_DICE, Math.floor(a.count ?? 1)));
+      return { ...a, results: Array.from({ length: count }, () => 1 + Math.floor(rng() * a.sides)) };
+    }
     case 'coin':
       return { ...a, result: rng() < 0.5 ? 'heads' : 'tails' };
     case 'planarRoll': {

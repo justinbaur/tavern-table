@@ -3,6 +3,7 @@ import { ContextMenu, ConnectionBanner, DragLayer, HandBar, NumberPromptDialog, 
 import { Home, Room } from './ui/Lobby';
 import { HelpOverlay, LogPanel, PlanarPanel, TokenDialog, ZoneViewer } from './ui/Panels';
 import { Table } from './ui/Table';
+import { DiceOverlay, RollWatcher } from './ui/Dice';
 import { useHotkeys } from './ui/hotkeys';
 
 export function App() {
@@ -50,10 +51,12 @@ function GameScreen() {
           <HandBar />
           <PlanarPanel />
           <ZoneViewer />
+          <DiceOverlay />
           <Preview />
         </div>
         <LogPanel />
       </div>
+      <RollWatcher />
       <DragLayer />
       <TokenDialog />
       <HelpOverlay />

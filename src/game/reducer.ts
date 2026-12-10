@@ -9,6 +9,7 @@ import {
   DEFAULT_SETTINGS,
   HIDDEN_ZONES,
   LOG_LIMIT,
+  MAX_DICE,
   MAX_PLAYERS,
   PLAYER_COLORS,
   STEPS,
@@ -716,18 +717,33 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
 
     // ------------------------------------------------------------ shared
     case 'roll': {
-      if (a.result === undefined) fail('Unresolved roll');
-      log(d, actor, t, `${pname(d, actor)} rolls a d${a.sides}: ${a.result}`, { kind: 'system' });
+      const results = a.results;
+      if (!results?.length || results.length > MAX_DICE || !(a.sides >= 2)) fail('Unresolved roll');
+      const total = results.reduce((n, r) => n + r, 0);
+      const what =
+        results.length === 1
+          ? `a d${a.sides}: ${results[0]}`
+          : `${results.length}d${a.sides}: ${results.join(', ')} (total ${total})`;
+      log(d, actor, t, `${pname(d, actor)} rolls ${what}`, {
+        kind: 'system',
+        roll: { kind: 'die', sides: a.sides, results: [...results] },
+      });
       return;
     }
     case 'coin': {
       if (!a.result) fail('Unresolved coin');
-      log(d, actor, t, `${pname(d, actor)} flips a coin: ${a.result}`, { kind: 'system' });
+      log(d, actor, t, `${pname(d, actor)} flips a coin: ${a.result}`, {
+        kind: 'system',
+        roll: { kind: 'coin', results: [a.result] },
+      });
       return;
     }
     case 'planarRoll': {
       if (!a.result) fail('Unresolved roll');
-      log(d, actor, t, `${pname(d, actor)} rolls the planar die: ${a.result}`, { kind: 'system' });
+      log(d, actor, t, `${pname(d, actor)} rolls the planar die: ${a.result}`, {
+        kind: 'system',
+        roll: { kind: 'planar', results: [a.result] },
+      });
       if (a.result === 'planeswalk') planeswalk(d, actor, t);
       return;
     }

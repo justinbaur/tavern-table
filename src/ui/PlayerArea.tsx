@@ -6,7 +6,9 @@ import { dispatch, useStore } from '../store';
 import { CardBack, CardImage, ptLabel } from './CardFace';
 import { beginCardPointer, useDrag } from './drag';
 import { areaMenu, cardMenu, pileMenu, showMenu } from './menus';
+import { MatRoll } from './Dice';
 import { cardOps, libraryOps, openViewer, targets } from './ops';
+import { manaSymbol } from './symbols';
 
 export function hoverCard(id: CardId | null) {
   const s = useStore.getState();
@@ -126,10 +128,6 @@ function clothBackground(identity: string, seat: string): string {
 const CLOTH_NOISE = `url("data:image/svg+xml,${encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160"><filter id="n"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" stitchTiles="stitch"/><feColorMatrix values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.09 0"/></filter><rect width="100%" height="100%" filter="url(#n)"/></svg>',
 )}")`;
-
-export function manaSymbol(c: string): string {
-  return `https://svgs.scryfall.io/card-symbols/${c}.svg`;
-}
 
 function Watermark({ identity }: { identity: string }) {
   const symbols = identity ? [...identity] : ['C'];
@@ -277,6 +275,7 @@ function LifeZone({ pid, identity }: { pid: PlayerId; identity: string }) {
           ))}
         </div>
       )}
+      <MatRoll pid={pid} />
       <div className="lz-pips">
         {(identity ? [...identity] : ['C']).map((c) => (
           <img key={c} src={manaSymbol(c)} alt={c} draggable={false} />
