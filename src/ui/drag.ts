@@ -1,0 +1,151 @@
+// Pointer-based drag & drop for cards. Drop targets are any element with a
+// `data-drop` attribute:
+//   area:<playerId>          battlefield of that player (position from cursor)
+//   pile:<playerId>:<zone>   a pile (library / graveyard / exile / command)
+//   hand                     the local player's hand (index from cursor x)
+
+import { create } from 'zustand';
+import { areaRects, snap as snapTo } from '../game/geometry';
+import type { CardId, PileZone } from '../game/types';
+import { dispatch, useStore } from '../store';
+
+export interface DragInfo {
+  cards: CardId[];
+  primary: CardId;
+  x: number;
+  y: number;
+  /** Pointer offset inside the primary card, in screen px. */
+  grabX: number;
+  grabY: number;
+  /** Rendered width of the ghost in screen px. */
+  width: number;
+}
+
+export const useDrag = create<{ drag: DragInfo | null }>(() => ({ drag: null }));
+
+const THRESHOLD = 5;
+
+export function beginCardPointer(
+  e: React.PointerEvent,
+  opts: { cards: CardId[]; primary: CardId; onClick?: (e: PointerEvent) => void },
+) {
+  if (e.button !== 0) return;
+  e.stopPropagation();
+  const el = e.currentTarget as HTMLElement;
+  const rect = el.getBoundingClientRect();
+  const startX = e.clientX;
+  const startY = e.clientY;
+  const zoom = useStore.getState().camera.zoom;
+  let active = false;
+
+  const move = (ev: PointerEvent) => {
+    if (!active && Math.hypot(ev.clientX - startX, ev.clientY - startY) < THRESHOLD) return;
+    if (!active) {
+      active = true;
+      document.body.classList.add('dragging');
+      useStore.getState().set({ menu: null });
+    }
+    // ghost is drawn at table scale so it previews the drop size
+    const width = 100 * zoom;
+    const scale = width / rect.width;
+    useDrag.setState({
+      drag: {
+        cards: opts.cards,
+        primary: opts.primary,
+        x: ev.clientX,
+        y: ev.clientY,
+        grabX: (startX - rect.left) * scale,
+        grabY: (startY - rect.top) * scale,
+        width,
+      },
+    });
+  };
+  const up = (ev: PointerEvent) => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', up);
+    window.removeEventListener('pointercancel', cancel);
+    document.body.classList.remove('dragging');
+    const drag = useDrag.getState().drag;
+    useDrag.setState({ drag: null });
+    if (active && drag) drop(ev, drag);
+    else if (!active) opts.onClick?.(ev);
+  };
+  const cancel = () => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', up);
+    window.removeEventListener('pointercancel', cancel);
+    document.body.classList.remove('dragging');
+    useDrag.setState({ drag: null });
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', up);
+  window.addEventListener('pointercancel', cancel);
+}
+
+function drop(ev: PointerEvent, drag: DragInfo) {
+  const s = useStore.getState();
+  const game = s.game;
+  if (!game || !s.me) return;
+  const target = document.elementFromPoint(ev.clientX, ev.clientY)?.closest<HTMLElement>('[data-drop]');
+  const spec = target?.dataset.drop;
+  if (!spec) return;
+  const [kind, a, b] = spec.split(':');
+
+  if (kind === 'area') {
+    const viewport = document.getElementById('table-viewport');
+    if (!viewport) return;
+    const vr = viewport.getBoundingClientRect();
+    const { x: cx, y: cy, zoom } = s.camera;
+    const rect = areaRects(game.order, s.me)[a];
+    if (!rect) return;
+    const wx = (ev.clientX - vr.left - cx) / zoom - rect.x - drag.grabX / zoom;
+    const wy = (ev.clientY - vr.top - cy) / zoom - rect.y - drag.grabY / zoom;
+    const primary = game.cards[drag.primary];
+    const fromField = primary.zone === 'battlefield';
+    const positions = drag.cards.map((id, i) => {
+      const c = game.cards[id];
+      const off =
+        fromField && c.zone === 'battlefield' ? { x: c.x - primary.x, y: c.y - primary.y } : { x: i * 24, y: i * 12 };
+      let x = wx + off.x;
+      let y = wy + off.y;
+      if (s.snap) {
+        x = snapTo(x);
+        y = snapTo(y);
+      }
+      return { x, y };
+    });
+    dispatch({ type: 'move', cards: drag.cards, to: { zone: 'battlefield', controller: a }, positions });
+    return;
+  }
+
+  if (kind === 'pile') {
+    const zone = b as PileZone;
+    const index = zone === 'library' && ev.altKey ? 'bottom' : 'top';
+    dispatch({ type: 'move', cards: drag.cards, to: { zone, index } });
+    clearSelected(drag.cards);
+    return;
+  }
+
+  if (kind === 'hand') {
+    const slots = [...document.querySelectorAll<HTMLElement>('[data-hand-index]')];
+    let index = slots.length;
+    for (const el of slots) {
+      const r = el.getBoundingClientRect();
+      if (ev.clientX < r.left + r.width / 2) {
+        index = Number(el.dataset.handIndex);
+        break;
+      }
+    }
+    // moving within the hand: account for the card's own removal
+    const hand = game.players[s.me].zones.hand;
+    const own = hand.indexOf(drag.primary);
+    if (own >= 0 && own < index) index -= 1;
+    dispatch({ type: 'move', cards: drag.cards, to: { zone: 'hand', index } });
+    clearSelected(drag.cards);
+  }
+}
+
+function clearSelected(ids: CardId[]) {
+  const s = useStore.getState();
+  if (ids.some((id) => s.selection.includes(id))) s.set({ selection: s.selection.filter((id) => !ids.includes(id)) });
+}

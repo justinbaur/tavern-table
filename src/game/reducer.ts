@@ -1,0 +1,752 @@
+// Deterministic reducer: (state, envelope) -> state. Must never use
+// Math.random or Date — randomness and timestamps arrive in the envelope
+// (filled in by the host's resolve step) so every peer computes the same result.
+
+import { produce, type Draft } from 'immer';
+import { ActionError, type Action, type ActionEnvelope, type Dest } from './actions';
+import { clampToPlay, freeSpot, MAT, rowForType } from './geometry';
+import {
+  DEFAULT_SETTINGS,
+  HIDDEN_ZONES,
+  LOG_LIMIT,
+  MAX_PLAYERS,
+  PLAYER_COLORS,
+  STEPS,
+  type CardId,
+  type CardInstance,
+  type GameState,
+  type LogEntry,
+  type PileZone,
+  type Player,
+  type PlayerId,
+  type ZoneName,
+} from './types';
+
+type D = Draft<GameState>;
+
+const COALESCE_MS = 4000;
+
+export function createInitialState(hostClientId: string, hostName: string): GameState {
+  const host = newPlayer('p1', hostClientId, hostName, PLAYER_COLORS[0]);
+  return {
+    seq: 0,
+    phase: 'lobby',
+    hostId: host.id,
+    settings: { ...DEFAULT_SETTINGS },
+    players: { [host.id]: host },
+    order: [host.id],
+    decks: { [host.id]: null },
+    defs: {},
+    cards: {},
+    battlefield: [],
+    planar: { deck: [], active: null },
+    turn: { active: null, number: 0, step: 'untap' },
+    nextId: 2,
+    zTop: 0,
+    log: [],
+  };
+}
+
+function newPlayer(id: PlayerId, clientId: string, name: string, color: string): Player {
+  return {
+    id,
+    clientId,
+    name: name.trim().slice(0, 24) || 'Player',
+    color,
+    life: DEFAULT_SETTINGS.startingLife,
+    counters: {},
+    cmdDamage: {},
+    zones: { library: [], hand: [], graveyard: [], exile: [], command: [] },
+    deckName: null,
+    mulligans: 0,
+    kept: false,
+    toBottom: 0,
+    conceded: false,
+  };
+}
+
+export function reduce(state: GameState, env: ActionEnvelope): GameState {
+  return produce(state, (d) => {
+    d.seq = env.seq;
+    apply(d, env.action, env.actor, env.t);
+  });
+}
+
+// ---------------------------------------------------------------- helpers
+
+function fail(msg: string): never {
+  throw new ActionError(msg);
+}
+
+function player(d: D, id: PlayerId | null): Draft<Player> {
+  const p = id ? d.players[id] : undefined;
+  if (!p) fail('Unknown player');
+  return p;
+}
+
+function card(d: D, id: CardId): Draft<CardInstance> {
+  const c = d.cards[id];
+  if (!c) fail('Unknown card');
+  return c;
+}
+
+function pname(d: D, id: PlayerId | null): string {
+  return (id && d.players[id]?.name) || 'Someone';
+}
+
+export function cardName(s: GameState | D, c: CardInstance): string {
+  const def = s.defs[c.defId];
+  if (!def) return 'a card';
+  if (c.transformed && def.faces[1]) return def.faces[1].name;
+  return def.faces.length > 1 && def.images.length > 1 ? def.faces[0].name : def.name;
+}
+
+function log(d: D, actor: PlayerId | null, t: number, text: string, extra: Partial<LogEntry> = {}) {
+  const last = d.log[d.log.length - 1];
+  if (extra.key && last && last.key === extra.key && last.actor === actor && t - last.t < COALESCE_MS) {
+    Object.assign(last, { text, t, seq: d.seq, cards: extra.cards });
+    return;
+  }
+  d.log.push({ seq: d.seq, t, actor, text, kind: 'action', ...extra });
+  if (d.log.length > LOG_LIMIT) d.log.splice(0, d.log.length - LOG_LIMIT);
+}
+
+function isPublic(zone: ZoneName): boolean {
+  return !HIDDEN_ZONES.includes(zone);
+}
+
+function zoneLabel(d: D, zone: ZoneName, owner: PlayerId, actor: PlayerId | null): string {
+  const label = zone === 'command' ? 'command zone' : zone;
+  if (zone === 'battlefield' || zone === 'planar') return label;
+  return owner === actor ? label : `${pname(d, owner)}'s ${label}`;
+}
+
+function nameList(names: string[]): string {
+  if (names.length <= 1) return names[0] ?? '';
+  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+function cardsPhrase(n: number): string {
+  return n === 1 ? 'a card' : `${n} cards`;
+}
+
+function removeFromZone(d: D, c: Draft<CardInstance>) {
+  const drop = (arr: CardId[]) => {
+    const i = arr.indexOf(c.id);
+    if (i >= 0) arr.splice(i, 1);
+  };
+  if (c.zone === 'battlefield') drop(d.battlefield);
+  else if (c.zone === 'planar') {
+    drop(d.planar.deck);
+    if (d.planar.active === c.id) d.planar.active = null;
+  } else drop(player(d, c.owner).zones[c.zone]);
+}
+
+/**
+ * Where a card lands when it enters without an explicit position: the mat row
+ * matching its type (face-down cards count as creatures), or the token zone.
+ */
+function autoSpot(d: D, c: Draft<CardInstance>, controller: PlayerId): { x: number; y: number } {
+  const def = d.defs[c.defId];
+  const typeLine = c.faceDown ? 'Creature' : (def?.faces[0]?.typeLine ?? def?.typeLine ?? '');
+  const zone = c.isToken ? MAT.tokens : MAT[rowForType(typeLine)];
+  const occupied = d.battlefield
+    .map((id) => d.cards[id])
+    .filter((o) => o && o.id !== c.id && o.controller === controller)
+    .map((o) => ({ x: o.x, y: o.y }));
+  return freeSpot(zone, occupied);
+}
+
+/** Place a card (already removed from its old zone). Returns false if a token ceased to exist. */
+function place(
+  d: D,
+  c: Draft<CardInstance>,
+  to: Dest,
+  pos?: { x: number; y: number },
+  faceDown?: boolean,
+): boolean {
+  const fromBattlefield = c.zone === 'battlefield';
+  if (to.zone === 'battlefield') {
+    if (!d.players[to.controller]) fail('Unknown controller');
+    if (!fromBattlefield) {
+      c.tapped = false;
+      c.counters = {};
+      c.transformed = false;
+      c.faceDown = faceDown ?? false;
+      if (!pos) pos = autoSpot(d, c, to.controller);
+    } else if (faceDown !== undefined) c.faceDown = faceDown;
+    const p = clampToPlay(pos?.x ?? c.x, pos?.y ?? c.y);
+    c.x = p.x;
+    c.y = p.y;
+    c.z = ++d.zTop;
+    c.zone = 'battlefield';
+    c.controller = to.controller;
+    d.battlefield.push(c.id);
+    return true;
+  }
+  if (c.isToken) {
+    delete d.cards[c.id];
+    return false;
+  }
+  c.tapped = false;
+  c.counters = {};
+  c.transformed = false;
+  c.faceDown = to.zone === 'exile' ? (faceDown ?? false) : false;
+  c.controller = c.owner;
+  c.zone = to.zone;
+  const arr = player(d, c.owner).zones[to.zone];
+  const idx = to.index ?? 'top';
+  if (to.zone === 'library') {
+    // library index 0 is the top
+    if (idx === 'top') arr.unshift(c.id);
+    else if (idx === 'bottom') arr.push(c.id);
+    else arr.splice(Math.max(0, Math.min(idx, arr.length)), 0, c.id);
+  } else {
+    // other piles: last element is the top / most recent
+    if (idx === 'top') arr.push(c.id);
+    else if (idx === 'bottom') arr.unshift(c.id);
+    else arr.splice(Math.max(0, Math.min(idx, arr.length)), 0, c.id);
+  }
+  return true;
+}
+
+function takeTop(d: D, pid: PlayerId, n: number): Draft<CardInstance>[] {
+  const lib = player(d, pid).zones.library;
+  return lib.slice(0, Math.max(0, n)).map((id) => card(d, id));
+}
+
+function drawCards(d: D, pid: PlayerId, n: number): number {
+  const cards = takeTop(d, pid, n);
+  for (const c of cards) {
+    removeFromZone(d, c);
+    place(d, c, { zone: 'hand' });
+  }
+  return cards.length;
+}
+
+function assertPermutation(order: CardId[] | undefined, ids: CardId[]): CardId[] {
+  if (!order || order.length !== ids.length) fail('Invalid shuffle order');
+  const set = new Set(ids);
+  if (!order.every((id) => set.delete(id)) || set.size !== 0) fail('Invalid shuffle order');
+  return order;
+}
+
+function nextActive(d: D, from: PlayerId | null): PlayerId | null {
+  const alive = d.order.filter((id) => !d.players[id].conceded);
+  if (alive.length === 0) return null;
+  if (!from) return alive[0];
+  const start = d.order.indexOf(from);
+  for (let i = 1; i <= d.order.length; i++) {
+    const id = d.order[(start + i) % d.order.length];
+    if (!d.players[id].conceded) return id;
+  }
+  return alive[0];
+}
+
+function beginTurn(d: D, pid: PlayerId | null, t: number) {
+  d.turn.active = pid;
+  d.turn.number += 1;
+  d.turn.step = 'untap';
+  if (!pid) return;
+  for (const id of d.battlefield) {
+    const c = d.cards[id];
+    if (c.controller === pid) c.tapped = false;
+  }
+  d.turn.step = 'upkeep';
+  log(d, null, t, `Turn ${d.turn.number}: ${pname(d, pid)}`, { kind: 'system' });
+}
+
+function maybeFinishMulligans(d: D, t: number) {
+  const pending = d.order.some((id) => {
+    const p = d.players[id];
+    return !p.conceded && (!p.kept || p.toBottom > 0);
+  });
+  if (pending || d.phase !== 'mulligan') return;
+  d.phase = 'playing';
+  const first = d.turn.active;
+  d.turn.number = 0;
+  beginTurn(d, first, t);
+}
+
+function newInstance(d: D, defId: string, owner: PlayerId, zone: ZoneName, isToken = false): Draft<CardInstance> {
+  const id = `c${d.nextId++}`;
+  d.cards[id] = {
+    id,
+    defId,
+    owner,
+    controller: owner,
+    zone,
+    tapped: false,
+    faceDown: false,
+    transformed: false,
+    counters: {},
+    x: 0,
+    y: 0,
+    z: 0,
+    isToken,
+  };
+  return d.cards[id];
+}
+
+// ---------------------------------------------------------------- apply
+
+function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
+  const me = () => player(d, actor);
+  const hostOnly = () => {
+    if (actor !== d.hostId) fail('Only the host can do that');
+  };
+  const inLobby = () => {
+    if (d.phase !== 'lobby') fail('The game has already started');
+  };
+
+  switch (a.type) {
+    // ------------------------------------------------------------ lobby
+    case 'join': {
+      inLobby();
+      if (Object.values(d.players).some((p) => p.clientId === a.clientId)) return;
+      if (d.order.length >= MAX_PLAYERS) fail('The table is full');
+      const used = new Set(Object.values(d.players).map((p) => p.color));
+      const color = PLAYER_COLORS.find((c) => !used.has(c)) ?? PLAYER_COLORS[0];
+      const p = newPlayer(`p${d.nextId++}`, a.clientId, a.name, color);
+      p.life = d.settings.startingLife;
+      d.players[p.id] = p;
+      d.order.push(p.id);
+      d.decks[p.id] = null;
+      log(d, null, t, `${p.name} joined the table`, { kind: 'system' });
+      return;
+    }
+    case 'setName': {
+      const p = me();
+      const name = a.name.trim().slice(0, 24);
+      if (!name || name === p.name) return;
+      log(d, null, t, `${p.name} is now ${name}`, { kind: 'system' });
+      p.name = name;
+      return;
+    }
+    case 'setDeck': {
+      inLobby();
+      const p = me();
+      d.decks[p.id] = a.deck;
+      p.deckName = a.deck?.name ?? null;
+      return;
+    }
+    case 'settings': {
+      hostOnly();
+      inLobby();
+      Object.assign(d.settings, a.settings);
+      for (const id of d.order) d.players[id].life = d.settings.startingLife;
+      return;
+    }
+    case 'kick': {
+      hostOnly();
+      inLobby();
+      if (a.player === d.hostId) fail('The host cannot leave their own table');
+      const p = player(d, a.player);
+      delete d.players[a.player];
+      delete d.decks[a.player];
+      d.order = d.order.filter((id) => id !== a.player);
+      log(d, null, t, `${p.name} left the table`, { kind: 'system' });
+      return;
+    }
+    case 'start': {
+      hostOnly();
+      inLobby();
+      const missing = d.order.filter((id) => !d.decks[id]);
+      if (missing.length) fail(`Waiting on a deck from ${nameList(missing.map((id) => pname(d, id)))}`);
+      if (!a.perms || !a.first || !d.players[a.first]) fail('Unresolved start');
+      const planarIds: CardId[] = [];
+      for (const pid of d.order) {
+        const deck = d.decks[pid]!;
+        for (const def of deck.defs) d.defs[def.id] = def;
+        const p = d.players[pid];
+        p.life = d.settings.startingLife;
+        const main: CardId[] = [];
+        for (const e of deck.entries) {
+          for (let i = 0; i < e.qty; i++) {
+            if (e.section === 'side') continue;
+            const zone: ZoneName = e.section === 'commander' ? 'command' : e.section === 'planar' ? 'planar' : 'library';
+            const c = newInstance(d, e.defId, pid, zone);
+            if (zone === 'command') p.zones.command.push(c.id);
+            else if (zone === 'planar') planarIds.push(c.id);
+            else main.push(c.id);
+          }
+        }
+        const perm = a.perms[pid];
+        if (!perm || perm.length !== main.length) fail('Unresolved start');
+        p.zones.library = perm.map((i) => main[i]);
+      }
+      if (planarIds.length) {
+        const perm = a.planarPerm;
+        if (!perm || perm.length !== planarIds.length) fail('Unresolved start');
+        d.planar.deck = perm.map((i) => planarIds[i]);
+      }
+      for (const pid of d.order) drawCards(d, pid, 7);
+      d.phase = 'mulligan';
+      d.turn = { active: a.first, number: 0, step: 'untap' };
+      d.decks = {};
+      log(d, null, t, `The game begins! ${pname(d, a.first)} goes first.`, { kind: 'system' });
+      return;
+    }
+
+    // ------------------------------------------------------------ mulligan
+    case 'mulligan': {
+      const p = me();
+      if (d.phase !== 'mulligan' || p.kept) fail('You cannot mulligan now');
+      const all = [...p.zones.library, ...p.zones.hand];
+      const order = assertPermutation(a.order, all);
+      for (const id of p.zones.hand) d.cards[id].zone = 'library';
+      p.zones.hand = [];
+      p.zones.library = [...order];
+      drawCards(d, p.id, 7);
+      p.mulligans += 1;
+      log(d, actor, t, `${p.name} mulligans (${p.mulligans})`);
+      return;
+    }
+    case 'keep': {
+      const p = me();
+      if (d.phase !== 'mulligan' || p.kept) fail('You cannot keep now');
+      p.kept = true;
+      p.toBottom = Math.max(0, p.mulligans - (d.settings.freeMulligan ? 1 : 0));
+      log(
+        d,
+        actor,
+        t,
+        p.toBottom ? `${p.name} keeps and will put ${cardsPhrase(p.toBottom)} on the bottom` : `${p.name} keeps ${p.zones.hand.length}`,
+      );
+      maybeFinishMulligans(d, t);
+      return;
+    }
+    case 'bottomCard': {
+      const p = me();
+      if (p.toBottom <= 0) fail('Nothing to put on the bottom');
+      const c = card(d, a.card);
+      if (c.zone !== 'hand' || c.owner !== p.id) fail('That card is not in your hand');
+      removeFromZone(d, c);
+      place(d, c, { zone: 'library', index: 'bottom' });
+      p.toBottom -= 1;
+      if (p.toBottom === 0) log(d, actor, t, `${p.name} finished their mulligan with ${p.zones.hand.length} cards`);
+      maybeFinishMulligans(d, t);
+      return;
+    }
+
+    // ------------------------------------------------------------ cards
+    case 'move': {
+      const cards = a.cards.map((id) => card(d, id));
+      if (cards.length === 0) return;
+      const visible: string[] = [];
+      const visibleDefs: string[] = [];
+      let hidden = 0;
+      let gone = 0;
+      let quietReposition = true;
+      const from = cards[0].zone;
+      const fromOwner = cards[0].owner;
+      cards.forEach((c, i) => {
+        const wasBattlefield = c.zone === 'battlefield';
+        const prevController = c.controller;
+        const fromPublic = isPublic(c.zone) && !c.faceDown;
+        const name = cardName(d, c);
+        const defId = c.defId;
+        removeFromZone(d, c);
+        // place() routes non-battlefield destinations to the card's owner
+        const alive = place(d, c, a.to, a.positions?.[i], a.faceDown);
+        const toPublic = alive && isPublic(c.zone) && !c.faceDown;
+        if (!(wasBattlefield && a.to.zone === 'battlefield' && prevController === c.controller)) quietReposition = false;
+        if (!alive) gone++;
+        else if (fromPublic || toPublic) {
+          visible.push(name);
+          visibleDefs.push(defId);
+        } else hidden++;
+      });
+      if (quietReposition) return;
+      const parts = [...visible];
+      if (hidden) parts.push(cardsPhrase(hidden));
+      const who = pname(d, actor);
+      const toLabel =
+        a.to.zone === 'battlefield'
+          ? from === 'battlefield'
+            ? `${pname(d, a.to.controller)}'s control`
+            : a.to.controller === actor
+              ? 'the battlefield'
+              : `the battlefield under ${pname(d, a.to.controller)}'s control`
+          : `${zoneLabel(d, a.to.zone, fromOwner, actor)}${a.to.zone === 'library' ? ` (${typeof a.to.index === 'number' ? `position ${a.to.index + 1}` : (a.to.index ?? 'top')})` : ''}`;
+      if (parts.length) {
+        log(d, actor, t, `${who} moves ${nameList(parts)} from ${zoneLabel(d, from, fromOwner, actor)} to ${toLabel}`, {
+          cards: visibleDefs,
+        });
+      }
+      if (gone) log(d, actor, t, `${gone === 1 ? 'A token' : `${gone} tokens`} left the battlefield and ceased to exist`);
+      return;
+    }
+    case 'draw': {
+      const p = me();
+      const n = drawCards(d, p.id, a.n);
+      log(d, actor, t, `${p.name} draws ${cardsPhrase(n)}${n < a.n ? ' — library is empty!' : ''}`, { key: `draw:${p.id}` });
+      return;
+    }
+    case 'mill': {
+      const p = me();
+      const cards = takeTop(d, p.id, a.n);
+      for (const c of cards) {
+        removeFromZone(d, c);
+        place(d, c, { zone: 'graveyard' });
+      }
+      if (!cards.length) fail('Library is empty');
+      log(d, actor, t, `${p.name} mills ${nameList(cards.map((c) => cardName(d, c)))}`, { cards: cards.map((c) => c.defId) });
+      return;
+    }
+    case 'exileTop': {
+      const p = me();
+      const cards = takeTop(d, p.id, a.n);
+      for (const c of cards) {
+        removeFromZone(d, c);
+        place(d, c, { zone: 'exile' }, undefined, a.faceDown);
+      }
+      if (!cards.length) fail('Library is empty');
+      if (a.faceDown) log(d, actor, t, `${p.name} exiles the top ${cardsPhrase(cards.length)} of their library face down`);
+      else
+        log(d, actor, t, `${p.name} exiles ${nameList(cards.map((c) => cardName(d, c)))} from the top of their library`, {
+          cards: cards.map((c) => c.defId),
+        });
+      return;
+    }
+    case 'shuffle': {
+      const p = me();
+      p.zones.library = [...assertPermutation(a.order, p.zones.library)];
+      log(d, actor, t, `${p.name} shuffles their library`);
+      return;
+    }
+    case 'tap': {
+      const cards = a.cards.map((id) => card(d, id)).filter((c) => c.zone === 'battlefield' && c.tapped !== a.tapped);
+      if (!cards.length) return;
+      cards.forEach((c) => (c.tapped = a.tapped));
+      const names = cards.map((c) => (c.faceDown ? 'a face-down card' : cardName(d, c)));
+      log(d, actor, t, `${pname(d, actor)} ${a.tapped ? 'taps' : 'untaps'} ${nameList(names)}`, {
+        cards: cards.filter((c) => !c.faceDown).map((c) => c.defId),
+      });
+      return;
+    }
+    case 'untapAll': {
+      const p = me();
+      for (const id of d.battlefield) {
+        const c = d.cards[id];
+        if (c.controller === p.id) c.tapped = false;
+      }
+      log(d, actor, t, `${p.name} untaps all their permanents`);
+      return;
+    }
+    case 'flip': {
+      for (const id of a.cards) {
+        const c = card(d, id);
+        if (c.zone !== 'battlefield' && c.zone !== 'exile') continue;
+        c.faceDown = !c.faceDown;
+        log(d, actor, t, c.faceDown ? `${pname(d, actor)} turns a card face down` : `${pname(d, actor)} turns ${cardName(d, c)} face up`, {
+          cards: c.faceDown ? undefined : [c.defId],
+        });
+      }
+      return;
+    }
+    case 'transform': {
+      for (const id of a.cards) {
+        const c = card(d, id);
+        const def = d.defs[c.defId];
+        if (!def || (def.faces.length < 2 && !def.rotateOnTransform)) continue;
+        c.transformed = !c.transformed;
+        log(d, actor, t, `${pname(d, actor)} transforms ${def.faces[c.transformed ? 0 : 1]?.name ?? def.name} into ${cardName(d, c)}`, {
+          cards: [c.defId],
+        });
+      }
+      return;
+    }
+    case 'counter': {
+      const cards = a.cards.map((id) => card(d, id));
+      for (const c of cards) {
+        const next = Math.max(0, (c.counters[a.kind] ?? 0) + a.delta);
+        if (next === 0) delete c.counters[a.kind];
+        else c.counters[a.kind] = next;
+      }
+      if (cards.length === 1) {
+        const c = cards[0];
+        log(d, actor, t, `${pname(d, actor)} sets ${a.kind} counters on ${c.faceDown ? 'a face-down card' : cardName(d, c)} to ${c.counters[a.kind] ?? 0}`, {
+          key: `counter:${c.id}:${a.kind}`,
+        });
+      } else {
+        log(d, actor, t, `${pname(d, actor)} ${a.delta > 0 ? 'adds' : 'removes'} ${a.kind} counters on ${cards.length} cards`);
+      }
+      return;
+    }
+    case 'createToken': {
+      if (!d.players[a.controller]) fail('Unknown controller');
+      d.defs[a.def.id] = a.def;
+      const count = Math.max(1, Math.min(20, a.count));
+      const at = a.x !== undefined && a.y !== undefined ? { x: a.x, y: a.y } : null;
+      for (let i = 0; i < count; i++) {
+        const c = newInstance(d, a.def.id, a.controller, 'hand', true);
+        // explicit drop point fans out; otherwise each token finds a slot in the token zone
+        place(d, c, { zone: 'battlefield', controller: a.controller }, at ? { x: at.x + i * 24, y: at.y + i * 12 } : undefined);
+      }
+      log(d, actor, t, `${pname(d, actor)} creates ${count === 1 ? 'a' : count} ${a.def.name} token${count === 1 ? '' : 's'}`, {
+        cards: [a.def.id],
+      });
+      return;
+    }
+    case 'cloneCard': {
+      const src = card(d, a.card);
+      if (src.zone !== 'battlefield') fail('Can only copy cards on the battlefield');
+      // created "in hand" so place() treats it as entering the battlefield
+      const c = newInstance(d, src.defId, src.controller, 'hand', true);
+      place(d, c, { zone: 'battlefield', controller: src.controller });
+      c.transformed = src.transformed;
+      log(d, actor, t, `${pname(d, actor)} creates a token copy of ${cardName(d, src)}`, { cards: [src.defId] });
+      return;
+    }
+    case 'tidy': {
+      if (!a.positions) fail('Unresolved tidy');
+      for (const [id, pos] of Object.entries(a.positions)) {
+        const c = d.cards[id];
+        if (!c || c.zone !== 'battlefield' || c.controller !== a.player) continue;
+        const p = clampToPlay(pos.x, pos.y);
+        c.x = p.x;
+        c.y = p.y;
+      }
+      return;
+    }
+    case 'reveal': {
+      const cards = a.cards.map((id) => card(d, id));
+      log(d, actor, t, `${pname(d, actor)} reveals ${nameList(cards.map((c) => cardName(d, c)))}`, {
+        cards: cards.map((c) => c.defId),
+      });
+      return;
+    }
+    case 'revealHand': {
+      const p = me();
+      const cards = p.zones.hand.map((id) => card(d, id));
+      log(d, actor, t, cards.length ? `${p.name} reveals their hand: ${nameList(cards.map((c) => cardName(d, c)))}` : `${p.name} reveals an empty hand`, {
+        cards: cards.map((c) => c.defId),
+      });
+      return;
+    }
+    case 'peek': {
+      if (a.zone !== 'library') return;
+      const owner = a.owner === actor ? 'their' : `${pname(d, a.owner)}'s`;
+      const text =
+        a.kind === 'scry'
+          ? `scries ${a.n}`
+          : a.kind === 'surveil'
+            ? `surveils ${a.n}`
+            : a.kind === 'search'
+              ? `searches ${owner} library`
+              : a.kind === 'look'
+                ? `looks at the top ${cardsPhrase(a.n ?? 1)} of ${owner} library`
+                : `looks through ${owner} library`;
+      log(d, actor, t, `${pname(d, actor)} ${text}`);
+      return;
+    }
+
+    // ------------------------------------------------------------ players
+    case 'life': {
+      const p = player(d, a.player);
+      const last = d.log[d.log.length - 1];
+      const key = `life:${p.id}`;
+      const base = last?.key === key && last.actor === actor && t - last.t < COALESCE_MS ? (last.base ?? p.life) : p.life;
+      p.life += a.delta;
+      log(d, actor, t, `${p.name}'s life: ${base} → ${p.life}`, { key, base });
+      return;
+    }
+    case 'playerCounter': {
+      const p = player(d, a.player);
+      const next = Math.max(0, (p.counters[a.kind] ?? 0) + a.delta);
+      if (next === 0) delete p.counters[a.kind];
+      else p.counters[a.kind] = next;
+      log(d, actor, t, `${p.name}'s ${a.kind}: ${next}`, { key: `pc:${p.id}:${a.kind}` });
+      return;
+    }
+    case 'cmdDamage': {
+      const p = player(d, a.player);
+      const src = player(d, a.source);
+      const prev = p.cmdDamage[src.id] ?? 0;
+      const next = Math.max(0, prev + a.delta);
+      p.cmdDamage[src.id] = next;
+      p.life -= next - prev;
+      log(d, actor, t, `${p.name} has taken ${next} commander damage from ${src.name} (life ${p.life})`, {
+        key: `cmd:${p.id}:${src.id}`,
+      });
+      return;
+    }
+    case 'concede': {
+      const p = me();
+      if (p.conceded) return;
+      p.conceded = true;
+      log(d, null, t, `${p.name} has conceded`, { kind: 'system' });
+      if (d.phase === 'mulligan') maybeFinishMulligans(d, t);
+      else if (d.turn.active === p.id) beginTurn(d, nextActive(d, p.id), t);
+      return;
+    }
+
+    // ------------------------------------------------------------ turn
+    case 'nextStep': {
+      if (d.phase !== 'playing') fail('The game is not in progress');
+      const i = STEPS.indexOf(d.turn.step);
+      if (i === STEPS.length - 1) {
+        beginTurn(d, nextActive(d, d.turn.active), t);
+        return;
+      }
+      d.turn.step = STEPS[i + 1];
+      if (d.turn.step === 'draw' && d.settings.autoDraw && d.turn.active) {
+        const skip = d.turn.number === 1 && d.order.length === 2;
+        if (!skip) {
+          const n = drawCards(d, d.turn.active, 1);
+          log(d, d.turn.active, t, `${pname(d, d.turn.active)} draws ${cardsPhrase(n)} for the turn`);
+        }
+      }
+      return;
+    }
+    case 'passTurn': {
+      if (d.phase !== 'playing') fail('The game is not in progress');
+      beginTurn(d, nextActive(d, d.turn.active), t);
+      return;
+    }
+
+    // ------------------------------------------------------------ shared
+    case 'roll': {
+      if (a.result === undefined) fail('Unresolved roll');
+      log(d, actor, t, `${pname(d, actor)} rolls a d${a.sides}: ${a.result}`, { kind: 'system' });
+      return;
+    }
+    case 'coin': {
+      if (!a.result) fail('Unresolved coin');
+      log(d, actor, t, `${pname(d, actor)} flips a coin: ${a.result}`, { kind: 'system' });
+      return;
+    }
+    case 'planarRoll': {
+      if (!a.result) fail('Unresolved roll');
+      log(d, actor, t, `${pname(d, actor)} rolls the planar die: ${a.result}`, { kind: 'system' });
+      if (a.result === 'planeswalk') planeswalk(d, actor, t);
+      return;
+    }
+    case 'planeswalk': {
+      planeswalk(d, actor, t);
+      return;
+    }
+    case 'chat': {
+      const text = a.text.trim().slice(0, 500);
+      if (text) log(d, actor, t, text, { kind: 'chat' });
+      return;
+    }
+    case 'undo':
+      fail('Undo is handled by the host');
+  }
+}
+
+function planeswalk(d: D, actor: PlayerId | null, t: number) {
+  if (d.planar.active) d.planar.deck.push(d.planar.active);
+  const next = d.planar.deck.shift() ?? null;
+  d.planar.active = next;
+  if (!next) fail('There is no planar deck');
+  const c = d.cards[next];
+  log(d, actor, t, `${pname(d, actor)} planeswalks to ${cardName(d, c)}`, { cards: [c.defId] });
+}
+
+/** Cards in a player's pile, as instances. */
+export function pile(s: GameState, pid: PlayerId, zone: PileZone): CardInstance[] {
+  return (s.players[pid]?.zones[zone] ?? []).map((id) => s.cards[id]).filter(Boolean);
+}

@@ -1,0 +1,224 @@
+// App store: network session, replicated game state, and local UI state.
+
+import { create } from 'zustand';
+import type { Action } from './game/actions';
+import { HostEngine } from './game/host';
+import { createInitialState, reduce } from './game/reducer';
+import { cryptoRng } from './game/resolve';
+import type { CardId, GameState, PileZone, PlayerId } from './game/types';
+import { NetClient, NetHost, type NetStatus } from './net/peer';
+import { newRoomCode } from './net/protocol';
+import { clientId, loadPrefs, saveGame, savePrefs } from './storage';
+
+export type ViewerMode = 'view' | 'scry' | 'surveil' | 'search' | 'look';
+
+export interface Viewer {
+  owner: PlayerId;
+  zone: PileZone;
+  mode: ViewerMode;
+  /** For scry/surveil/look: how many cards from the top. */
+  n?: number;
+  /** Cards captured when the viewer opened (so scry doesn't reveal new top cards). */
+  cardIds?: CardId[];
+}
+
+export interface MenuItem {
+  label: string;
+  hint?: string;
+  onClick?: () => void;
+  submenu?: MenuItem[];
+  disabled?: boolean;
+  divider?: boolean;
+}
+
+export interface Toast {
+  id: number;
+  text: string;
+  kind: 'error' | 'info';
+}
+
+export interface Preview {
+  defId: string;
+  transformed?: boolean;
+  /** Only the owner/controller sees face-down cards in preview. */
+  faceDown?: boolean;
+}
+
+export interface Camera {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+export interface NumberPrompt {
+  title: string;
+  value: number;
+  onSubmit: (n: number) => void;
+}
+
+interface Store {
+  role: 'none' | 'host' | 'client';
+  code: string | null;
+  status: NetStatus;
+  statusMsg: string | null;
+  me: PlayerId | null;
+  game: GameState | null;
+  online: PlayerId[];
+  toasts: Toast[];
+
+  camera: Camera;
+  selection: CardId[];
+  preview: Preview | null;
+  hoverCard: CardId | null;
+  viewer: Viewer | null;
+  menu: { x: number; y: number; items: MenuItem[] } | null;
+  prompt: NumberPrompt | null;
+  tokenDialog: { controller: PlayerId; x?: number; y?: number } | null;
+  snap: boolean;
+  showLog: boolean;
+  showHelp: boolean;
+  focusRequest: { player: PlayerId | 'all'; n: number } | null;
+
+  hostGame(name: string, resume?: { code: string; state: GameState }): void;
+  joinGame(code: string, name: string): void;
+  leave(): void;
+  dispatch(action: Action): void;
+  toast(text: string, kind?: Toast['kind']): void;
+  set(partial: Partial<Store>): void;
+  focus(player: PlayerId | 'all'): void;
+}
+
+let host: NetHost | null = null;
+let client: NetClient | null = null;
+let toastId = 0;
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+const prefs = loadPrefs();
+
+export const useStore = create<Store>((set, get) => {
+  const autosave = (code: string, state: GameState) => {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => saveGame(code, state), 500);
+  };
+
+  return {
+    role: 'none',
+    code: null,
+    status: 'closed',
+    statusMsg: null,
+    me: null,
+    game: null,
+    online: [],
+    toasts: [],
+
+    camera: { x: 0, y: 0, zoom: 0.5 },
+    selection: [],
+    preview: null,
+    hoverCard: null,
+    viewer: null,
+    menu: null,
+    prompt: null,
+    tokenDialog: null,
+    snap: prefs.snap,
+    showLog: prefs.showLog,
+    showHelp: false,
+    focusRequest: null,
+
+    hostGame(name, resume) {
+      get().leave();
+      const code = resume?.code ?? newRoomCode();
+      const state = resume?.state ?? createInitialState(clientId(), name);
+      // resuming on a different browser/tab: claim the host seat
+      const fixed: GameState = resume
+        ? {
+            ...state,
+            players: {
+              ...state.players,
+              [state.hostId]: { ...state.players[state.hostId], clientId: clientId() },
+            },
+          }
+        : state;
+      const engine = new HostEngine(fixed, cryptoRng);
+      host = new NetHost(code, engine, {
+        onState: (s) => {
+          set({ game: s });
+          autosave(code, s);
+        },
+        onStatus: (status, msg) => set({ status, statusMsg: msg ?? null }),
+        onPresence: (online) => set({ online }),
+        onError: (m) => get().toast(m),
+      });
+      set({ role: 'host', code, me: fixed.hostId, game: fixed, online: [fixed.hostId], selection: [] });
+      savePrefs({ name, lastRoom: { code, role: 'host', clientId: clientId() } });
+      saveGame(code, fixed);
+      host.start();
+      get().focus('all');
+    },
+
+    joinGame(code, name) {
+      get().leave();
+      client = new NetClient(code, clientId(), name, {
+        onWelcome: (you, state, online) => {
+          const first = get().game === null;
+          set({ me: you, game: state, online });
+          if (first) get().focus('all');
+        },
+        onAction: (env) => {
+          const g = get().game;
+          if (!g) return;
+          if (env.seq !== g.seq + 1) {
+            if (env.seq > g.seq + 1) client?.resync();
+            return;
+          }
+          try {
+            set({ game: reduce(g, env) });
+          } catch (e) {
+            console.error('Desync applying action', env, e);
+            client?.resync();
+          }
+        },
+        onSnapshot: (state) => set({ game: state }),
+        onPresence: (online) => set({ online }),
+        onStatus: (status, msg) => set({ status, statusMsg: msg ?? null }),
+        onError: (m) => get().toast(m),
+        onRejected: (m) => {
+          get().leave();
+          get().toast(m);
+        },
+      });
+      set({ role: 'client', code, game: null, me: null, selection: [] });
+      savePrefs({ name, lastRoom: { code, role: 'client', clientId: clientId() } });
+      client.start();
+    },
+
+    leave() {
+      host?.close();
+      client?.close();
+      host = client = null;
+      set({ role: 'none', code: null, game: null, me: null, status: 'closed', statusMsg: null, viewer: null, menu: null });
+    },
+
+    dispatch(action) {
+      if (host) host.dispatch(action);
+      else if (client) client.dispatch(action);
+    },
+
+    toast(text, kind = 'error') {
+      const id = ++toastId;
+      set((s) => ({ toasts: [...s.toasts, { id, text, kind }] }));
+      setTimeout(() => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), 4000);
+    },
+
+    set(partial) {
+      set(partial);
+      if ('snap' in partial || 'showLog' in partial) savePrefs({ snap: get().snap, showLog: get().showLog });
+    },
+
+    focus(player) {
+      set((s) => ({ focusRequest: { player, n: (s.focusRequest?.n ?? 0) + 1 } }));
+    },
+  };
+});
+
+/** Convenience: dispatch without subscribing. */
+export const dispatch = (a: Action) => useStore.getState().dispatch(a);

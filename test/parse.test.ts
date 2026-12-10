@@ -1,0 +1,78 @@
+import { expect } from 'chai';
+import { parseAny, parseCsv, parseManaboxCsv, parseText } from '../src/deck/parse';
+
+describe('parseText', () => {
+  it('reads quantities, set codes and collector numbers', () => {
+    const { lines, errors } = parseText('1 Sol Ring (C21) 263\n4x Island\nArcane Signet\n2 Fire // Ice (MH2) 290 *F*');
+    expect(errors).to.be.empty;
+    expect(lines.map((l) => [l.qty, l.name, l.set, l.collector])).to.deep.equal([
+      [1, 'Sol Ring', 'c21', '263'],
+      [4, 'Island', undefined, undefined],
+      [1, 'Arcane Signet', undefined, undefined],
+      [2, 'Fire // Ice', 'mh2', '290'],
+    ]);
+  });
+
+  it('assigns sections from headers in several styles', () => {
+    const text = [
+      'Commander',
+      '1 Atraxa, Praetors\' Voice',
+      '',
+      '// Mainboard',
+      '1 Sol Ring',
+      'Sideboard:',
+      '1 Duress',
+      '# Planes (2)',
+      '1 Akoum',
+    ].join('\n');
+    const { lines } = parseText(text);
+    expect(lines.map((l) => [l.name, l.section])).to.deep.equal([
+      ["Atraxa, Praetors' Voice", 'commander'],
+      ['Sol Ring', 'main'],
+      ['Duress', 'side'],
+      ['Akoum', 'planar'],
+    ]);
+  });
+
+  it('handles *CMDR* markers, SB: prefixes and Arena "About" blocks', () => {
+    const { lines } = parseText('About\nName My Deck\n\nDeck\n1 Krenko, Mob Boss *CMDR*\nSB: 1 Abrade\n1 Mountain');
+    expect(lines.map((l) => [l.name, l.section])).to.deep.equal([
+      ['Krenko, Mob Boss', 'commander'],
+      ['Abrade', 'side'],
+      ['Mountain', 'main'],
+    ]);
+  });
+});
+
+describe('parseCsv', () => {
+  it('handles quoted commas, escaped quotes and CRLF', () => {
+    expect(parseCsv('a,"b, c","say ""hi"""\r\n1,2,3\r\n')).to.deep.equal([
+      ['a', 'b, c', 'say "hi"'],
+      ['1', '2', '3'],
+    ]);
+  });
+});
+
+describe('parseManaboxCsv', () => {
+  const csv = [
+    'Name,Set code,Set name,Collector number,Foil,Rarity,Quantity,ManaBox ID,Scryfall ID,Board',
+    '"Kenrith, the Returned King",ELD,Throne of Eldraine,303,normal,mythic,1,1,abc-123,Commander',
+    'Sol Ring,C21,Commander 2021,263,normal,uncommon,1,2,def-456,Main',
+    'Forest,ELD,Throne of Eldraine,266,normal,common,12,3,,',
+  ].join('\n');
+
+  it('maps columns and boards', () => {
+    const { lines, errors } = parseManaboxCsv(csv);
+    expect(errors).to.be.empty;
+    expect(lines.map((l) => [l.qty, l.name, l.set, l.collector, l.scryfallId, l.section])).to.deep.equal([
+      [1, 'Kenrith, the Returned King', 'eld', '303', 'abc-123', 'commander'],
+      [1, 'Sol Ring', 'c21', '263', 'def-456', 'main'],
+      [12, 'Forest', 'eld', '266', undefined, 'main'],
+    ]);
+  });
+
+  it('is auto-detected by parseAny', () => {
+    expect(parseAny(csv).lines).to.have.length(3);
+    expect(parseAny('1 Sol Ring').lines[0].name).to.equal('Sol Ring');
+  });
+});

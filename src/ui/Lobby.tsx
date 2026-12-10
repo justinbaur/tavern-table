@@ -1,0 +1,250 @@
+// Pre-game screens: home (host / join / resume) and the room lobby.
+
+import { useEffect, useState } from 'react';
+import { MAX_PLAYERS } from '../game/types';
+import { normalizeCode } from '../net/protocol';
+import { deleteSave, listDecks, listSaves, loadGame, loadPrefs, savePrefs, setClientId, type SavedDeck } from '../storage';
+import { dispatch, useStore } from '../store';
+import { DeckManager, deckSummary } from './DeckManager';
+
+export function Home() {
+  const prefs = loadPrefs();
+  const [name, setName] = useState(prefs.name);
+  const [code, setCode] = useState('');
+  const [saves, setSaves] = useState(listSaves);
+  const hostGame = useStore((s) => s.hostGame);
+  const joinGame = useStore((s) => s.joinGame);
+  const ready = name.trim().length > 0;
+  const last = prefs.lastRoom;
+
+  const rejoin = () => {
+    if (!last) return;
+    if (last.clientId) setClientId(last.clientId);
+    if (last.role === 'host') {
+      const save = loadGame(last.code);
+      if (save) hostGame(name.trim(), { code: last.code, state: save.state });
+    } else joinGame(last.code, name.trim());
+  };
+
+  return (
+    <div className="home">
+      <header className="home-hero">
+        <h1>Tavern Table</h1>
+        <p>A peer-to-peer Magic: The Gathering table for 1–4 players, right in the browser.</p>
+      </header>
+      <div className="home-grid">
+        <section className="panel">
+          <label>
+            Your name
+            <input value={name} onChange={(e) => setName(e.target.value)} onBlur={() => savePrefs({ name: name.trim() })} maxLength={24} placeholder="e.g. Jace" />
+          </label>
+          <div className="home-actions">
+            <button className="primary big" disabled={!ready} onClick={() => hostGame(name.trim())}>
+              Host a new table
+            </button>
+            <form
+              className="join"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (ready && normalizeCode(code)) joinGame(normalizeCode(code), name.trim());
+              }}
+            >
+              <input placeholder="Room code" value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} maxLength={8} />
+              <button className="big" disabled={!ready || !normalizeCode(code)}>
+                Join
+              </button>
+            </form>
+          </div>
+          {last && (last.role === 'client' || loadGame(last.code)) && (
+            <button className="link" disabled={!ready} onClick={rejoin}>
+              ↻ Rejoin your last table ({last.code}{last.role === 'host' ? ', as host' : ''})
+            </button>
+          )}
+          {saves.length > 0 && (
+            <div className="saves">
+              <h4>Saved games you hosted</h4>
+              <ul>
+                {saves.slice(0, 6).map((s) => (
+                  <li key={s.room}>
+                    <span>
+                      <b>{s.room}</b> · {Object.values(s.state.players).map((p) => p.name).join(', ')} ·{' '}
+                      <span className="muted">
+                        {s.state.phase === 'lobby' ? 'lobby' : `turn ${s.state.turn.number}`} · {new Date(s.savedAt).toLocaleString()}
+                      </span>
+                    </span>
+                    <button disabled={!ready} onClick={() => hostGame(name.trim(), { code: s.room, state: s.state })}>
+                      Resume
+                    </button>
+                    <button
+                      className="danger"
+                      onClick={() => {
+                        deleteSave(s.room);
+                        setSaves(listSaves());
+                      }}
+                    >
+                      ✕
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </section>
+        <section className="panel">
+          <DeckManager />
+        </section>
+      </div>
+    </div>
+  );
+}
+
+export function Room() {
+  const game = useStore((s) => s.game!);
+  const me = useStore((s) => s.me);
+  const code = useStore((s) => s.code);
+  const online = useStore((s) => s.online);
+  const leave = useStore((s) => s.leave);
+  const isHost = me === game.hostId;
+  const [deckId, setDeckId] = useState<string | null>(loadPrefs().deckId);
+  const [copied, setCopied] = useState(false);
+
+  const useDeck = (s: SavedDeck) => {
+    setDeckId(s.id);
+    savePrefs({ deckId: s.id });
+    dispatch({ type: 'setDeck', deck: s.deck });
+  };
+
+  // re-send the remembered deck when entering a room without one
+  useEffect(() => {
+    if (!me || game.decks[me]) return;
+    const saved = listDecks().find((d) => d.id === deckId);
+    if (saved) dispatch({ type: 'setDeck', deck: saved.deck });
+  }, [me]);
+
+  const missing = game.order.filter((id) => !game.decks[id]);
+
+  return (
+    <div className="room">
+      <header className="room-head">
+        <div>
+          <span className="muted">Room code</span>
+          <button
+            className="code-big"
+            onClick={() =>
+              navigator.clipboard?.writeText(code ?? '').then(() => {
+                setCopied(true);
+                setTimeout(() => setCopied(false), 1200);
+              })
+            }
+            title="Click to copy"
+          >
+            {code}
+          </button>
+          <span className="muted">{copied ? 'Copied!' : 'Share this code with your friends'}</span>
+        </div>
+        <div className="spacer" />
+        <button onClick={leave}>Leave</button>
+      </header>
+
+      <div className="room-grid">
+        <section className="panel">
+          <h3>
+            Players ({game.order.length}/{MAX_PLAYERS})
+          </h3>
+          <ul className="players">
+            {game.order.map((pid) => {
+              const p = game.players[pid];
+              const deck = game.decks[pid];
+              const sum = deck ? deckSummary(deck) : null;
+              return (
+                <li key={pid} style={{ ['--pc' as string]: p.color }}>
+                  <span className={`presence${online.includes(pid) ? ' on' : ''}`} />
+                  <span className="pname">
+                    {pid === me ? <NameEdit name={p.name} /> : p.name}
+                    {pid === game.hostId && <span className="tag">host</span>}
+                  </span>
+                  <span className={`muted${deck ? '' : ' warn'}`}>
+                    {deck ? `${deck.name}${sum?.commanders.length ? ` — ${sum.commanders.join(' & ')}` : ''}` : 'choosing a deck…'}
+                  </span>
+                  {isHost && pid !== me && (
+                    <button className="danger small" onClick={() => dispatch({ type: 'kick', player: pid })}>
+                      Remove
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+
+          <h3>Settings</h3>
+          <div className="settings">
+            <label>
+              Starting life
+              <select
+                disabled={!isHost}
+                value={game.settings.startingLife}
+                onChange={(e) => dispatch({ type: 'settings', settings: { startingLife: Number(e.target.value) } })}
+              >
+                {[20, 25, 30, 40].map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                disabled={!isHost}
+                checked={game.settings.freeMulligan}
+                onChange={(e) => dispatch({ type: 'settings', settings: { freeMulligan: e.target.checked } })}
+              />
+              First mulligan is free
+            </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                disabled={!isHost}
+                checked={game.settings.autoDraw}
+                onChange={(e) => dispatch({ type: 'settings', settings: { autoDraw: e.target.checked } })}
+              />
+              Draw automatically in the draw step
+            </label>
+          </div>
+
+          {isHost ? (
+            <button className="primary big" disabled={missing.length > 0} onClick={() => dispatch({ type: 'start' })}>
+              {missing.length ? `Waiting for ${missing.length} deck${missing.length > 1 ? 's' : ''}…` : 'Start game'}
+            </button>
+          ) : (
+            <p className="muted">Waiting for the host to start the game…</p>
+          )}
+        </section>
+        <section className="panel">
+          <DeckManager onUse={useDeck} activeId={me && game.decks[me] ? deckId : null} />
+        </section>
+      </div>
+    </div>
+  );
+}
+
+function NameEdit({ name }: { name: string }) {
+  const [value, setValue] = useState(name);
+  useEffect(() => setValue(name), [name]);
+  const commit = () => {
+    if (value.trim() && value.trim() !== name) {
+      dispatch({ type: 'setName', name: value.trim() });
+      savePrefs({ name: value.trim() });
+    }
+  };
+  return (
+    <input
+      className="inline"
+      value={value}
+      maxLength={24}
+      onChange={(e) => setValue(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
+    />
+  );
+}

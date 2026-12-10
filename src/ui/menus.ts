@@ -1,0 +1,173 @@
+// Context-menu builders.
+
+import type { CardId, PileZone, PlayerId } from '../game/types';
+import { dispatch, useStore, type MenuItem } from '../store';
+import { askNumber, cardOps, libraryOps, openViewer, targets } from './ops';
+
+const S = () => useStore.getState();
+
+export function showMenu(e: { clientX: number; clientY: number; preventDefault(): void }, items: MenuItem[]) {
+  e.preventDefault();
+  S().set({ menu: { x: e.clientX, y: e.clientY, items } });
+}
+
+const COUNTERS = ['+1/+1', '-1/-1', 'loyalty', 'charge', 'shield', 'stun', 'lore', 'time', 'oil'];
+
+function counterMenu(ids: CardId[]): MenuItem[] {
+  return [
+    ...COUNTERS.map((kind) => ({
+      label: kind,
+      submenu: [
+        { label: 'Add 1', hint: kind === '+1/+1' ? '+' : undefined, onClick: () => cardOps.counter(ids, kind, 1) },
+        { label: 'Remove 1', hint: kind === '+1/+1' ? '−' : undefined, onClick: () => cardOps.counter(ids, kind, -1) },
+        { label: 'Add N…', onClick: () => askNumber(`Add ${kind} counters`, 2, (n) => cardOps.counter(ids, kind, n)) },
+      ],
+    })),
+    { divider: true, label: '' },
+    {
+      label: 'Custom…',
+      onClick: () => {
+        const kind = window.prompt('Counter name')?.trim();
+        if (kind) cardOps.counter(ids, kind.slice(0, 16), 1);
+      },
+    },
+  ];
+}
+
+function moveMenu(ids: CardId[], from: string): MenuItem[] {
+  const items: MenuItem[] = [];
+  if (from !== 'battlefield') {
+    items.push({ label: 'Battlefield', onClick: () => cardOps.toBattlefield(ids) });
+    items.push({ label: 'Battlefield (face down)', onClick: () => cardOps.toBattlefield(ids, true) });
+  }
+  if (from !== 'hand') items.push({ label: 'Hand', hint: 'H', onClick: () => cardOps.toZone(ids, 'hand') });
+  if (from !== 'graveyard') items.push({ label: 'Graveyard', hint: 'G', onClick: () => cardOps.toZone(ids, 'graveyard') });
+  if (from !== 'exile') {
+    items.push({ label: 'Exile', hint: 'E', onClick: () => cardOps.toZone(ids, 'exile') });
+    items.push({ label: 'Exile (face down)', onClick: () => cardOps.move(ids, { zone: 'exile' }, true) });
+  }
+  items.push({ label: 'Library — top', hint: 'K', onClick: () => cardOps.toZone(ids, 'library', 'top') });
+  items.push({ label: 'Library — bottom', hint: 'B', onClick: () => cardOps.toZone(ids, 'library', 'bottom') });
+  items.push({
+    label: 'Library — Nth from top…',
+    onClick: () => askNumber('Position from the top (1 = top)', 3, (n) => cardOps.toZone(ids, 'library', Math.max(0, n - 1))),
+  });
+  if (from !== 'command') items.push({ label: 'Command zone', onClick: () => cardOps.toZone(ids, 'command') });
+  return items;
+}
+
+function scryfallLink(defId: string): MenuItem | null {
+  const def = S().game?.defs[defId];
+  if (!def) return null;
+  return {
+    label: 'Open on Scryfall ↗',
+    onClick: () => window.open(`https://scryfall.com/search?q=${encodeURIComponent(`!"${def.name}"`)}`, '_blank', 'noopener'),
+  };
+}
+
+export function cardMenu(id: CardId): MenuItem[] {
+  const { game, me } = S();
+  const c = game?.cards[id];
+  if (!game || !c || !me) return [];
+  const def = game.defs[c.defId];
+  const ids = targets(id);
+  const many = ids.length > 1 ? ` (${ids.length})` : '';
+  const link = !c.faceDown || c.controller === me ? scryfallLink(c.defId) : null;
+
+  if (c.zone === 'battlefield') {
+    const items: MenuItem[] = [
+      { label: (c.tapped ? 'Untap' : 'Tap') + many, hint: 'T', onClick: () => cardOps.tap(ids) },
+      { label: (c.faceDown ? 'Turn face up' : 'Turn face down') + many, hint: 'F', onClick: () => cardOps.flip(ids) },
+    ];
+    if (def && (def.faces.length > 1 || def.rotateOnTransform)) {
+      items.push({ label: 'Transform' + many, hint: 'X', onClick: () => cardOps.transform(ids) });
+    }
+    items.push(
+      { label: 'Counters', submenu: counterMenu(ids) },
+      { label: 'Create token copy', hint: 'C', onClick: () => cardOps.copy(id) },
+      { divider: true, label: '' },
+      { label: 'Move to', submenu: moveMenu(ids, 'battlefield') },
+      {
+        label: 'Give control to',
+        submenu: game.order
+          .filter((pid) => pid !== c.controller)
+          .map((pid) => ({ label: game.players[pid].name, onClick: () => cardOps.toBattlefield(ids, undefined, pid) })),
+      },
+    );
+    if (link) items.push({ divider: true, label: '' }, link);
+    return items;
+  }
+
+  if (c.zone === 'hand') {
+    const items: MenuItem[] = [
+      { label: 'Play' + many, hint: 'dbl-click', onClick: () => cardOps.toBattlefield(ids) },
+      { label: 'Play face down', onClick: () => cardOps.toBattlefield(ids, true) },
+      { label: 'Reveal' + many, hint: 'R', onClick: () => cardOps.reveal(ids) },
+      { divider: true, label: '' },
+      { label: 'Move to', submenu: moveMenu(ids, 'hand') },
+    ];
+    if (game.players[me].toBottom > 0) {
+      items.unshift({ label: 'Put on bottom (mulligan)', onClick: () => dispatch({ type: 'bottomCard', card: id }) });
+    }
+    if (link) items.push({ divider: true, label: '' }, link);
+    return items;
+  }
+
+  // library (in viewer), graveyard, exile, command
+  const items: MenuItem[] = [...moveMenu(ids, c.zone)];
+  if (c.zone === 'library') items.push({ label: 'Reveal', onClick: () => cardOps.reveal([id]) });
+  if (link) items.push({ divider: true, label: '' }, link);
+  return items;
+}
+
+export function pileMenu(owner: PlayerId, zone: PileZone): MenuItem[] {
+  const { game, me } = S();
+  if (!game || !me) return [];
+  const mine = owner === me;
+  const view = (z: PileZone) => () => openViewer({ owner, zone: z, mode: 'view' });
+
+  if (zone === 'library') {
+    if (!mine) {
+      return [
+        { label: 'Look at top N…', onClick: () => askNumber('Look at how many?', 1, (n) => libraryOps.peekTop('look', n, owner)) },
+        { label: 'Search library', onClick: () => libraryOps.search(owner) },
+        { label: 'Reveal top card', onClick: () => libraryOps.revealTop(owner) },
+      ];
+    }
+    return [
+      { label: 'Draw', hint: 'D', onClick: () => libraryOps.draw(1) },
+      { label: 'Draw N…', onClick: () => askNumber('Draw how many?', 2, libraryOps.draw) },
+      { label: 'Mill N…', hint: '⇧M', onClick: () => askNumber('Mill how many?', 1, libraryOps.mill) },
+      { divider: true, label: '' },
+      { label: 'Scry N…', onClick: () => askNumber('Scry how many?', 1, (n) => libraryOps.peekTop('scry', n)) },
+      { label: 'Surveil N…', onClick: () => askNumber('Surveil how many?', 1, (n) => libraryOps.peekTop('surveil', n)) },
+      { label: 'Look at top N…', onClick: () => askNumber('Look at how many?', 3, (n) => libraryOps.peekTop('look', n)) },
+      { label: 'Search library', hint: '/', onClick: () => libraryOps.search() },
+      { divider: true, label: '' },
+      { label: 'Shuffle', hint: 'S', onClick: libraryOps.shuffle },
+      { label: 'Reveal top card', onClick: () => libraryOps.revealTop() },
+      { label: 'Top card → battlefield', onClick: () => libraryOps.topToBattlefield() },
+      { label: 'Top card → battlefield face down', onClick: () => libraryOps.topToBattlefield(true) },
+      { label: 'Exile top N…', onClick: () => askNumber('Exile how many?', 1, (n) => libraryOps.exileTop(n)) },
+      { label: 'Exile top N face down…', onClick: () => askNumber('Exile how many face down?', 1, (n) => libraryOps.exileTop(n, true)) },
+    ];
+  }
+  return [{ label: `View ${zone === 'command' ? 'command zone' : zone}`, onClick: view(zone) }];
+}
+
+export function areaMenu(owner: PlayerId): MenuItem[] {
+  const { me } = S();
+  const items: MenuItem[] = [
+    { label: 'Create token…', onClick: () => S().set({ tokenDialog: { controller: owner } }) },
+    { label: 'Tidy battlefield', onClick: () => dispatch({ type: 'tidy', player: owner }) },
+  ];
+  if (owner === me) {
+    items.unshift({ label: 'Untap all', hint: 'U', onClick: () => dispatch({ type: 'untapAll' }) });
+    items.push(
+      { divider: true, label: '' },
+      { label: 'Reveal hand', onClick: () => dispatch({ type: 'revealHand' }) },
+      { label: 'Discard at random', onClick: libraryOps.discardRandom },
+    );
+  }
+  return items;
+}

@@ -1,0 +1,135 @@
+import { useEffect } from 'react';
+import { areaRects } from '../game/geometry';
+import type { CardId } from '../game/types';
+import { dispatch, useStore } from '../store';
+import { askNumber, cardOps, libraryOps } from './ops';
+
+/** Cards a hotkey applies to: hovered card (or its selection), else the selection. */
+function hotTargets(): CardId[] {
+  const s = useStore.getState();
+  const h = s.hoverCard && s.game?.cards[s.hoverCard] ? s.hoverCard : null;
+  if (h) return s.selection.includes(h) ? s.selection : [h];
+  return s.selection.filter((id) => s.game?.cards[id]);
+}
+
+export function useHotkeys() {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const s = useStore.getState();
+      if (!s.game || !s.me) return;
+      if ((e.target as Element).closest('input, textarea, select')) return;
+
+      if (e.key === 'Escape') {
+        s.set({ menu: null, prompt: null, viewer: null, tokenDialog: null, showHelp: false, selection: [] });
+        return;
+      }
+      if (s.prompt || s.tokenDialog) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        dispatch({ type: 'undo' });
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      const ids = hotTargets();
+      const withCards = (fn: (ids: CardId[]) => void) => {
+        if (ids.length) fn(ids);
+      };
+      const k = e.key;
+      let handled = true;
+      switch (k) {
+        // ---- card actions
+        case 't':
+          withCards(cardOps.tap);
+          break;
+        case 'f':
+          withCards(cardOps.flip);
+          break;
+        case 'x':
+          withCards(cardOps.transform);
+          break;
+        case '+':
+        case '=':
+          withCards((c) => cardOps.counter(c, '+1/+1', 1));
+          break;
+        case '-':
+        case '_':
+          withCards((c) => cardOps.counter(c, '+1/+1', -1));
+          break;
+        case 'c':
+          withCards((c) => cardOps.copy(c[0]));
+          break;
+        case 'h':
+          withCards((c) => cardOps.toZone(c, 'hand'));
+          break;
+        case 'g':
+          withCards((c) => cardOps.toZone(c, 'graveyard'));
+          break;
+        case 'e':
+          withCards((c) => cardOps.toZone(c, 'exile'));
+          break;
+        case 'k':
+          withCards((c) => cardOps.toZone(c, 'library', 'top'));
+          break;
+        case 'b':
+          withCards((c) => cardOps.toZone(c, 'library', 'bottom'));
+          break;
+        case 'p':
+          withCards((c) => cardOps.toBattlefield(c.filter((id) => s.game!.cards[id].zone !== 'battlefield')));
+          break;
+        case 'r':
+          withCards(cardOps.reveal);
+          break;
+        // ---- global
+        case 'd':
+          libraryOps.draw(1);
+          break;
+        case 'm':
+          libraryOps.mill(1);
+          break;
+        case 'M':
+          askNumber('Mill how many?', 2, libraryOps.mill);
+          break;
+        case 's':
+          libraryOps.shuffle();
+          break;
+        case '/':
+          libraryOps.search();
+          break;
+        case 'u':
+          dispatch({ type: 'untapAll' });
+          break;
+        case 'n':
+          dispatch({ type: 'nextStep' });
+          break;
+        case 'N':
+          dispatch({ type: 'passTurn' });
+          break;
+        case 'l':
+          s.set({ showLog: !s.showLog });
+          break;
+        case '?':
+          s.set({ showHelp: !s.showHelp });
+          break;
+        case '0':
+          s.focus('all');
+          break;
+        case '1':
+        case '2':
+        case '3':
+        case '4': {
+          const order = s.game.order;
+          const start = order.indexOf(s.me);
+          const pid = order[(start + Number(k) - 1) % order.length];
+          if (Number(k) <= order.length && areaRects(order, s.me)[pid]) s.focus(pid);
+          break;
+        }
+        default:
+          handled = false;
+      }
+      if (handled) e.preventDefault();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+}

@@ -1,0 +1,62 @@
+import { useStore } from './store';
+import { ContextMenu, ConnectionBanner, DragLayer, HandBar, NumberPromptDialog, Preview, Toasts, TopBar } from './ui/Hud';
+import { Home, Room } from './ui/Lobby';
+import { HelpOverlay, LogPanel, PlanarPanel, TokenDialog, ZoneViewer } from './ui/Panels';
+import { Table } from './ui/Table';
+import { useHotkeys } from './ui/hotkeys';
+
+export function App() {
+  const role = useStore((s) => s.role);
+  const phase = useStore((s) => s.game?.phase);
+  const status = useStore((s) => s.status);
+  const statusMsg = useStore((s) => s.statusMsg);
+
+  let body;
+  if (role === 'none') body = <Home />;
+  else if (!phase) body = <Connecting status={status} message={statusMsg} />;
+  else if (phase === 'lobby') body = <Room />;
+  else body = <GameScreen />;
+
+  return (
+    <>
+      {body}
+      <ConnectionBanner />
+      <ContextMenu />
+      <NumberPromptDialog />
+      <Toasts />
+    </>
+  );
+}
+
+function Connecting({ status, message }: { status: string; message: string | null }) {
+  const leave = useStore((s) => s.leave);
+  return (
+    <div className="connecting">
+      <div className="spinner" />
+      <p>{message ?? (status === 'reconnecting' ? 'Reconnecting…' : 'Connecting to the table…')}</p>
+      <button onClick={leave}>Cancel</button>
+    </div>
+  );
+}
+
+function GameScreen() {
+  useHotkeys();
+  return (
+    <div className="game">
+      <TopBar />
+      <div className="game-main">
+        <div className="table-wrap">
+          <Table />
+          <HandBar />
+          <PlanarPanel />
+          <ZoneViewer />
+          <Preview />
+        </div>
+        <LogPanel />
+      </div>
+      <DragLayer />
+      <TokenDialog />
+      <HelpOverlay />
+    </div>
+  );
+}

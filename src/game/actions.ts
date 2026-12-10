@@ -1,0 +1,81 @@
+// Actions are the only way state changes. Clients send an action as an
+// "intent"; the host fills in any random or derived fields (see resolve.ts),
+// applies it with the deterministic reducer, and broadcasts the resolved
+// action so every peer applies the exact same change.
+
+import type { CardDef, CardId, Deck, PileZone, PlayerId, Settings } from './types';
+
+export type Dest =
+  | { zone: 'battlefield'; controller: PlayerId }
+  | { zone: PileZone; index?: 'top' | 'bottom' | number };
+
+export type Action =
+  // ---- lobby ----
+  | { type: 'join'; clientId: string; name: string }
+  | { type: 'setName'; name: string }
+  | { type: 'setDeck'; deck: Deck | null }
+  | { type: 'settings'; settings: Partial<Settings> }
+  | { type: 'kick'; player: PlayerId }
+  | { type: 'start'; perms?: Record<PlayerId, number[]>; planarPerm?: number[]; first?: PlayerId }
+  // ---- mulligan ----
+  | { type: 'mulligan'; order?: CardId[] }
+  | { type: 'keep' }
+  | { type: 'bottomCard'; card: CardId }
+  // ---- cards ----
+  | {
+      type: 'move';
+      cards: CardId[];
+      to: Dest;
+      positions?: { x: number; y: number }[];
+      faceDown?: boolean;
+    }
+  | { type: 'draw'; n: number }
+  | { type: 'mill'; n: number }
+  | { type: 'exileTop'; n: number; faceDown?: boolean }
+  | { type: 'shuffle'; order?: CardId[] }
+  | { type: 'tap'; cards: CardId[]; tapped: boolean }
+  | { type: 'untapAll' }
+  | { type: 'flip'; cards: CardId[] }
+  | { type: 'transform'; cards: CardId[] }
+  | { type: 'counter'; cards: CardId[]; kind: string; delta: number }
+  | {
+      type: 'createToken';
+      def: CardDef;
+      controller: PlayerId;
+      count: number;
+      x?: number;
+      y?: number;
+    }
+  | { type: 'cloneCard'; card: CardId }
+  | { type: 'tidy'; player: PlayerId; positions?: Record<CardId, { x: number; y: number }> }
+  | { type: 'reveal'; cards: CardId[] }
+  | { type: 'revealHand' }
+  | { type: 'peek'; zone: PileZone; owner: PlayerId; kind: 'scry' | 'surveil' | 'look' | 'search' | 'view'; n?: number }
+  // ---- players ----
+  | { type: 'life'; player: PlayerId; delta: number }
+  | { type: 'playerCounter'; player: PlayerId; kind: string; delta: number }
+  | { type: 'cmdDamage'; player: PlayerId; source: PlayerId; delta: number }
+  | { type: 'concede' }
+  // ---- turn ----
+  | { type: 'nextStep' }
+  | { type: 'passTurn' }
+  // ---- shared / random ----
+  | { type: 'roll'; sides: number; result?: number }
+  | { type: 'coin'; result?: 'heads' | 'tails' }
+  | { type: 'planarRoll'; result?: 'blank' | 'chaos' | 'planeswalk' }
+  | { type: 'planeswalk' }
+  | { type: 'chat'; text: string }
+  // ---- host-only meta (never reaches the reducer) ----
+  | { type: 'undo' };
+
+export type ActionType = Action['type'];
+
+/** Envelope broadcast by the host. `actor` and `t` are set by the host. */
+export interface ActionEnvelope {
+  seq: number;
+  actor: PlayerId | null;
+  t: number;
+  action: Action;
+}
+
+export class ActionError extends Error {}
