@@ -11,7 +11,7 @@ export type Dest =
 
 export type Action =
   // ---- lobby ----
-  | { type: 'join'; clientId: string; name: string }
+  | { type: 'join'; seatKey: string; name: string }
   | { type: 'setName'; name: string }
   | { type: 'setDeck'; deck: Deck | null }
   | { type: 'settings'; settings: Partial<Settings> }

@@ -128,7 +128,7 @@ function ImportPanel({ onResolved, onCancel }: { onResolved: (d: Deck, problems:
   const onFile = async (f: File | undefined) => {
     if (!f) return;
     setText(await f.text());
-    if (!name) setName(f.name.replace(/\.(csv|txt)$/i, ''));
+    if (!name) setName(f.name.replace(/\.(csv|txt)$/i, '').slice(0, 100));
   };
 
   const run = async () => {
@@ -156,7 +156,7 @@ function ImportPanel({ onResolved, onCancel }: { onResolved: (d: Deck, problems:
         <div className="spacer" />
         {onCancel && <button onClick={onCancel}>Back</button>}
       </div>
-      <input placeholder="Deck name" value={name} onChange={(e) => setName(e.target.value)} />
+      <input placeholder="Deck name" maxLength={100} value={name} onChange={(e) => setName(e.target.value)} />
       <textarea placeholder={PLACEHOLDER} value={text} onChange={(e) => setText(e.target.value)} rows={12} spellCheck={false} />
       {isManaboxUrl && (
         <p className="warn">
@@ -227,7 +227,7 @@ function DeckReview({
   return (
     <div className="review">
       <div className="row">
-        <input value={deck.name} onChange={(e) => setDeck({ ...deck, name: e.target.value })} className="deck-name" />
+        <input value={deck.name} onChange={(e) => setDeck({ ...deck, name: e.target.value })} className="deck-name" maxLength={100} />
         <div className="spacer" />
         <button onClick={onCancel}>Cancel</button>
         <button className="primary" onClick={() => onSave(deck)}>

@@ -2,7 +2,7 @@
 
 import { create } from 'zustand';
 import type { Action } from './game/actions';
-import { HostEngine } from './game/host';
+import { HostEngine, prepareResume } from './game/host';
 import { createInitialState, reduce } from './game/reducer';
 import { cryptoRng } from './game/resolve';
 import type { CardId, GameState, PileZone, PlayerId } from './game/types';
@@ -127,17 +127,8 @@ export const useStore = create<Store>((set, get) => {
     hostGame(name, resume) {
       get().leave();
       const code = resume?.code ?? newRoomCode();
-      const state = resume?.state ?? createInitialState(clientId(), name);
-      // resuming on a different browser/tab: claim the host seat
-      const fixed: GameState = resume
-        ? {
-            ...state,
-            players: {
-              ...state.players,
-              [state.hostId]: { ...state.players[state.hostId], clientId: clientId() },
-            },
-          }
-        : state;
+      // resuming (maybe in another tab): the host seat is local, so just re-key the save
+      const fixed: GameState = resume ? prepareResume(resume.state) : createInitialState(name);
       const engine = new HostEngine(fixed, cryptoRng);
       host = new NetHost(code, engine, {
         onState: (s) => {

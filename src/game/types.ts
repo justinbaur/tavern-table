@@ -74,7 +74,11 @@ export interface Deck {
 
 export interface Player {
   id: PlayerId;
-  clientId: string;
+  /**
+   * SHA-256 of the player's secret clientId (see net/protocol.ts seatKeyOf).
+   * State is replicated to every peer, so the clientId itself never goes in it.
+   */
+  seatKey: string;
   name: string;
   color: string;
   life: number;

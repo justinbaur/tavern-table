@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { MAX_DICE, STEPS, STEP_LABELS, type CardId } from '../game/types';
 import { largeImage } from '../deck/scryfall';
+import { safeImage } from '../game/validate';
 import { dispatch, useStore, type MenuItem } from '../store';
 import { CardBack, CardFace } from './CardFace';
 import { beginCardPointer, useDrag } from './drag';
@@ -242,14 +243,14 @@ export function Preview() {
   const def = useStore((s) => (preview ? s.game?.defs[preview.defId] : undefined));
   const dragging = useDrag((s) => !!s.drag);
   if (!def || !preview || !hovering || dragging) return null;
-  const idx = preview.transformed && def.images[1] ? 1 : 0;
+  const img = safeImage(preview.transformed && def.images[1] ? def.images[1] : def.images[0]);
   const face = preview.transformed && def.faces[1] ? def.faces[1] : def.faces[0];
   const landscape = /\b(Plane|Phenomenon|Battle)\b/.test(def.typeLine) || def.layout === 'split';
   return (
     <div className={`preview${landscape ? ' landscape' : ''}`}>
-      {def.images[idx] ? (
+      {img ? (
         <img
-          src={largeImage(def.images[idx])}
+          src={largeImage(img)}
           alt={def.name}
           className={preview.transformed && def.rotateOnTransform ? 'rot180' : ''}
         />

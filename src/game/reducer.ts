@@ -27,8 +27,11 @@ type D = Draft<GameState>;
 
 const COALESCE_MS = 4000;
 
-export function createInitialState(hostClientId: string, hostName: string): GameState {
-  const host = newPlayer('p1', hostClientId, hostName, PLAYER_COLORS[0]);
+/** The host's own seat is never claimed over the network, so it has no real key. */
+export const HOST_SEAT = 'host';
+
+export function createInitialState(hostName: string): GameState {
+  const host = newPlayer('p1', HOST_SEAT, hostName, PLAYER_COLORS[0]);
   return {
     seq: 0,
     phase: 'lobby',
@@ -48,10 +51,10 @@ export function createInitialState(hostClientId: string, hostName: string): Game
   };
 }
 
-function newPlayer(id: PlayerId, clientId: string, name: string, color: string): Player {
+function newPlayer(id: PlayerId, seatKey: string, name: string, color: string): Player {
   return {
     id,
-    clientId,
+    seatKey,
     name: name.trim().slice(0, 24) || 'Player',
     color,
     life: DEFAULT_SETTINGS.startingLife,
@@ -79,20 +82,25 @@ function fail(msg: string): never {
   throw new ActionError(msg);
 }
 
+/** Own-property lookup: ids come from peers, so "__proto__" & co. must miss. */
+export function own<T>(rec: Record<string, T>, key: string | null | undefined): T | undefined {
+  return key != null && Object.hasOwn(rec, key) ? rec[key] : undefined;
+}
+
 function player(d: D, id: PlayerId | null): Draft<Player> {
-  const p = id ? d.players[id] : undefined;
+  const p = own(d.players, id);
   if (!p) fail('Unknown player');
   return p;
 }
 
 function card(d: D, id: CardId): Draft<CardInstance> {
-  const c = d.cards[id];
+  const c = own(d.cards, id);
   if (!c) fail('Unknown card');
   return c;
 }
 
 function pname(d: D, id: PlayerId | null): string {
-  return (id && d.players[id]?.name) || 'Someone';
+  return own(d.players, id)?.name || 'Someone';
 }
 
 export function cardName(s: GameState | D, c: CardInstance): string {
@@ -168,7 +176,7 @@ function place(
 ): boolean {
   const fromBattlefield = c.zone === 'battlefield';
   if (to.zone === 'battlefield') {
-    if (!d.players[to.controller]) fail('Unknown controller');
+    if (!own(d.players, to.controller)) fail('Unknown controller');
     if (!fromBattlefield) {
       c.tapped = false;
       c.counters = {};
@@ -304,11 +312,11 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
     // ------------------------------------------------------------ lobby
     case 'join': {
       inLobby();
-      if (Object.values(d.players).some((p) => p.clientId === a.clientId)) return;
+      if (Object.values(d.players).some((p) => p.seatKey === a.seatKey)) return;
       if (d.order.length >= MAX_PLAYERS) fail('The table is full');
       const used = new Set(Object.values(d.players).map((p) => p.color));
       const color = PLAYER_COLORS.find((c) => !used.has(c)) ?? PLAYER_COLORS[0];
-      const p = newPlayer(`p${d.nextId++}`, a.clientId, a.name, color);
+      const p = newPlayer(`p${d.nextId++}`, a.seatKey, a.name, color);
       p.life = d.settings.startingLife;
       d.players[p.id] = p;
       d.order.push(p.id);
@@ -334,7 +342,11 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
     case 'settings': {
       hostOnly();
       inLobby();
-      Object.assign(d.settings, a.settings);
+      // copy known keys only: Object.assign would honour a "__proto__" key
+      const { startingLife, freeMulligan, autoDraw } = a.settings;
+      if (typeof startingLife === 'number') d.settings.startingLife = startingLife;
+      if (typeof freeMulligan === 'boolean') d.settings.freeMulligan = freeMulligan;
+      if (typeof autoDraw === 'boolean') d.settings.autoDraw = autoDraw;
       for (const id of d.order) d.players[id].life = d.settings.startingLife;
       return;
     }
@@ -354,7 +366,7 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
       inLobby();
       const missing = d.order.filter((id) => !d.decks[id]);
       if (missing.length) fail(`Waiting on a deck from ${nameList(missing.map((id) => pname(d, id)))}`);
-      if (!a.perms || !a.first || !d.players[a.first]) fail('Unresolved start');
+      if (!a.perms || !a.first || !own(d.players, a.first)) fail('Unresolved start');
       const planarIds: CardId[] = [];
       for (const pid of d.order) {
         const deck = d.decks[pid]!;
@@ -373,7 +385,7 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
           }
         }
         p.tokens = [...new Set(deck.entries.filter((e) => e.section === 'token').map((e) => e.defId))];
-        const perm = a.perms[pid];
+        const perm = own(a.perms, pid);
         if (!perm || perm.length !== main.length) fail('Unresolved start');
         p.zones.library = perm.map((i) => main[i]);
       }
@@ -566,7 +578,7 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
     case 'counter': {
       const cards = a.cards.map((id) => card(d, id));
       for (const c of cards) {
-        const next = Math.max(0, (c.counters[a.kind] ?? 0) + a.delta);
+        const next = Math.max(0, (own(c.counters, a.kind) ?? 0) + a.delta);
         if (next === 0) delete c.counters[a.kind];
         else c.counters[a.kind] = next;
       }
@@ -581,7 +593,10 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
       return;
     }
     case 'createToken': {
-      if (!d.players[a.controller]) fail('Unknown controller');
+      if (!own(d.players, a.controller)) fail('Unknown controller');
+      // never let a token def overwrite a real card's def (it would change cards in play)
+      const existing = own(d.defs, a.def.id);
+      if (existing && !existing.isToken) fail('That card id is already in use');
       d.defs[a.def.id] = a.def;
       const count = Math.max(1, Math.min(20, a.count));
       const at = a.x !== undefined && a.y !== undefined ? { x: a.x, y: a.y } : null;
@@ -608,7 +623,7 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
     case 'tidy': {
       if (!a.positions) fail('Unresolved tidy');
       for (const [id, pos] of Object.entries(a.positions)) {
-        const c = d.cards[id];
+        const c = own(d.cards, id);
         if (!c || c.zone !== 'battlefield' || c.controller !== a.player) continue;
         const p = clampToPlay(pos.x, pos.y);
         c.x = p.x;
@@ -660,7 +675,7 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
     }
     case 'playerCounter': {
       const p = player(d, a.player);
-      const next = Math.max(0, (p.counters[a.kind] ?? 0) + a.delta);
+      const next = Math.max(0, (own(p.counters, a.kind) ?? 0) + a.delta);
       if (next === 0) delete p.counters[a.kind];
       else p.counters[a.kind] = next;
       log(d, actor, t, `${p.name}'s ${a.kind}: ${next}`, { key: `pc:${p.id}:${a.kind}` });
@@ -669,7 +684,7 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
     case 'cmdDamage': {
       const p = player(d, a.player);
       const src = player(d, a.source);
-      const prev = p.cmdDamage[src.id] ?? 0;
+      const prev = own(p.cmdDamage, src.id) ?? 0;
       const next = Math.max(0, prev + a.delta);
       p.cmdDamage[src.id] = next;
       p.life -= next - prev;

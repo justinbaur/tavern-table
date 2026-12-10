@@ -5,8 +5,12 @@ import { HostEngine } from '../src/game/host';
 import { createInitialState, reduce } from '../src/game/reducer';
 import type { CardDef, Deck, GameState } from '../src/game/types';
 
+const img = (id: string) => `https://cards.scryfall.io/normal/front/${id}.jpg`;
+/** A valid public seat key (normally SHA-256 of a clientId). */
+const seat = (n: number) => n.toString(16).padStart(64, '0');
+
 function def(id: string, name: string, typeLine = 'Creature — Test', extra: Partial<CardDef> = {}): CardDef {
-  return { id, name, layout: 'normal', typeLine, cmc: 1, colorIdentity: [], faces: [{ name, typeLine }], images: [`img/${id}`], ...extra };
+  return { id, name, layout: 'normal', typeLine, cmc: 1, colorIdentity: [], faces: [{ name, typeLine }], images: [img(id)], ...extra };
 }
 
 function deck(prefix: string): Deck {
@@ -20,7 +24,7 @@ function deck(prefix: string): Deck {
         { name: 'Delver of Secrets', typeLine: 'Creature — Human Wizard' },
         { name: 'Insectile Aberration', typeLine: 'Creature — Human Insect' },
       ],
-      images: ['front', 'back'],
+      images: [img('front'), img('back')],
     }),
   ];
   return {
@@ -49,7 +53,7 @@ function seeded(seed: number) {
 /** A host plus a mirror "client" that only applies broadcast envelopes. */
 function table(players = 2) {
   let clock = 1000;
-  const engine = new HostEngine(createInitialState('client-host', 'Alice'), seeded(42), () => (clock += 10_000));
+  const engine = new HostEngine(createInitialState('Alice'), seeded(42), () => (clock += 10_000));
   let mirror: GameState = engine.state;
   const run = (actor: string | null, a: Action) => {
     const res = engine.apply(actor, a);
@@ -57,7 +61,7 @@ function table(players = 2) {
     else mirror = res.state;
     return res;
   };
-  for (let i = 1; i < players; i++) run(null, { type: 'join', clientId: `client-${i}`, name: `P${i + 1}` });
+  for (let i = 1; i < players; i++) run(null, { type: 'join', seatKey: seat(i), name: `P${i + 1}` });
   const ids = engine.state.order;
   return { engine, run, ids, mirror: () => mirror };
 }
@@ -74,7 +78,7 @@ describe('lobby', () => {
     const t = table(4);
     expect(t.ids).to.have.length(4);
     expect(new Set(t.ids.map((id) => t.engine.state.players[id].color)).size).to.equal(4);
-    expect(() => t.run(null, { type: 'join', clientId: 'x', name: 'Fifth' })).to.throw(ActionError, /full/);
+    expect(() => t.run(null, { type: 'join', seatKey: seat(99), name: 'Fifth' })).to.throw(ActionError, /full/);
   });
 
   it('only lets the host start, and requires every deck', () => {
@@ -366,7 +370,8 @@ describe('host engine', () => {
 
   it('caps dice rolls and rejects oversized results from the wire', () => {
     const { engine, run, ids } = playing();
-    run(ids[0], { type: 'roll', sides: 20, count: 500 });
+    expect(() => run(ids[0], { type: 'roll', sides: 20, count: 500 })).to.throw(ActionError, /dice count/);
+    run(ids[0], { type: 'roll', sides: 20, count: 20 });
     expect(engine.state.log.at(-1)!.roll!.results).to.have.length(20);
     const env: ActionEnvelope = {
       seq: engine.state.seq + 1,

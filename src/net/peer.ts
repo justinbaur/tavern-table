@@ -6,11 +6,28 @@ import Peer, { type DataConnection } from 'peerjs';
 import { ActionError, type Action, type ActionEnvelope } from '../game/actions';
 import type { HostEngine, HostResult } from '../game/host';
 import type { GameState, PlayerId } from '../game/types';
-import { PEER_PREFIX, Receiver, send, type ClientMsg, type HostMsg } from './protocol';
+import { HOST_RX_LIMITS, isClientId, PEER_PREFIX, Receiver, seatKeyOf, send, type ClientMsg, type HostMsg } from './protocol';
 
 export type NetStatus = 'connecting' | 'connected' | 'reconnecting' | 'closed';
 
 const PEER_OPTS = { debug: 1 } as const;
+
+/** Open data connections the host accepts at once (seats are capped separately). */
+const MAX_CONNECTIONS = 8;
+/** A connection must say hello this quickly or it is dropped. */
+const HELLO_TIMEOUT_MS = 10_000;
+/** Per-connection token bucket: bursts of 40 messages, 10/second sustained. */
+const RATE_BURST = 40;
+const RATE_PER_SEC = 10;
+
+interface ConnInfo {
+  player: PlayerId | null;
+  /** hello is accepted once per connection. */
+  greeted: boolean;
+  tokens: number;
+  refilled: number;
+  warned: boolean;
+}
 
 // ---------------------------------------------------------------- host
 
@@ -23,7 +40,7 @@ export interface HostCallbacks {
 
 export class NetHost {
   private peer: Peer | null = null;
-  private conns = new Map<DataConnection, PlayerId | null>();
+  private conns = new Map<DataConnection, ConnInfo>();
   private closed = false;
   private retries = 0;
 
@@ -75,14 +92,26 @@ export class NetHost {
 
   online(): PlayerId[] {
     const ids = new Set<PlayerId>([this.engine.state.hostId]);
-    for (const pid of this.conns.values()) if (pid) ids.add(pid);
+    for (const info of this.conns.values()) if (info.player) ids.add(info.player);
     return [...ids];
   }
 
   private accept(conn: DataConnection) {
-    this.conns.set(conn, null);
-    const rx = new Receiver<ClientMsg>((msg) => this.onMessage(conn, msg));
+    if (this.conns.size >= MAX_CONNECTIONS) {
+      conn.on('open', () => {
+        send(conn, { t: 'reject', message: 'The table is busy — try again shortly' });
+        setTimeout(() => conn.close(), 500);
+      });
+      return;
+    }
+    this.conns.set(conn, { player: null, greeted: false, tokens: RATE_BURST, refilled: Date.now(), warned: false });
+    const rx = new Receiver<ClientMsg>((msg) => this.onMessage(conn, msg), HOST_RX_LIMITS);
     conn.on('data', (data) => rx.push(data));
+    setTimeout(() => {
+      if (this.conns.get(conn)?.player) return;
+      this.conns.delete(conn);
+      conn.close();
+    }, HELLO_TIMEOUT_MS);
     const drop = () => {
       if (!this.conns.has(conn)) return;
       this.conns.delete(conn);
@@ -92,55 +121,87 @@ export class NetHost {
     conn.on('error', drop);
   }
 
+  /** Token bucket per connection; floods are dropped with one warning. */
+  private allow(info: ConnInfo, conn: DataConnection): boolean {
+    const now = Date.now();
+    info.tokens = Math.min(RATE_BURST, info.tokens + ((now - info.refilled) / 1000) * RATE_PER_SEC);
+    info.refilled = now;
+    if (info.tokens >= 1) {
+      info.tokens -= 1;
+      info.warned = false;
+      return true;
+    }
+    if (!info.warned) send(conn, { t: 'error', message: 'Slow down — too many actions at once' });
+    info.warned = true;
+    return false;
+  }
+
   private onMessage(conn: DataConnection, msg: ClientMsg) {
+    const info = this.conns.get(conn);
+    if (!info || !this.allow(info, conn)) return;
     switch (msg.t) {
-      case 'hello':
-        return this.hello(conn, msg.clientId, msg.name);
-      case 'intent': {
-        const actor = this.conns.get(conn);
-        if (actor) this.run(actor, msg.action, conn);
+      case 'hello': {
+        if (info.greeted) return;
+        info.greeted = true;
+        const { clientId, name } = msg as { clientId?: unknown; name?: unknown };
+        if (!isClientId(clientId)) return this.reject(conn, 'Could not join');
+        void this.hello(conn, clientId, typeof name === 'string' ? name : '');
         return;
       }
-      case 'resync': {
-        if (this.conns.get(conn)) send(conn, { t: 'snapshot', state: this.engine.state });
+      case 'intent':
+        // the action is untrusted; HostEngine validates it
+        if (info.player) this.run(info.player, (msg as { action?: unknown }).action, conn);
         return;
-      }
+      case 'resync':
+        if (info.player) send(conn, { t: 'snapshot', state: this.engine.state });
+        return;
     }
   }
 
-  private hello(conn: DataConnection, clientId: string, name: string) {
-    let player = Object.values(this.engine.state.players).find((p) => p.clientId === clientId);
+  private reject(conn: DataConnection, message: string) {
+    this.conns.delete(conn);
+    send(conn, { t: 'reject', message });
+    setTimeout(() => conn.close(), 500);
+    this.presence();
+  }
+
+  private async hello(conn: DataConnection, clientId: string, name: string) {
+    const seatKey = await seatKeyOf(clientId);
+    if (!this.conns.has(conn)) return; // dropped while hashing
+    const find = () => Object.values(this.engine.state.players).find((p) => p.seatKey === seatKey);
+    let player = find();
     if (!player) {
       try {
-        this.broadcast(this.engine.apply(null, { type: 'join', clientId, name }));
+        this.broadcast(this.engine.apply(null, { type: 'join', seatKey, name }));
       } catch (e) {
-        send(conn, { t: 'reject', message: e instanceof Error ? e.message : 'Could not join' });
-        setTimeout(() => conn.close(), 500);
-        return;
+        return this.reject(conn, e instanceof ActionError ? e.message : 'Could not join');
       }
-      player = Object.values(this.engine.state.players).find((p) => p.clientId === clientId)!;
+      player = find()!;
       this.cb.onState(this.engine.state);
     }
+    // the host's seat is only ever driven locally (it has no claimable key, but be explicit)
+    if (player.id === this.engine.state.hostId) return this.reject(conn, 'Could not join');
     // a second tab with the same identity replaces the first
-    for (const [c, pid] of this.conns) {
-      if (pid !== player.id || c === conn) continue;
+    for (const [c, other] of this.conns) {
+      if (other.player !== player.id || c === conn) continue;
       this.conns.delete(c);
       send(c, { t: 'reject', message: 'You joined this table from another tab' });
       setTimeout(() => c.close(), 500);
     }
-    this.conns.set(conn, player.id);
+    this.conns.get(conn)!.player = player.id;
     send(conn, { t: 'welcome', you: player.id, state: this.engine.state, online: this.online() });
     this.presence();
   }
 
-  private run(actor: PlayerId, action: Action, conn: DataConnection | null) {
+  private run(actor: PlayerId, action: unknown, conn: DataConnection | null) {
     try {
       const res = this.engine.apply(actor, action);
       this.broadcast(res);
       this.cb.onState(this.engine.state);
-      if (action.type === 'kick') {
-        for (const [c, pid] of this.conns) {
-          if (pid !== action.player) continue;
+      const done = res.kind === 'action' ? res.env.action : null;
+      if (done?.type === 'kick') {
+        for (const [c, info] of this.conns) {
+          if (info.player !== done.player) continue;
           this.conns.delete(c);
           send(c, { t: 'reject', message: 'You were removed from the table' });
           setTimeout(() => c.close(), 500);
@@ -157,13 +218,13 @@ export class NetHost {
 
   private broadcast(res: HostResult) {
     const msg: HostMsg = res.kind === 'action' ? { t: 'action', env: res.env } : { t: 'snapshot', state: res.state };
-    for (const [c, pid] of this.conns) if (pid) send(c, msg);
+    for (const [c, info] of this.conns) if (info.player) send(c, msg);
   }
 
   private presence() {
     const online = this.online();
     this.cb.onPresence(online);
-    for (const [c, pid] of this.conns) if (pid) send(c, { t: 'presence', online });
+    for (const [c, info] of this.conns) if (info.player) send(c, { t: 'presence', online });
   }
 }
 

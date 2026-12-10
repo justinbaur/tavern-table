@@ -1,4 +1,5 @@
 import type { CardDef } from '../game/types';
+import { safeImage } from '../game/validate';
 import { useStore } from '../store';
 
 export function CardBack() {
@@ -11,7 +12,8 @@ export function CardBack() {
 
 export function CardImage({ def, transformed }: { def: CardDef | undefined; transformed?: boolean }) {
   if (!def) return <CardBack />;
-  const img = transformed && def.images[1] ? def.images[1] : def.images[0];
+  // defs come from peers: only ever load Scryfall-hosted images
+  const img = safeImage(transformed && def.images[1] ? def.images[1] : def.images[0]);
   const rotate = transformed && def.rotateOnTransform;
   if (!img) {
     const face = transformed && def.faces[1] ? def.faces[1] : def.faces[0];

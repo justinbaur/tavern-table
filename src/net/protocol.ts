@@ -23,11 +23,33 @@ export const PEER_PREFIX = 'tavern-table-v1-';
 const CHUNK = 16_000;
 
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+/** 31^6 ≈ 887M codes, so guessing a live room through the broker is impractical. */
+export const CODE_LENGTH = 6;
 
 export function newRoomCode(): string {
-  const buf = new Uint32Array(5);
-  crypto.getRandomValues(buf);
-  return [...buf].map((n) => CODE_CHARS[n % CODE_CHARS.length]).join('');
+  // rejection sampling keeps every character equally likely
+  const limit = Math.floor(256 / CODE_CHARS.length) * CODE_CHARS.length;
+  let out = '';
+  while (out.length < CODE_LENGTH) {
+    const buf = new Uint8Array(16);
+    crypto.getRandomValues(buf);
+    for (const n of buf) if (n < limit && out.length < CODE_LENGTH) out += CODE_CHARS[n % CODE_CHARS.length];
+  }
+  return out;
+}
+
+/** A clientId is a per-browser secret: a random UUID. */
+export function isClientId(v: unknown): v is string {
+  return typeof v === 'string' && /^[0-9a-f-]{32,40}$/i.test(v);
+}
+
+/**
+ * The public, replicated form of a clientId. Peers can see every seat key but
+ * can't turn one back into the clientId needed to claim the seat.
+ */
+export async function seatKeyOf(clientId: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`tavern-table-seat:${clientId}`));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 export function normalizeCode(code: string): string {
@@ -46,35 +68,73 @@ export function send(conn: DataConnection, msg: ClientMsg | HostMsg) {
   for (let i = 0; i < n; i++) conn.send(`C${id}|${i}|${n}|${json.slice(i * CHUNK, (i + 1) * CHUNK)}`);
 }
 
-/** Reassembles framed messages arriving on one connection. */
-export class Receiver<T> {
-  private partial = new Map<string, string[]>();
+export interface ReceiverLimits {
+  /** Most chunks in one message (× CHUNK chars each). */
+  maxChunks: number;
+  /** Most messages being reassembled at once; the oldest is dropped beyond it. */
+  maxPending: number;
+}
 
-  constructor(private onMessage: (msg: T) => void) {}
+/** Guests send decks (~200KB); the host sends snapshots, which can be a few MB. */
+export const HOST_RX_LIMITS: ReceiverLimits = { maxChunks: 64, maxPending: 2 };
+export const CLIENT_RX_LIMITS: ReceiverLimits = { maxChunks: 1024, maxPending: 4 };
+
+interface PendingMessage {
+  parts: (string | undefined)[];
+  have: number;
+}
+
+/**
+ * Reassembles framed messages arriving on one connection. Frames come from
+ * another browser, so every header field is checked and memory is bounded.
+ * Delivered messages are only known to be JSON objects; callers validate them.
+ */
+export class Receiver<T> {
+  private partial = new Map<string, PendingMessage>();
+
+  constructor(
+    private onMessage: (msg: T) => void,
+    private limits: ReceiverLimits = CLIENT_RX_LIMITS,
+  ) {}
 
   push(data: unknown) {
-    if (typeof data !== 'string' || data.length === 0) return;
+    if (typeof data !== 'string' || data.length === 0 || data.length > CHUNK + 64) return;
     if (data[0] === 'M') {
       this.deliver(data.slice(1));
       return;
     }
     if (data[0] !== 'C') return;
-    const [id, i, n] = data.slice(1).split('|', 3);
-    const payload = data.slice(1 + id.length + i.length + n.length + 3);
-    const parts = this.partial.get(id) ?? new Array<string>(Number(n));
-    parts[Number(i)] = payload;
-    this.partial.set(id, parts);
-    if (parts.filter((p) => p !== undefined).length === parts.length) {
+    const m = /^C([a-z0-9]{1,12})\|(\d{1,5})\|(\d{1,5})\|/.exec(data);
+    if (!m) return;
+    const [header, id] = m;
+    const i = Number(m[2]);
+    const n = Number(m[3]);
+    if (n < 2 || n > this.limits.maxChunks || i >= n) return;
+    let entry = this.partial.get(id);
+    if (entry && entry.parts.length !== n) return;
+    if (!entry) {
+      while (this.partial.size >= this.limits.maxPending) this.partial.delete(this.partial.keys().next().value!);
+      entry = { parts: new Array<string | undefined>(n).fill(undefined), have: 0 };
+      this.partial.set(id, entry);
+    }
+    if (entry.parts[i] !== undefined) return;
+    entry.parts[i] = data.slice(header.length);
+    entry.have++;
+    if (entry.have === n) {
       this.partial.delete(id);
-      this.deliver(parts.join(''));
+      this.deliver(entry.parts.join(''));
     }
   }
 
   private deliver(json: string) {
+    let msg: unknown;
     try {
-      this.onMessage(JSON.parse(json) as T);
-    } catch (e) {
-      console.warn('Dropped malformed message', e);
+      msg = JSON.parse(json);
+    } catch {
+      console.warn('Dropped malformed message');
+      return;
     }
+    if (typeof msg !== 'object' || msg === null || Array.isArray(msg) || typeof (msg as { t?: unknown }).t !== 'string') return;
+    this.onMessage(msg as T);
   }
 }

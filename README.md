@@ -24,6 +24,13 @@ A browser-based, peer-to-peer tabletop for **Magic: The Gathering**, built for 1
 
 Hidden information is trust-based: your hand is only drawn on your screen, but a peer with dev tools could inspect the game state. It's meant for friends.
 
+Everything else a peer sends is checked by the host:
+- Actions are validated and size-limited, and connections are rate-limited.
+- Card images are only loaded from Scryfall.
+- Seats can't be taken over, because only a hash of each player's identity is shared.
+
+WebRTC connects browsers directly, so the players at a table can see each other's IP addresses.
+
 ## Running locally
 
 ```bash

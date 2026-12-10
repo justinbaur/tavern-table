@@ -2,9 +2,10 @@
 // unit-tested: feed it (actor, intent) pairs and broadcast what it returns.
 
 import { ActionError, type Action, type ActionEnvelope } from './actions';
-import { reduce } from './reducer';
+import { HOST_SEAT, reduce } from './reducer';
 import { resolve, type Rng } from './resolve';
-import type { GameState, PlayerId } from './types';
+import type { GameState, Player, PlayerId } from './types';
+import { validateIntent } from './validate';
 
 const HISTORY_LIMIT = 40;
 
@@ -27,8 +28,13 @@ export class HostEngine {
     this.state = state;
   }
 
-  /** Apply an intent from `actor`. Throws ActionError if it is invalid. */
-  apply(actor: PlayerId | null, intent: Action): HostResult {
+  /**
+   * Apply an intent from `actor`. Throws ActionError if it is invalid.
+   * `raw` is untrusted (it may come straight off the network); it is
+   * validated and rebuilt before anything reads it.
+   */
+  apply(actor: PlayerId | null, raw: unknown): HostResult {
+    const intent = validateIntent(raw, actor);
     if (intent.type === 'undo') return this.undo(actor);
     const action = resolve(this.state, intent, actor, this.rng);
     const env: ActionEnvelope = { seq: this.state.seq + 1, actor, t: this.now(), action };
@@ -64,6 +70,21 @@ export class HostEngine {
     this.state = state;
     this.history = [];
   }
+}
+
+/**
+ * Prepare a saved state for hosting: the host seat gets the host key, and
+ * saves from before seat keys existed lose their (replicated, so leaked)
+ * clientIds. Guests from such a save rejoin as new players in the lobby only.
+ */
+export function prepareResume(state: GameState): GameState {
+  const players: Record<PlayerId, Player> = {};
+  for (const [id, p] of Object.entries(state.players)) {
+    const { clientId: _legacy, ...rest } = p as Player & { clientId?: string };
+    const seatKey = id === state.hostId ? HOST_SEAT : typeof rest.seatKey === 'string' ? rest.seatKey : '';
+    players[id] = { ...rest, seatKey };
+  }
+  return { ...state, players };
 }
 
 // Log-only actions: they change nothing undo could restore, and skipping them
