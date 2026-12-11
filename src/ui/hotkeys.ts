@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { areaRects } from '../game/geometry';
+import { isMine } from '../game/reducer';
 import type { CardId } from '../game/types';
 import { dispatch, useStore } from '../store';
 import { askNumber, cardOps, libraryOps, turnOps } from './ops';
@@ -7,9 +8,13 @@ import { askNumber, cardOps, libraryOps, turnOps } from './ops';
 /** Cards a hotkey applies to: hovered card (or its selection), else the selection. */
 function hotTargets(): CardId[] {
   const s = useStore.getState();
-  const h = s.hoverCard && s.game?.cards[s.hoverCard] ? s.hoverCard : null;
-  if (h) return s.selection.includes(h) ? s.selection : [h];
-  return s.selection.filter((id) => s.game?.cards[id]);
+  const g = s.game;
+  if (!g) return [];
+  // hotkeys only ever act on your own cards
+  const own = (id: CardId) => !!g.cards[id] && isMine(g.cards[id], s.me);
+  const h = s.hoverCard && g.cards[s.hoverCard] ? s.hoverCard : null;
+  if (h) return (s.selection.includes(h) ? s.selection : [h]).filter(own);
+  return s.selection.filter(own);
 }
 
 export function useHotkeys() {

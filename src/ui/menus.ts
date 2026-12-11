@@ -1,6 +1,7 @@
 // Context-menu builders.
 
 import { normalizeCounterKind, parsePtKind } from '../game/counters';
+import { isMine } from '../game/reducer';
 import { ABILITY_MARKERS, type CardId, type PileZone, type PlayerId } from '../game/types';
 import { dispatch, useStore, type MenuItem } from '../store';
 import { askNumber, cardOps, libraryOps, openViewer, targets } from './ops';
@@ -9,6 +10,7 @@ const S = () => useStore.getState();
 
 export function showMenu(e: { clientX: number; clientY: number; preventDefault(): void }, items: MenuItem[]) {
   e.preventDefault();
+  if (!items.length) return; // nothing you may do here (e.g. another player's cards)
   S().set({ menu: { x: e.clientX, y: e.clientY, items } });
 }
 
@@ -118,6 +120,8 @@ export function cardMenu(id: CardId): MenuItem[] {
   const ids = targets(id);
   const many = ids.length > 1 ? ` (${ids.length})` : '';
   const link = !c.faceDown || c.controller === me ? scryfallLink(c.defId) : null;
+  // another player's card: look, don't touch
+  if (!isMine(c, me)) return link ? [link] : [];
 
   if (c.zone === 'battlefield') {
     const items: MenuItem[] = [
@@ -178,13 +182,8 @@ export function pileMenu(owner: PlayerId, zone: PileZone): MenuItem[] {
   const view = (z: PileZone) => () => openViewer({ owner, zone: z, mode: 'view' });
 
   if (zone === 'library') {
-    if (!mine) {
-      return [
-        { label: 'Look at top N…', onClick: () => askNumber('Look at how many?', 1, (n) => libraryOps.peekTop('look', n, owner)) },
-        { label: 'Search library', onClick: () => libraryOps.search(owner) },
-        { label: 'Reveal top card', onClick: () => libraryOps.revealTop(owner) },
-      ];
-    }
+    // another player's library is theirs alone: no looking, searching or revealing
+    if (!mine) return [];
     return [
       { label: 'Draw', hint: 'D', onClick: () => libraryOps.draw(1) },
       { label: 'Draw N…', onClick: () => askNumber('Draw how many?', 2, libraryOps.draw) },
@@ -208,6 +207,7 @@ export function pileMenu(owner: PlayerId, zone: PileZone): MenuItem[] {
 
 export function areaMenu(owner: PlayerId): MenuItem[] {
   const { me } = S();
+  if (owner !== me) return []; // hands off other players' battlefields
   const items: MenuItem[] = [
     { label: 'Create token…', onClick: () => S().set({ tokenPanel: { controller: owner } }) },
     { label: 'Tidy battlefield', onClick: () => dispatch({ type: 'tidy', player: owner }) },

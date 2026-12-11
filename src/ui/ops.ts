@@ -1,6 +1,7 @@
 // Shared card/library operations used by context menus, hotkeys and buttons.
 
 import type { Dest } from '../game/actions';
+import { isMine } from '../game/reducer';
 import { MAX_HAND, type CardId, type GameState, type PileZone, type PlayerId } from '../game/types';
 import { dispatch, useStore, type Viewer } from '../store';
 
@@ -11,7 +12,9 @@ const me = (): PlayerId => S().me!;
 /** Cards an action should apply to: the selection if `id` is part of it. */
 export function targets(id: CardId): CardId[] {
   const sel = S().selection;
-  return sel.includes(id) ? sel.filter((c) => game().cards[c]) : [id];
+  const ids = sel.includes(id) ? sel.filter((c) => game().cards[c]) : [id];
+  // only your own cards: other players' cards can be selected, but not acted on
+  return ids.filter((c) => isMine(game().cards[c], me()));
 }
 
 export function askNumber(title: string, value: number | undefined, onSubmit: (n: number) => void) {
@@ -93,6 +96,8 @@ export const cardOps = {
     dispatch({ type: 'transform', cards: ids });
   },
   move(ids: CardId[], to: Dest, faceDown?: boolean) {
+    ids = ids.filter((id) => game().cards[id] && isMine(game().cards[id], me()));
+    if (!ids.length) return;
     dispatch({ type: 'move', cards: ids, to, faceDown });
     S().set({ selection: S().selection.filter((id) => !ids.includes(id)) });
   },

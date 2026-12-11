@@ -382,7 +382,7 @@ function Pile({ pid, zone }: { pid: PlayerId; zone: 'library' | 'graveyard' | 'e
         onClick={() => !topId && zone !== 'library' && onClick()}
         onPointerEnter={() => topId && zone !== 'library' && hoverCard(topId)}
         onPointerLeave={() => hoverCard(null)}
-        title={zone === 'library' ? (mine ? 'Click to draw · right-click for more' : 'Right-click for options') : 'Click to view'}
+        title={zone === 'library' ? (mine ? 'Click to draw · right-click for more' : 'Their library (hidden)') : 'Click to view'}
       >
         {top ? hiddenTop ? <CardBack /> : <CardImage def={def} transformed={top.transformed} /> : <div className="pile-empty" />}
         {zone === 'library' && ids.length > 1 && <div className="pile-depth" />}

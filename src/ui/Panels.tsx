@@ -56,6 +56,7 @@ export function ZoneViewer() {
   const isLib = v.zone === 'library';
 
   const quick = (id: CardId): { label: string; run: () => void }[] => {
+    if (v.owner !== me) return []; // another player's graveyard or exile: view only
     const top = { label: '↑ Top', run: () => cardOps.toZone([id], 'library', 'top') };
     const bottom = { label: '↓ Bottom', run: () => cardOps.toZone([id], 'library', 'bottom') };
     const gy = { label: 'Graveyard', run: () => cardOps.toZone([id], 'graveyard') };

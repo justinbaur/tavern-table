@@ -5,6 +5,7 @@
 //   hand                     the local player's hand (index from cursor x)
 
 import { create } from 'zustand';
+import { isMine } from '../game/reducer';
 import { CARD_H, CARD_W, areaRects, snap as snapTo, worldToArea } from '../game/geometry';
 import type { CardId, PileZone, PlayerId } from '../game/types';
 import { dispatch, useStore } from '../store';
@@ -31,6 +32,12 @@ export function beginCardPointer(
 ) {
   if (e.button !== 0) return;
   e.stopPropagation();
+  // other players' cards can't be picked up; a click still goes through
+  // (e.g. to view their graveyard), and click actions only touch your own cards
+  const s0 = useStore.getState();
+  const primary = s0.game?.cards[opts.primary];
+  const canDrag = !!primary && isMine(primary, s0.me);
+  opts = { ...opts, cards: opts.cards.filter((id) => s0.game!.cards[id] && isMine(s0.game!.cards[id], s0.me)) };
   const el = e.currentTarget as HTMLElement;
   const rect = el.getBoundingClientRect();
   const startX = e.clientX;
@@ -39,7 +46,7 @@ export function beginCardPointer(
   let active = false;
 
   const move = (ev: PointerEvent) => {
-    if (!active && Math.hypot(ev.clientX - startX, ev.clientY - startY) < THRESHOLD) return;
+    if (!active && (!canDrag || Math.hypot(ev.clientX - startX, ev.clientY - startY) < THRESHOLD)) return;
     if (!active) {
       active = true;
       document.body.classList.add('dragging');

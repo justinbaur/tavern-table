@@ -373,6 +373,48 @@ function newInstance(d: D, defId: string, owner: PlayerId, zone: ZoneName, isTok
   return d.cards[id];
 }
 
+// ---------------------------------------------------------------- ownership
+
+/** Actions that act on specific cards; the actor must own or control every one. */
+const CARD_ACTIONS = new Set<Action['type']>([
+  'move',
+  'tap',
+  'flip',
+  'transform',
+  'counter',
+  'ability',
+  'clearAbilities',
+  'sick',
+  'reveal',
+  'cloneCard',
+]);
+
+/**
+ * Your cards are the ones you control on the battlefield, and the ones you
+ * own everywhere else. A card someone else has stolen is theirs to handle.
+ */
+export function isMine(c: CardInstance, actor: PlayerId | null): boolean {
+  return actor !== null && (c.zone === 'battlefield' ? c.controller : c.owner) === actor;
+}
+
+/**
+ * Players only touch their own board: their own cards, their own tidy,
+ * tokens under their own control, and only their own library or hand to look
+ * at. (Life, player counters and commander damage stay open to anyone, and you
+ * may still hand one of your cards to another player.)
+ */
+function assertOwnBoard(d: D, a: Action, actor: PlayerId | null) {
+  if (CARD_ACTIONS.has(a.type)) {
+    const ids = a.type === 'cloneCard' ? [a.card] : 'cards' in a ? a.cards : [];
+    for (const id of ids) if (!isMine(card(d, id), actor)) fail("That's another player's card");
+  }
+  if (a.type === 'tidy' && a.player !== actor) fail("You can only tidy your own battlefield");
+  if (a.type === 'createToken' && a.controller !== actor) fail('You can only create tokens on your own battlefield');
+  if (a.type === 'peek' && a.owner !== actor && (a.zone === 'library' || a.zone === 'hand')) {
+    fail("You can't look at another player's library or hand");
+  }
+}
+
 // ---------------------------------------------------------------- apply
 
 function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
@@ -383,6 +425,8 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
   const inLobby = () => {
     if (d.phase !== 'lobby') fail('The game has already started');
   };
+
+  assertOwnBoard(d, a, actor);
 
   switch (a.type) {
     // ------------------------------------------------------------ lobby

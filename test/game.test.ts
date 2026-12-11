@@ -529,6 +529,55 @@ describe('ability markers', () => {
   });
 });
 
+describe('hands off other players\' boards', () => {
+  it('rejects acting on cards you neither own nor control', () => {
+    const { engine, run, ids } = playing(2);
+    const [a, b] = ids;
+    const theirs = engine.state.players[b].zones.hand[0];
+    run(b, { type: 'move', cards: [theirs], to: { zone: 'battlefield', controller: b } });
+    for (const act of [
+      { type: 'tap', cards: [theirs], tapped: true },
+      { type: 'move', cards: [theirs], to: { zone: 'graveyard' } },
+      { type: 'counter', cards: [theirs], kind: '+1/+1', delta: 1 },
+      { type: 'ability', cards: [theirs], ability: 'Flying', on: true },
+      { type: 'sick', cards: [theirs], sick: true },
+      { type: 'flip', cards: [theirs] },
+      { type: 'cloneCard', card: theirs },
+      { type: 'reveal', cards: [engine.state.players[b].zones.library[0]] },
+    ] as Action[]) {
+      expect(() => run(a, act), act.type).to.throw(ActionError, /another player/);
+    }
+    expect(engine.state.cards[theirs]).to.include({ zone: 'battlefield', tapped: false });
+  });
+
+  it('rejects looking at their library, tidying their side, or making tokens there', () => {
+    const { run, ids } = playing(2);
+    const [a, b] = ids;
+    expect(() => run(a, { type: 'peek', zone: 'library', owner: b, kind: 'look', n: 1 })).to.throw(ActionError, /library/);
+    expect(() => run(a, { type: 'peek', zone: 'library', owner: b, kind: 'search' })).to.throw(ActionError);
+    expect(() => run(a, { type: 'tidy', player: b })).to.throw(ActionError, /own battlefield/);
+    const goblin = def('tok', 'Goblin', 'Token Creature — Goblin', { isToken: true });
+    expect(() => run(a, { type: 'createToken', def: goblin, controller: b, count: 1 })).to.throw(ActionError, /own battlefield/);
+    // public zones and your own library are fine
+    run(a, { type: 'peek', zone: 'graveyard', owner: b, kind: 'view' });
+    run(a, { type: 'peek', zone: 'library', owner: a, kind: 'look', n: 2 });
+  });
+
+  it('still lets you hand over your own card, and the new controller handles it', () => {
+    const { engine, run, ids } = playing(2);
+    const [a, b] = ids;
+    const mine = engine.state.players[a].zones.hand[0];
+    run(a, { type: 'move', cards: [mine], to: { zone: 'battlefield', controller: b } });
+    expect(engine.state.cards[mine].controller).to.equal(b);
+    // now it's theirs to tap; the owner can't touch it while they control it
+    expect(() => run(a, { type: 'tap', cards: [mine], tapped: true })).to.throw(ActionError);
+    run(b, { type: 'tap', cards: [mine], tapped: true });
+    // life and commander damage stay open to everyone
+    run(a, { type: 'life', player: b, delta: -3 });
+    expect(engine.state.players[b].life).to.equal(37);
+  });
+});
+
 describe('summoning-sickness tilt', () => {
   const cardOf = (s: GameState, defId: string) => Object.values(s.cards).find((c) => c.defId === defId && c.zone !== 'command')!.id;
 

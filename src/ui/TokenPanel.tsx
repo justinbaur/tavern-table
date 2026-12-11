@@ -1,6 +1,6 @@
 // Token side panel: sits beside the table while you play. Click a token to
-// create it (it lands in the row for its type), or drag it onto any
-// battlefield to create it right there, under that battlefield's player.
+// create it (it lands in the row for its type), or drag it onto your own
+// battlefield to create it right there.
 
 import { useEffect, useMemo, useState } from 'react';
 import { fetchCard, searchCards } from '../deck/scryfall';
@@ -120,7 +120,10 @@ export function TokenPanel() {
         return;
       }
       const at = tableDropPoint(ev.clientX, ev.clientY);
-      if (at) void create(src, at);
+      if (!at) return;
+      // tokens only go on your own battlefield
+      if (at.controller !== controller) toast('Tokens can only go on your own battlefield');
+      else void create(src, at);
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
@@ -130,7 +133,7 @@ export function TokenPanel() {
     <button
       key={src.kind === 'def' ? src.def.id : src.id}
       className="token-result"
-      title={`${title} — click to create, or drag onto a battlefield`}
+      title={`${title} — click to create, or drag onto your battlefield`}
       disabled={busy}
       onPointerDown={(e) => onTilePointerDown(e, src)}
     >
@@ -149,21 +152,11 @@ export function TokenPanel() {
       </header>
       <div className="token-panel-opts">
         <label>
-          For
-          <select value={controller} onChange={(e) => set({ tokenPanel: { controller: e.target.value } })}>
-            {game.order.map((pid) => (
-              <option key={pid} value={pid}>
-                {game.players[pid].name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
           Count
           <input type="number" min={1} max={20} value={count} onChange={(e) => setCount(Math.min(20, Math.max(1, Number(e.target.value) || 1)))} />
         </label>
       </div>
-      <p className="muted small">Click to create, or drag onto any battlefield.</p>
+      <p className="muted small">Click to create, or drag onto your battlefield.</p>
       <div className="token-panel-body">
         {deckTokens.length > 0 && (
           <section>

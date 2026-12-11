@@ -39,5 +39,6 @@ A P2P Magic: The Gathering tabletop. Static React app, no backend.
 ## Rules of thumb
 - New game features go in this order: `Action` variant, reducer case (plus resolve if it's random), test in `test/game.test.ts`, then UI.
 - Moves into non-battlefield zones always go to the card's **owner**. Tokens that leave the battlefield are deleted.
+- **Hands off other players' boards.** `assertOwnBoard` in the reducer means you may only act on cards you control (battlefield) or own (other zones), tidy your own side, create tokens under your own control, and look at only your own library or hand. Life, player counters and commander damage stay open to anyone, and you may still give one of your own cards to another player. The UI mirrors this (`isMine`), but the reducer is what enforces it. Card identities are still in the replicated state, so this is not secrecy against someone reading the raw data.
 - The log is append-only, and hidden-zone moves must not leak card names (see `move` in the reducer).
 - ManaBox share URLs are not supported, because they have no CORS headers. The deck is embedded as Astro island props in the HTML, so a v2 fix needs a proxy such as a Cloudflare Worker.
