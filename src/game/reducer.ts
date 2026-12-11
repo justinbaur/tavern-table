@@ -4,15 +4,20 @@
 
 import { produce, type Draft } from 'immer';
 import { ActionError, type Action, type ActionEnvelope, type Dest } from './actions';
+import { normalizeCounterKind } from './counters';
 import { clampToPlay, freeSpot, MAT, rowForType } from './geometry';
 import {
   DEFAULT_SETTINGS,
   HIDDEN_ZONES,
+  ABILITY_MARKERS,
   LOG_LIMIT,
+  MAX_ABILITIES,
+  MID_GAME_SETTINGS,
   MAX_DICE,
   MAX_PLAYERS,
   PLAYER_COLORS,
   STEPS,
+  turnSteps,
   type CardId,
   type CardInstance,
   type GameState,
@@ -20,6 +25,9 @@ import {
   type PileZone,
   type Player,
   type PlayerId,
+  type FirstRollRound,
+  type Settings,
+  type Step,
   type ZoneName,
 } from './types';
 
@@ -30,13 +38,17 @@ const COALESCE_MS = 4000;
 /** The host's own seat is never claimed over the network, so it has no real key. */
 export const HOST_SEAT = 'host';
 
-export function createInitialState(hostName: string): GameState {
+/** `defaults` are the host's saved preferences for new tables (see storage.ts). */
+export function createInitialState(hostName: string, defaults: Partial<Settings> = {}): GameState {
+  const settings = { ...DEFAULT_SETTINGS };
+  applySettings(settings, defaults);
   const host = newPlayer('p1', HOST_SEAT, hostName, PLAYER_COLORS[0]);
+  host.life = settings.startingLife;
   return {
     seq: 0,
     phase: 'lobby',
     hostId: host.id,
-    settings: { ...DEFAULT_SETTINGS },
+    settings,
     players: { [host.id]: host },
     order: [host.id],
     decks: { [host.id]: null },
@@ -49,6 +61,17 @@ export function createInitialState(hostName: string): GameState {
     zTop: 0,
     log: [],
   };
+}
+
+/** Copy known, well-typed keys only: Object.assign would honour a "__proto__" key. */
+function applySettings(out: Settings, s: Partial<Settings>) {
+  const { startingLife, freeMulligan, autoDraw, upkeep } = s;
+  if (typeof startingLife === 'number' && Number.isInteger(startingLife) && startingLife >= 1 && startingLife <= 999) {
+    out.startingLife = startingLife;
+  }
+  if (typeof freeMulligan === 'boolean') out.freeMulligan = freeMulligan;
+  if (typeof autoDraw === 'boolean') out.autoDraw = autoDraw;
+  if (typeof upkeep === 'boolean') out.upkeep = upkeep;
 }
 
 function newPlayer(id: PlayerId, seatKey: string, name: string, color: string): Player {
@@ -158,7 +181,8 @@ function removeFromZone(d: D, c: Draft<CardInstance>) {
 function autoSpot(d: D, c: Draft<CardInstance>, controller: PlayerId): { x: number; y: number } {
   const def = d.defs[c.defId];
   const typeLine = c.faceDown ? 'Creature' : (def?.faces[0]?.typeLine ?? def?.typeLine ?? '');
-  const zone = c.isToken ? MAT.tokens : MAT[rowForType(typeLine)];
+  // tokens go where their type belongs: a Goblin token with creatures, a Treasure with artifacts
+  const zone = MAT[rowForType(typeLine)];
   const occupied = d.battlefield
     .map((id) => d.cards[id])
     .filter((o) => o && o.id !== c.id && o.controller === controller)
@@ -182,6 +206,8 @@ function place(
       c.counters = {};
       c.transformed = false;
       c.faceDown = faceDown ?? false;
+      c.sick = false;
+      c.abilities = [];
       if (!pos) pos = autoSpot(d, c, to.controller);
     } else if (faceDown !== undefined) c.faceDown = faceDown;
     const p = clampToPlay(pos?.x ?? c.x, pos?.y ?? c.y);
@@ -198,6 +224,8 @@ function place(
     return false;
   }
   c.tapped = false;
+  c.sick = false;
+  c.abilities = [];
   c.counters = {};
   c.transformed = false;
   c.faceDown = to.zone === 'exile' ? (faceDown ?? false) : false;
@@ -261,8 +289,56 @@ function beginTurn(d: D, pid: PlayerId | null, t: number) {
     const c = d.cards[id];
     if (c.controller === pid) c.tapped = false;
   }
-  d.turn.step = 'upkeep';
   log(d, null, t, `Turn ${d.turn.number}: ${pname(d, pid)}`, { kind: 'system' });
+  enterStep(d, d.settings.upkeep ? 'upkeep' : 'draw', t);
+}
+
+/** The step after the current one, skipping steps the settings turn off. */
+function stepAfter(d: D): Step | null {
+  const enabled = turnSteps(d.settings);
+  for (let i = STEPS.indexOf(d.turn.step) + 1; i < STEPS.length; i++) {
+    if (enabled.includes(STEPS[i])) return STEPS[i];
+  }
+  return null;
+}
+
+function enterStep(d: D, step: Step, t: number) {
+  d.turn.step = step;
+  if (step !== 'draw' || !d.turn.active) return;
+  // the starting player skips their first draw in a 2-player game
+  const skip = d.turn.number === 1 && d.order.length === 2;
+  if (skip) d.turn.step = 'main1';
+  else if (d.settings.autoDraw) {
+    const n = drawCards(d, d.turn.active, 1);
+    log(d, d.turn.active, t, `${pname(d, d.turn.active)} draws ${cardsPhrase(n)} for the turn`);
+    d.turn.step = 'main1';
+  }
+}
+
+/**
+ * Check the host's first-player rolls and return the winner. Round 0 must be
+ * every player; each later round exactly the players tied for the top of the
+ * round before; the last round has a single highest roll.
+ */
+function firstFromRolls(rounds: FirstRollRound[] | undefined, order: PlayerId[]): PlayerId {
+  if (!rounds?.length || rounds.length > 100) fail('Unresolved start');
+  let contenders = order;
+  for (const [i, round] of rounds.entries()) {
+    const who = round.map((r) => r.player);
+    const same = who.length === contenders.length && new Set(who).size === who.length && who.every((p) => contenders.includes(p));
+    if (!same || !round.every((r) => Number.isInteger(r.value) && r.value >= 1 && r.value <= 20)) fail('Unresolved start');
+    const top = Math.max(...round.map((r) => r.value));
+    contenders = round.filter((r) => r.value === top).map((r) => r.player);
+    // a decided round must be the last; an undecided one must not be
+    if ((contenders.length === 1) !== (i === rounds.length - 1)) fail('Unresolved start');
+  }
+  return contenders[0];
+}
+
+/** Use the menu's spelling for known abilities ("trample" becomes "Trample"); keep custom names as typed. */
+function abilityName(raw: string): string {
+  const name = raw.trim().replace(/\s+/g, ' ');
+  return ABILITY_MARKERS.find((k) => k.toLowerCase() === name.toLowerCase()) ?? name;
 }
 
 function maybeFinishMulligans(d: D, t: number) {
@@ -341,13 +417,22 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
     }
     case 'settings': {
       hostOnly();
-      inLobby();
-      // copy known keys only: Object.assign would honour a "__proto__" key
-      const { startingLife, freeMulligan, autoDraw } = a.settings;
-      if (typeof startingLife === 'number') d.settings.startingLife = startingLife;
-      if (typeof freeMulligan === 'boolean') d.settings.freeMulligan = freeMulligan;
-      if (typeof autoDraw === 'boolean') d.settings.autoDraw = autoDraw;
-      for (const id of d.order) d.players[id].life = d.settings.startingLife;
+      // a few settings can change mid-game (e.g. upkeep, when an upkeep trigger lands)
+      const midGame: readonly string[] = MID_GAME_SETTINGS;
+      const entries = Object.entries(a.settings).filter(([, v]) => v !== undefined);
+      if (entries.some(([k]) => !midGame.includes(k))) inLobby();
+      const before = { ...d.settings };
+      applySettings(d.settings, a.settings);
+      if (d.phase === 'lobby') {
+        for (const id of d.order) d.players[id].life = d.settings.startingLife;
+        return;
+      }
+      const label = { upkeep: 'the upkeep step' };
+      for (const k of MID_GAME_SETTINGS) {
+        if (d.settings[k] !== before[k]) {
+          log(d, actor, t, `${pname(d, actor)} turned ${label[k]} ${d.settings[k] ? 'on' : 'off'}`, { kind: 'system' });
+        }
+      }
       return;
     }
     case 'kick': {
@@ -366,7 +451,8 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
       inLobby();
       const missing = d.order.filter((id) => !d.decks[id]);
       if (missing.length) fail(`Waiting on a deck from ${nameList(missing.map((id) => pname(d, id)))}`);
-      if (!a.perms || !a.first || !own(d.players, a.first)) fail('Unresolved start');
+      if (!a.perms) fail('Unresolved start');
+      const first = firstFromRolls(a.firstRolls, d.order);
       const planarIds: CardId[] = [];
       for (const pid of d.order) {
         const deck = d.decks[pid]!;
@@ -396,9 +482,14 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
       }
       for (const pid of d.order) drawCards(d, pid, 7);
       d.phase = 'mulligan';
-      d.turn = { active: a.first, number: 0, step: 'untap' };
+      d.turn = { active: first, number: 0, step: 'untap' };
       d.decks = {};
-      log(d, null, t, `The game begins! ${pname(d, a.first)} goes first.`, { kind: 'system' });
+      const rounds = a.firstRolls!;
+      const text = rounds
+        .map((r, i) => `${i === 0 ? 'Rolling for first' : 'Re-roll'}: ${r.map((x) => `${pname(d, x.player)} ${x.value}`).join(', ')}`)
+        .join(' · ');
+      log(d, null, t, text, { kind: 'system', roll: { kind: 'first', rounds: rounds.map((r) => r.map((x) => ({ ...x }))) } });
+      log(d, null, t, `The game begins! ${pname(d, first)} goes first.`, { kind: 'system' });
       return;
     }
 
@@ -552,6 +643,44 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
       log(d, actor, t, `${p.name} untaps all their permanents`);
       return;
     }
+    case 'ability': {
+      const name = abilityName(a.ability);
+      const key = name.toLowerCase();
+      const changed: Draft<CardInstance>[] = [];
+      for (const id of a.cards) {
+        const c = card(d, id);
+        if (c.zone !== 'battlefield') continue;
+        const list = c.abilities ?? [];
+        const has = list.some((x) => x.toLowerCase() === key);
+        if (a.on === has) continue;
+        if (a.on && list.length >= MAX_ABILITIES) fail(`A card can carry at most ${MAX_ABILITIES} ability markers`);
+        c.abilities = a.on ? [...list, name] : list.filter((x) => x.toLowerCase() !== key);
+        changed.push(c);
+      }
+      if (!changed.length) return;
+      const what = changed.length === 1 ? (changed[0].faceDown ? 'a face-down card' : cardName(d, changed[0])) : `${changed.length} cards`;
+      const lower = name.toLowerCase();
+      log(d, actor, t, a.on ? `${pname(d, actor)} gives ${what} ${lower}` : `${pname(d, actor)} removes ${lower} from ${what}`, {
+        cards: changed.length === 1 && !changed[0].faceDown ? [changed[0].defId] : undefined,
+      });
+      return;
+    }
+    case 'clearAbilities': {
+      const changed = a.cards.map((id) => card(d, id)).filter((c) => c.zone === 'battlefield' && c.abilities?.length);
+      changed.forEach((c) => (c.abilities = []));
+      if (!changed.length) return;
+      const what = changed.length === 1 ? (changed[0].faceDown ? 'a face-down card' : cardName(d, changed[0])) : `${changed.length} cards`;
+      log(d, actor, t, `${pname(d, actor)} clears the ability markers on ${what}`);
+      return;
+    }
+    case 'sick': {
+      // a visual reminder only, so it isn't logged
+      for (const id of a.cards) {
+        const c = card(d, id);
+        if (c.zone === 'battlefield') c.sick = a.sick;
+      }
+      return;
+    }
     case 'flip': {
       for (const id of a.cards) {
         const c = card(d, id);
@@ -576,19 +705,21 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
       return;
     }
     case 'counter': {
+      // "+1/0" and "+1/+0" are the same counter, so they stack
+      const kind = normalizeCounterKind(a.kind);
       const cards = a.cards.map((id) => card(d, id));
       for (const c of cards) {
-        const next = Math.max(0, (own(c.counters, a.kind) ?? 0) + a.delta);
-        if (next === 0) delete c.counters[a.kind];
-        else c.counters[a.kind] = next;
+        const next = Math.max(0, (own(c.counters, kind) ?? 0) + a.delta);
+        if (next === 0) delete c.counters[kind];
+        else c.counters[kind] = next;
       }
       if (cards.length === 1) {
         const c = cards[0];
-        log(d, actor, t, `${pname(d, actor)} sets ${a.kind} counters on ${c.faceDown ? 'a face-down card' : cardName(d, c)} to ${c.counters[a.kind] ?? 0}`, {
-          key: `counter:${c.id}:${a.kind}`,
+        log(d, actor, t, `${pname(d, actor)} sets ${kind} counters on ${c.faceDown ? 'a face-down card' : cardName(d, c)} to ${c.counters[kind] ?? 0}`, {
+          key: `counter:${c.id}:${kind}`,
         });
       } else {
-        log(d, actor, t, `${pname(d, actor)} ${a.delta > 0 ? 'adds' : 'removes'} ${a.kind} counters on ${cards.length} cards`);
+        log(d, actor, t, `${pname(d, actor)} ${a.delta > 0 ? 'adds' : 'removes'} ${kind} counters on ${cards.length} cards`);
       }
       return;
     }
@@ -706,22 +837,9 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
     // ------------------------------------------------------------ turn
     case 'nextStep': {
       if (d.phase !== 'playing') fail('The game is not in progress');
-      const i = STEPS.indexOf(d.turn.step);
-      if (i === STEPS.length - 1) {
-        beginTurn(d, nextActive(d, d.turn.active), t);
-        return;
-      }
-      d.turn.step = STEPS[i + 1];
-      if (d.turn.step === 'draw' && d.turn.active) {
-        // the starting player skips their first draw in a 2-player game
-        const skip = d.turn.number === 1 && d.order.length === 2;
-        if (skip) d.turn.step = 'main1';
-        else if (d.settings.autoDraw) {
-          const n = drawCards(d, d.turn.active, 1);
-          log(d, d.turn.active, t, `${pname(d, d.turn.active)} draws ${cardsPhrase(n)} for the turn`);
-          d.turn.step = 'main1';
-        }
-      }
+      const next = stepAfter(d);
+      if (!next) beginTurn(d, nextActive(d, d.turn.active), t);
+      else enterStep(d, next, t);
       return;
     }
     case 'passTurn': {

@@ -3,7 +3,7 @@
 // applies it with the deterministic reducer, and broadcasts the resolved
 // action so every peer applies the exact same change.
 
-import type { CardDef, CardId, Deck, PileZone, PlayerId, Settings } from './types';
+import type { CardDef, CardId, Deck, FirstRollRound, PileZone, PlayerId, Settings } from './types';
 
 export type Dest =
   | { zone: 'battlefield'; controller: PlayerId }
@@ -16,7 +16,7 @@ export type Action =
   | { type: 'setDeck'; deck: Deck | null }
   | { type: 'settings'; settings: Partial<Settings> }
   | { type: 'kick'; player: PlayerId }
-  | { type: 'start'; perms?: Record<PlayerId, number[]>; planarPerm?: number[]; first?: PlayerId }
+  | { type: 'start'; perms?: Record<PlayerId, number[]>; planarPerm?: number[]; firstRolls?: FirstRollRound[] }
   // ---- mulligan ----
   | { type: 'mulligan'; order?: CardId[] }
   | { type: 'keep' }
@@ -35,6 +35,11 @@ export type Action =
   | { type: 'shuffle'; order?: CardId[] }
   | { type: 'tap'; cards: CardId[]; tapped: boolean }
   | { type: 'untapAll' }
+  | { type: 'sick'; cards: CardId[]; sick: boolean }
+  /** Add (on) or remove an ability marker on battlefield cards. */
+  | { type: 'ability'; cards: CardId[]; ability: string; on: boolean }
+  /** Remove every ability marker from battlefield cards. */
+  | { type: 'clearAbilities'; cards: CardId[] }
   | { type: 'flip'; cards: CardId[] }
   | { type: 'transform'; cards: CardId[] }
   | { type: 'counter'; cards: CardId[]; kind: string; delta: number }

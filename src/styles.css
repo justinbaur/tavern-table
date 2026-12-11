@@ -646,6 +646,10 @@ body.dragging * {
   border-radius: 20px;
   pointer-events: none;
 }
+.area.mat.flipped {
+  /* far side of the table: the mat faces its owner, not you */
+  transform: rotate(180deg);
+}
 .area.mat.active {
   box-shadow:
     0 0 0 4px var(--pc),
@@ -940,6 +944,10 @@ body.dragging * {
 .card.bf.tapped {
   transform: rotate(90deg);
 }
+/* summoning-sickness reminder; tapping still wins */
+.card.bf.sick:not(.tapped) {
+  transform: rotate(45deg);
+}
 .card.selected {
   outline: 4px solid var(--accent);
   outline-offset: 2px;
@@ -972,8 +980,25 @@ body.dragging * {
   overflow: hidden;
 }
 .card-back {
+  position: relative;
   width: 100%;
   height: 100%;
+  border-radius: inherit;
+  overflow: hidden;
+}
+.card-back-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+  pointer-events: none;
+}
+/* shown while the image loads, or if Scryfall can't be reached */
+.card-back-fallback {
+  position: absolute;
+  inset: 0;
   border-radius: inherit;
   background: radial-gradient(ellipse at center, #6b4426 0%, #3a2414 70%);
   border: 5px solid #1d140c;
@@ -1037,9 +1062,53 @@ body.dragging * {
   background: #8a2e2a;
   border-color: #f0b8b4;
 }
+.counter.c-mixed {
+  background: #7a5a1e;
+  border-color: #f0d8a0;
+}
 .counter.c-loyalty {
   background: #3a3a3a;
   border-color: #e0c060;
+}
+/* ability markers (Trample, Lifelink…) stacked up from the card's bottom-left */
+.abilities {
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: flex-start;
+  gap: 2px;
+  max-width: 64px;
+  pointer-events: none;
+}
+.ability {
+  background: rgba(20, 14, 8, 0.88);
+  border: 1px solid var(--accent);
+  color: #ffe2a8;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 14px;
+  border-radius: 999px;
+  padding: 0 6px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ability.more {
+  border-style: dashed;
+}
+.preview-abilities {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.preview-abilities .ability {
+  font-size: 13px;
+  line-height: 20px;
+  padding: 0 9px;
 }
 .pt {
   position: absolute;
@@ -1109,6 +1178,19 @@ body.dragging * {
   border-radius: 10px;
   padding: 8px 14px;
   margin-bottom: 8px;
+}
+.hand-warning {
+  background: color-mix(in srgb, var(--danger) 22%, var(--panel));
+  border: 1px solid var(--danger);
+  color: var(--text);
+  font-weight: 600;
+  border-radius: 999px;
+  padding: 4px 14px;
+  margin-bottom: 8px;
+}
+.lz-meta .over-hand {
+  color: #ff8a80;
+  font-weight: 800;
 }
 
 /* ------------------------------------------------------------ overlays */
@@ -1263,50 +1345,202 @@ body.dragging * {
   flex: 1;
   min-width: 0;
 }
-.token-dialog .count {
+/* ------------------------------------------------------------ token side panel */
+
+.token-panel {
+  width: 280px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+  min-height: 0;
+}
+.token-panel header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.token-panel p {
+  margin: 0;
+  font-size: 12px;
+}
+.token-panel-opts {
+  display: flex;
+  gap: 10px;
+}
+.token-panel-opts label {
   display: flex;
   align-items: center;
   gap: 6px;
   color: var(--muted);
 }
-.token-dialog .count input {
-  width: 64px;
+.token-panel-opts select {
+  max-width: 110px;
 }
-.deck-tokens {
+.token-panel-opts input {
+  width: 56px;
+}
+.token-panel-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.token-panel-body section {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  flex: none;
 }
-.deck-tokens .token-results {
-  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
-  max-height: 290px;
+.token-panel h5 {
+  margin: 0;
+  color: var(--accent);
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
 }
-.related {
+.token-search {
   display: flex;
-  flex-wrap: wrap;
   gap: 6px;
-  align-items: center;
+}
+.token-search input {
+  flex: 1;
+  min-width: 0;
 }
 .token-results {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
   align-content: start;
-  gap: 10px;
-  overflow: auto;
-  flex: 1;
-  min-height: 0;
+  gap: 8px;
 }
 .token-result {
   padding: 0;
   border-radius: 7px;
   overflow: hidden;
   line-height: 0;
-}
-.token-result .card-img {
-  height: auto;
+  cursor: grab;
+  touch-action: none;
   aspect-ratio: 488 / 680;
 }
+.token-result .card-img {
+  height: 100%;
+}
+/* a related token not loaded yet: just its name until it's fetched on use */
+.token-ref {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 6px;
+  line-height: 1.2;
+  font-size: 12px;
+  font-weight: 700;
+  text-align: center;
+  background: var(--panel-2);
+  border: 1px dashed var(--line);
+  border-radius: inherit;
+}
+.token-ghost {
+  overflow: hidden;
+  line-height: 0;
+}
+.token-ghost .card-img,
+.token-ghost .token-ref {
+  width: 100%;
+  height: 100%;
+}
+/* ------------------------------------------------------------ settings page */
+
+.settings-page {
+  width: min(560px, 100%);
+}
+.settings-body {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  overflow: auto;
+}
+.settings-body section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.settings-body h4 {
+  margin: 0;
+  color: var(--accent);
+}
+.settings-body p {
+  margin: -4px 0 0;
+  font-size: 12px;
+}
+.settings-body .row-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+}
+.toggle.disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.toggle input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.toggle .switch {
+  flex: none;
+  position: relative;
+  width: 34px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  transition: background 0.15s;
+}
+.toggle .switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: transform 0.15s, background 0.15s;
+}
+.toggle input:checked + .switch {
+  background: color-mix(in srgb, var(--accent) 35%, var(--panel-2));
+  border-color: var(--accent);
+}
+.toggle input:checked + .switch::after {
+  transform: translateX(14px);
+  background: var(--accent);
+}
+.toggle input:focus-visible + .switch {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.toggle-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 1px;
+}
+.toggle-text small {
+  color: var(--muted);
+}
+
 .help dl {
   margin: 0;
   overflow: auto;
@@ -1508,7 +1742,7 @@ body.dragging * {
 
 .toasts {
   position: fixed;
-  bottom: 190px;
+  bottom: 230px; /* clear of the hand bar and its warning / mulligan pills */
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -1654,7 +1888,76 @@ body.dragging * {
   width: 62%;
   height: 62%;
 }
+/* roll for first player: a row of d20s per round, tumbling one by one */
+.dice-faces.kind-first > * {
+  animation: none;
+}
+.first-rolls {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.first-round {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.first-reroll {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.first-dice {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 18px;
+}
+.first-die {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  transition: opacity 0.3s ease, transform 0.3s ease;
+}
+.first-name {
+  font-weight: 700;
+  color: var(--pc);
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tumbling .first-die .die-svg {
+  animation: dice-tumble 1.1s cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
+.tumbling .first-die:nth-child(2) .die-svg {
+  animation-delay: 0.06s;
+}
+.tumbling .first-die:nth-child(3) .die-svg {
+  animation-delay: 0.12s;
+}
+.tumbling .first-die:nth-child(4) .die-svg {
+  animation-delay: 0.18s;
+}
+.first-die.out {
+  opacity: 0.4;
+  transform: scale(0.88);
+}
+.first-die.win {
+  transform: scale(1.12);
+}
+.first-die.win .die-svg {
+  filter: drop-shadow(0 0 14px var(--pc)) drop-shadow(0 6px 10px rgba(0, 0, 0, 0.55));
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .first-die,
+  .first-die .die-svg,
   .dice-faces > *,
   .dice-card {
     animation: none !important;
@@ -1684,4 +1987,10 @@ body.dragging * {
   font-size: 22px;
   font-weight: 700;
   color: var(--ink);
+}
+
+/* top-bar toggle that is switched on (e.g. the token panel) */
+.topbar button.on {
+  border-color: var(--accent);
+  color: var(--accent);
 }

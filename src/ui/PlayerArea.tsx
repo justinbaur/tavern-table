@@ -1,9 +1,9 @@
 import { memo, useEffect } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { AREA_H, AREA_W, CARD_W, MAT, ZONE_LABEL, type Rect } from '../game/geometry';
-import { STEPS, STEP_LABELS, type CardId, type GameState, type PlayerId } from '../game/types';
+import { AREA_H, AREA_W, CARD_W, MAT, ZONE_LABEL, type AreaRect, type Rect } from '../game/geometry';
+import { MAX_HAND, STEP_LABELS, turnSteps, type CardId, type GameState, type PlayerId } from '../game/types';
 import { dispatch, useStore } from '../store';
-import { CardBack, CardImage, ptLabel } from './CardFace';
+import { CardBack, CardImage, counterBadge, ptLabel } from './CardFace';
 import { beginCardPointer, useDrag } from './drag';
 import { areaMenu, cardMenu, pileMenu, showMenu } from './menus';
 import { MatRoll } from './Dice';
@@ -41,7 +41,7 @@ function toggleSelect(id: CardId) {
   s.set({ selection: s.selection.includes(id) ? s.selection.filter((x) => x !== id) : [...s.selection, id] });
 }
 
-export const PlayerArea = memo(function PlayerArea({ pid, rect }: { pid: PlayerId; rect: Rect }) {
+export const PlayerArea = memo(function PlayerArea({ pid, rect }: { pid: PlayerId; rect: AreaRect }) {
   const color = useStore((s) => s.game!.players[pid]?.color);
   const isActive = useStore((s) => s.game!.turn.active === pid && s.game!.phase === 'playing');
   const isMe = useStore((s) => s.me === pid);
@@ -58,7 +58,7 @@ export const PlayerArea = memo(function PlayerArea({ pid, rect }: { pid: PlayerI
 
   return (
     <div
-      className={`area mat${isActive ? ' active' : ''}${isMe ? ' mine' : ''}`}
+      className={`area mat${isActive ? ' active' : ''}${isMe ? ' mine' : ''}${rect.flipped ? ' flipped' : ''}`}
       data-drop={`area:${pid}`}
       style={{
         left: rect.x,
@@ -72,7 +72,6 @@ export const PlayerArea = memo(function PlayerArea({ pid, rect }: { pid: PlayerI
     >
       <Watermark identity={identity} />
       <Zone rect={MAT.creatures} label="Creatures" />
-      <Zone rect={MAT.tokens} label="Tokens" className="zone-tokens" />
       <Zone rect={MAT.other} label="Artifacts & Enchantments" />
       <Zone rect={MAT.lands} label="Lands" />
       <CommandZone pid={pid} />
@@ -176,9 +175,10 @@ function ZoneLabel({ children }: { children: React.ReactNode }) {
 
 function StepStrip({ pid }: { pid: PlayerId }) {
   const step = useStore((s) => (s.game!.turn.active === pid && s.game!.phase === 'playing' ? s.game!.turn.step : null));
+  const upkeep = useStore((s) => s.game!.settings.upkeep);
   return (
     <div className="step-strip" style={rectStyle(MAT.steps)}>
-      {STEPS.map((st, i) => (
+      {turnSteps({ upkeep }).map((st, i) => (
         <span key={st} className={`mat-step${step === st ? ' on' : ''}`}>
           {i > 0 && <i className="sep">◆</i>}
           {STEP_LABELS[st]}
@@ -238,7 +238,12 @@ function LifeZone({ pid, identity }: { pid: PlayerId; identity: string }) {
         </button>
       </div>
       <div className="lz-meta">
-        <span title="Cards in hand">✋ {p.zones.hand.length}</span>
+        <span
+          className={p.zones.hand.length > MAX_HAND ? 'over-hand' : ''}
+          title={p.zones.hand.length > MAX_HAND ? `Cards in hand: more than ${MAX_HAND}` : 'Cards in hand'}
+        >
+          ✋ {p.zones.hand.length}
+        </span>
         <span title="Cards in library">📚 {p.zones.library.length}</span>
       </div>
       <div className="lz-counters">
@@ -389,6 +394,24 @@ function Pile({ pid, zone }: { pid: PlayerId; zone: 'library' | 'graveyard' | 'e
 
 // ------------------------------------------------------------------ cards
 
+/** Most ability chips drawn on a card; the rest show as "+N" (all of them are in the hover preview). */
+const CHIPS_SHOWN = 4;
+
+function AbilityChips({ abilities }: { abilities: string[] }) {
+  const shown = abilities.length > CHIPS_SHOWN ? abilities.slice(0, CHIPS_SHOWN - 1) : abilities;
+  const more = abilities.length - shown.length;
+  return (
+    <div className="abilities" title={abilities.join(' · ')}>
+      {shown.map((a) => (
+        <span key={a} className="ability">
+          {a}
+        </span>
+      ))}
+      {more > 0 && <span className="ability more">+{more}</span>}
+    </div>
+  );
+}
+
 const BattlefieldCard = memo(function BattlefieldCard({ id }: { id: CardId }) {
   const c = useStore((s) => s.game!.cards[id]);
   const def = useStore((s) => (c ? s.game!.defs[c.defId] : undefined));
@@ -403,7 +426,7 @@ const BattlefieldCard = memo(function BattlefieldCard({ id }: { id: CardId }) {
 
   return (
     <div
-      className={`card bf${c.tapped ? ' tapped' : ''}${selected ? ' selected' : ''}${dragging ? ' ghosted' : ''}`}
+      className={`card bf${c.tapped ? ' tapped' : ''}${c.sick ? ' sick' : ''}${selected ? ' selected' : ''}${dragging ? ' ghosted' : ''}`}
       style={{ left: c.x, top: c.y, zIndex: c.z }}
       onPointerDown={(e) =>
         beginCardPointer(e, {
@@ -424,13 +447,17 @@ const BattlefieldCard = memo(function BattlefieldCard({ id }: { id: CardId }) {
       {c.isToken && <span className="token-badge">T</span>}
       {counters.length > 0 && (
         <div className="counters">
-          {counters.map(([k, v]) => (
-            <span key={k} className={`counter c-${k === '+1/+1' ? 'plus' : k === '-1/-1' ? 'minus' : k.replace(/[^a-z0-9]/gi, '')}`} title={k}>
-              {k === '+1/+1' ? `+${v}` : k === '-1/-1' ? `−${v}` : `${v} ${k}`}
-            </span>
-          ))}
+          {counters.map(([k, v]) => {
+            const badge = counterBadge(k, v);
+            return (
+              <span key={k} className={`counter ${badge.cls}`} title={`${v} × ${k}`}>
+                {badge.text}
+              </span>
+            );
+          })}
         </div>
       )}
+      {!!c.abilities?.length && <AbilityChips abilities={c.abilities} />}
       {pt && <span className="pt">{pt}</span>}
     </div>
   );

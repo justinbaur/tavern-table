@@ -52,7 +52,8 @@ export interface Camera {
 
 export interface NumberPrompt {
   title: string;
-  value: number;
+  /** Starting value; leave out for an empty box. */
+  value?: number;
   onSubmit: (n: number) => void;
 }
 
@@ -73,10 +74,13 @@ interface Store {
   viewer: Viewer | null;
   menu: { x: number; y: number; items: MenuItem[] } | null;
   prompt: NumberPrompt | null;
-  tokenDialog: { controller: PlayerId; x?: number; y?: number } | null;
+  /** The token side panel, open for making tokens under `controller`. */
+  tokenPanel: { controller: PlayerId } | null;
   snap: boolean;
   showLog: boolean;
+  acrossTable: boolean;
   showHelp: boolean;
+  showSettings: boolean;
   focusRequest: { player: PlayerId | 'all'; n: number } | null;
 
   hostGame(name: string, resume?: { code: string; state: GameState }): void;
@@ -118,17 +122,19 @@ export const useStore = create<Store>((set, get) => {
     viewer: null,
     menu: null,
     prompt: null,
-    tokenDialog: null,
+    tokenPanel: null,
     snap: prefs.snap,
     showLog: prefs.showLog,
+    acrossTable: prefs.acrossTable,
     showHelp: false,
+    showSettings: false,
     focusRequest: null,
 
     hostGame(name, resume) {
       get().leave();
       const code = resume?.code ?? newRoomCode();
       // resuming (maybe in another tab): the host seat is local, so just re-key the save
-      const fixed: GameState = resume ? prepareResume(resume.state) : createInitialState(name);
+      const fixed: GameState = resume ? prepareResume(resume.state) : createInitialState(name, loadPrefs().gameDefaults);
       const engine = new HostEngine(fixed, cryptoRng);
       host = new NetHost(code, engine, {
         onState: (s) => {
@@ -202,7 +208,10 @@ export const useStore = create<Store>((set, get) => {
 
     set(partial) {
       set(partial);
-      if ('snap' in partial || 'showLog' in partial) savePrefs({ snap: get().snap, showLog: get().showLog });
+      if ('snap' in partial || 'showLog' in partial || 'acrossTable' in partial) {
+        const { snap, showLog, acrossTable } = get();
+        savePrefs({ snap, showLog, acrossTable });
+      }
     },
 
     focus(player) {

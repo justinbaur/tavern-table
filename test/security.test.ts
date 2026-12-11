@@ -119,7 +119,7 @@ describe('security: action validation (H2)', () => {
     expect(validateIntent({ type: 'roll', sides: 20, results: [20] }, 'p2')).to.deep.equal({ type: 'roll', sides: 20 });
     expect(validateIntent({ type: 'coin', result: 'heads' }, 'p2')).to.deep.equal({ type: 'coin' });
     expect(validateIntent({ type: 'shuffle', order: ['c1'] }, 'p2')).to.deep.equal({ type: 'shuffle' });
-    expect(validateIntent({ type: 'start', first: 'p2', perms: {} }, 'p1')).to.deep.equal({ type: 'start' });
+    expect(validateIntent({ type: 'start', firstRolls: [[{ player: 'p2', value: 20 }]], perms: {} }, 'p1')).to.deep.equal({ type: 'start' });
   });
 
   it('drops unknown fields', () => {

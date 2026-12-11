@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { areaRects } from '../game/geometry';
 import type { CardId } from '../game/types';
 import { dispatch, useStore } from '../store';
-import { askNumber, cardOps, libraryOps } from './ops';
+import { askNumber, cardOps, libraryOps, turnOps } from './ops';
 
 /** Cards a hotkey applies to: hovered card (or its selection), else the selection. */
 function hotTargets(): CardId[] {
@@ -20,10 +20,10 @@ export function useHotkeys() {
       if ((e.target as Element).closest('input, textarea, select')) return;
 
       if (e.key === 'Escape') {
-        s.set({ menu: null, prompt: null, viewer: null, tokenDialog: null, showHelp: false, selection: [] });
+        s.set({ menu: null, prompt: null, viewer: null, showHelp: false, showSettings: false, selection: [] });
         return;
       }
-      if (s.prompt || s.tokenDialog) return;
+      if (s.prompt || s.showSettings) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         dispatch({ type: 'undo' });
@@ -41,6 +41,9 @@ export function useHotkeys() {
         // ---- card actions
         case 't':
           withCards(cardOps.tap);
+          break;
+        case 'q':
+          withCards(cardOps.sick);
           break;
         case 'f':
           withCards(cardOps.flip);
@@ -100,10 +103,10 @@ export function useHotkeys() {
           dispatch({ type: 'untapAll' });
           break;
         case 'n':
-          dispatch({ type: 'nextStep' });
+          turnOps.next();
           break;
         case 'N':
-          dispatch({ type: 'passTurn' });
+          turnOps.pass();
           break;
         case 'l':
           s.set({ showLog: !s.showLog });

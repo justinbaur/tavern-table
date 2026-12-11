@@ -3,16 +3,20 @@
 //
 // Each area is a playmat in the classic Commander layout:
 //
-//   ┌─────────┬───────────────────────────┬────────┬─────────┐
-//   │ COMMAND │ CREATURES                 │ TOKENS │ LIBRARY │
-//   ├─────────┼───────────────────────────┴────────┼─────────┤
+//   ┌─────────┬────────────────────────────────────┬─────────┐
+//   │ COMMAND │ CREATURES                          │ LIBRARY │
+//   ├─────────┼────────────────────────────────────┼─────────┤
 //   │         │ ARTIFACTS & ENCHANTMENTS           │ GRAVE-  │
 //   │  LIFE   ├────────────────────────────────────┤  YARD   │
 //   │         │ LANDS                              ├─────────┤
 //   │         │                                    │  EXILE  │
 //   ├─────────┴────────────────────────────────────┴─────────┤
-//   │ untap · upkeep · draw · main 1 · combat · main 2 · end │
+//   │ untap · (upkeep) · draw · main 1 · combat · main 2 · end │
 //   └────────────────────────────────────────────────────────┘
+//
+// With the "across the table" view, mats in the far row are turned 180° so
+// they face their owner, as they would on a real table. Card positions stay
+// in the owner's (unrotated) frame: use areaToWorld / worldToArea to convert.
 
 import type { PlayerId } from './types';
 
@@ -22,6 +26,8 @@ export const AREA_W = 1600;
 export const AREA_H = 900;
 export const AREA_GAP = 80;
 export const GRID = 20;
+/** Width a card turned 45° (summoning sick) takes up: (w + h) · cos 45°. */
+export const SICK_W = Math.round((CARD_W + CARD_H) * Math.SQRT1_2);
 
 export interface Rect {
   x: number;
@@ -30,14 +36,18 @@ export interface Rect {
   h: number;
 }
 
+/** An area's place in the world, and whether it is drawn turned 180°. */
+export interface AreaRect extends Rect {
+  flipped: boolean;
+}
+
 const r = (x: number, y: number, w: number, h: number): Rect => ({ x, y, w, h });
 
 /** Printed zones on each playmat, in area-local coordinates. */
 export const MAT = {
   command: r(16, 16, 234, 220),
   life: r(16, 252, 234, 592),
-  creatures: r(266, 16, 896, 268),
-  tokens: r(1174, 16, 250, 268),
+  creatures: r(266, 16, 1158, 268),
   other: r(266, 296, 1158, 268),
   lands: r(266, 576, 1158, 268),
   library: r(1440, 16, 144, 268),
@@ -51,28 +61,52 @@ export type Row = 'creatures' | 'other' | 'lands';
 /** Height reserved for a zone's printed label. */
 export const ZONE_LABEL = 34;
 
-/** Where battlefield cards may sit: the three rows plus the token zone. */
+/** Where battlefield cards may sit: the three rows. */
 export const PLAY_REGION: Rect = r(266, 16, 1158, 828);
 
 /**
  * Lay out areas clockwise starting from the viewer at bottom-left:
- * 2 players stack vertically; 3–4 use a 2×2 grid.
+ * 2 players stack vertically; 3–4 use a 2×2 grid. With `acrossTable`, the
+ * far row is flipped to face the viewer from the other side.
  */
-export function areaRects(order: PlayerId[], viewer: PlayerId | null): Record<PlayerId, Rect> {
+export function areaRects(
+  order: PlayerId[],
+  viewer: PlayerId | null,
+  acrossTable = false,
+): Record<PlayerId, AreaRect> {
   const n = order.length;
   const start = viewer ? Math.max(0, order.indexOf(viewer)) : 0;
   const rotated = order.map((_, i) => order[(start + i) % n]);
-  const cell = (col: number, row: number): Rect => ({
+  const cell = (col: number, row: number): AreaRect => ({
     x: col * (AREA_W + AREA_GAP),
     y: row * (AREA_H + AREA_GAP),
     w: AREA_W,
     h: AREA_H,
+    // row 0 is the far side of the table once there is a near side
+    flipped: acrossTable && n > 1 && row === 0,
   });
-  const slots: Rect[] =
+  const slots: AreaRect[] =
     n <= 1 ? [cell(0, 0)] : n === 2 ? [cell(0, 1), cell(0, 0)] : [cell(0, 1), cell(0, 0), cell(1, 0), cell(1, 1)];
-  const out: Record<PlayerId, Rect> = {};
+  const out: Record<PlayerId, AreaRect> = {};
   rotated.forEach((id, i) => (out[id] = slots[i]));
   return out;
+}
+
+/**
+ * World position of the top-left corner of a w×h box placed at local (x, y)
+ * in an area. In a flipped area the box's far corner becomes its top-left.
+ */
+export function areaToWorld(area: AreaRect, x: number, y: number, w = 0, h = 0): { x: number; y: number } {
+  return area.flipped
+    ? { x: area.x + AREA_W - x - w, y: area.y + AREA_H - y - h }
+    : { x: area.x + x, y: area.y + y };
+}
+
+/** Inverse of areaToWorld: local position of a w×h box whose top-left is at world (x, y). */
+export function worldToArea(area: AreaRect, x: number, y: number, w = 0, h = 0): { x: number; y: number } {
+  return area.flipped
+    ? { x: AREA_W - (x - area.x) - w, y: AREA_H - (y - area.y) - h }
+    : { x: x - area.x, y: y - area.y };
 }
 
 export function worldBounds(rects: Record<PlayerId, Rect>): Rect {

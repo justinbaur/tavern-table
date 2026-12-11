@@ -2,8 +2,8 @@
 // resulting action can be applied deterministically by every peer.
 
 import type { Action } from './actions';
-import { CARD_H, CARD_W, MAT, lineY, rowForType, type Rect, type Row } from './geometry';
-import { MAX_DICE, type CardId, type GameState, type PlayerId } from './types';
+import { CARD_H, CARD_W, MAT, SICK_W, lineY, rowForType, type Rect, type Row } from './geometry';
+import { MAX_DICE, type CardId, type CardInstance, type FirstRollRound, type GameState, type PlayerId } from './types';
 
 export type Rng = () => number;
 
@@ -39,8 +39,7 @@ export function resolve(s: GameState, a: Action, actor: PlayerId | null, rng: Rn
         planarCount += deck.entries.filter((e) => e.section === 'planar').reduce((n, e) => n + e.qty, 0);
         perms[pid] = shuffled(range(main), rng);
       }
-      const first = s.order[Math.floor(rng() * s.order.length)];
-      return { ...a, perms, planarPerm: shuffled(range(planarCount), rng), first };
+      return { ...a, perms, planarPerm: shuffled(range(planarCount), rng), firstRolls: rollForFirst(s.order, rng) };
     }
     case 'mulligan':
       return me ? { ...a, order: shuffled([...me.zones.library, ...me.zones.hand], rng) } : a;
@@ -63,33 +62,55 @@ export function resolve(s: GameState, a: Action, actor: PlayerId | null, rng: Rn
   }
 }
 
-/** Arrange a player's battlefield onto the mat: type rows, tokens in the token zone. */
+/** Everyone rolls a d20; the tied highest re-roll until one player is on top. */
+export function rollForFirst(players: PlayerId[], rng: Rng): FirstRollRound[] {
+  const rounds: FirstRollRound[] = [];
+  let contenders = [...players];
+  while (contenders.length > 0) {
+    // the reducer accepts at most 100 rounds: make the last possible one decisive
+    const distinct = rounds.length === 99 ? shuffled(range(20), rng) : null;
+    const round = contenders.map((player, i) => ({ player, value: 1 + (distinct ? distinct[i] : Math.floor(rng() * 20)) }));
+    rounds.push(round);
+    const top = Math.max(...round.map((r) => r.value));
+    contenders = round.filter((r) => r.value === top).map((r) => r.player);
+    if (contenders.length === 1) break;
+  }
+  return rounds;
+}
+
+/** Arrange a player's battlefield onto the mat by type row, tokens after the cards in each row. */
 export function tidyPositions(s: GameState, pid: PlayerId): Record<CardId, { x: number; y: number }> {
-  const zones: Record<Row | 'tokens', CardId[]> = { creatures: [], other: [], lands: [], tokens: [] };
+  const zones: Record<Row, CardId[]> = { creatures: [], other: [], lands: [] };
   const mine = s.battlefield.map((id) => s.cards[id]).filter((c) => c && c.controller === pid);
   for (const c of mine) {
     const def = s.defs[c.defId];
     const face = c.transformed && def?.faces[1] ? def.faces[1] : def?.faces[0];
-    const key = c.isToken ? 'tokens' : c.faceDown ? 'creatures' : rowForType(face?.typeLine ?? def?.typeLine ?? '');
+    const key = c.faceDown ? 'creatures' : rowForType(face?.typeLine ?? def?.typeLine ?? '');
     zones[key].push(c.id);
   }
   const label = (id: CardId) => s.defs[s.cards[id].defId]?.name ?? '';
   const out: Record<CardId, { x: number; y: number }> = {};
-  for (const key of Object.keys(zones) as (Row | 'tokens')[]) {
-    const ids = zones[key].sort((a, b) => label(a).localeCompare(label(b)) || a.localeCompare(b));
-    layoutZone(MAT[key], ids, (id) => s.cards[id].tapped, out);
+  const tok = (id: CardId) => (s.cards[id].isToken ? 1 : 0);
+  for (const key of Object.keys(zones) as Row[]) {
+    const ids = zones[key].sort((a, b) => tok(a) - tok(b) || label(a).localeCompare(label(b)) || a.localeCompare(b));
+    layoutZone(MAT[key], ids, (id) => footprint(s.cards[id]), out);
   }
   return out;
 }
 
+/** On-screen width of a card: tapped cards are turned 90°, summoning-sick ones 45°. */
+function footprint(c: CardInstance): number {
+  return c.tapped ? CARD_H : c.sick ? SICK_W : CARD_W;
+}
+
 /**
  * Lay cards left-to-right in up to two staggered lines, squeezing (overlapping)
- * when they don't fit. Tapped cards are rotated, so they take CARD_H of width.
+ * when they don't fit. Rotated cards take their footprint's width.
  */
-function layoutZone(zone: Rect, ids: CardId[], tapped: (id: CardId) => boolean, out: Record<CardId, { x: number; y: number }>) {
+function layoutZone(zone: Rect, ids: CardId[], foot: (id: CardId) => number, out: Record<CardId, { x: number; y: number }>) {
   if (!ids.length) return;
   const maxW = zone.w - 24;
-  const width = (id: CardId) => (tapped(id) ? CARD_H : CARD_W) + 10;
+  const width = (id: CardId) => foot(id) + 10;
   const total = ids.reduce((n, id) => n + width(id), 0);
   const lines: CardId[][] = total <= maxW ? [ids] : [ids.slice(0, Math.ceil(ids.length / 2)), ids.slice(Math.ceil(ids.length / 2))];
   lines.forEach((line, li) => {
@@ -98,7 +119,7 @@ function layoutZone(zone: Rect, ids: CardId[], tapped: (id: CardId) => boolean, 
     let x = zone.x + 12;
     for (const id of line) {
       // rotated cards are drawn around their centre; nudge so they sit in-line
-      out[id] = { x: x + (tapped(id) ? (CARD_H - CARD_W) / 2 : 0), y: lineY(zone, li) };
+      out[id] = { x: x + (foot(id) - CARD_W) / 2, y: lineY(zone, li) };
       x += width(id) * squeeze;
     }
   });

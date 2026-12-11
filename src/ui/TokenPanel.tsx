@@ -1,0 +1,202 @@
+// Token side panel: sits beside the table while you play. Click a token to
+// create it (it lands in the row for its type), or drag it onto any
+// battlefield to create it right there, under that battlefield's player.
+
+import { useEffect, useMemo, useState } from 'react';
+import { fetchCard, searchCards } from '../deck/scryfall';
+import type { CardDef, PlayerId } from '../game/types';
+import { dispatch, useStore } from '../store';
+import { CardImage } from './CardFace';
+import { tableDropPoint } from './drag';
+
+const DRAG_THRESHOLD = 5;
+
+/** A token the panel can make: a def in hand, or a Scryfall id fetched on use. */
+type TokenSource = { kind: 'def'; def: CardDef } | { kind: 'ref'; id: string; name: string };
+
+interface Ghost {
+  x: number;
+  y: number;
+  source: TokenSource;
+}
+
+export function TokenPanel() {
+  const panel = useStore((s) => s.tokenPanel);
+  const set = useStore((s) => s.set);
+  const game = useStore((s) => s.game!);
+  const zoom = useStore((s) => s.camera.zoom);
+  const toast = useStore((s) => s.toast);
+  const [query, setQuery] = useState('');
+  const [anyCard, setAnyCard] = useState(false);
+  const [results, setResults] = useState<CardDef[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [count, setCount] = useState(1);
+  const [error, setError] = useState<string | null>(null);
+  const [ghost, setGhost] = useState<Ghost | null>(null);
+  const controller = panel?.controller ?? null;
+
+  // tokens listed in the controller's imported decklist
+  const deckTokens = useMemo(() => {
+    if (!controller) return [];
+    return (game.players[controller]?.tokens ?? []).map((id) => game.defs[id]).filter((d): d is CardDef => !!d);
+  }, [controller, game.players, game.defs]);
+
+  // tokens Scryfall says the controller's cards can make (not already in the decklist)
+  const related = useMemo(() => {
+    if (!controller) return [];
+    const seen = new Map<string, string>();
+    for (const d of deckTokens) seen.set(d.name, '');
+    for (const c of Object.values(game.cards)) {
+      if (c.owner !== controller) continue;
+      for (const t of game.defs[c.defId]?.tokens ?? []) if (!seen.has(t.name)) seen.set(t.name, t.id);
+    }
+    return [...seen]
+      .filter(([, id]) => id)
+      .map(([name, id]) => ({ id, name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [controller, game.cards, game.defs, deckTokens]);
+
+  useEffect(() => setError(null), [controller]);
+
+  if (!panel || !controller) return null;
+  const close = () => set({ tokenPanel: null });
+
+  const search = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await searchCards(query, anyCard);
+      setResults(r);
+      if (!r.length) setError('No matches');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Search failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resolveDef = async (src: TokenSource): Promise<CardDef | null> => {
+    if (src.kind === 'def') return src.def;
+    try {
+      return await fetchCard(src.id);
+    } catch {
+      toast('Could not load that token from Scryfall');
+      return null;
+    }
+  };
+
+  /** Create `count` of a token; with `at`, on that battlefield at that spot. */
+  const create = async (src: TokenSource, at?: { controller: PlayerId; x: number; y: number }) => {
+    setBusy(true);
+    try {
+      const def = await resolveDef(src);
+      if (!def) return;
+      dispatch({ type: 'createToken', def: { ...def, isToken: true }, controller: at?.controller ?? controller, count, x: at?.x, y: at?.y });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** Click creates; dragging past a few pixels shows a ghost and creates where it's dropped. */
+  const onTilePointerDown = (e: React.PointerEvent, src: TokenSource) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const start = { x: e.clientX, y: e.clientY };
+    let dragging = false;
+    const move = (ev: PointerEvent) => {
+      if (!dragging && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < DRAG_THRESHOLD) return;
+      dragging = true;
+      document.body.classList.add('dragging');
+      setGhost({ x: ev.clientX, y: ev.clientY, source: src });
+    };
+    const up = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      document.body.classList.remove('dragging');
+      setGhost(null);
+      if (!dragging) {
+        void create(src);
+        return;
+      }
+      const at = tableDropPoint(ev.clientX, ev.clientY);
+      if (at) void create(src, at);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+
+  const tile = (src: TokenSource, title: string) => (
+    <button
+      key={src.kind === 'def' ? src.def.id : src.id}
+      className="token-result"
+      title={`${title} — click to create, or drag onto a battlefield`}
+      disabled={busy}
+      onPointerDown={(e) => onTilePointerDown(e, src)}
+    >
+      {src.kind === 'def' ? <CardImage def={src.def} /> : <span className="token-ref">{src.name}</span>}
+    </button>
+  );
+
+  return (
+    <aside className="token-panel no-wheel no-pan">
+      <header>
+        <strong>Tokens</strong>
+        <div className="spacer" />
+        <button onClick={close} title="Close">
+          ✕
+        </button>
+      </header>
+      <div className="token-panel-opts">
+        <label>
+          For
+          <select value={controller} onChange={(e) => set({ tokenPanel: { controller: e.target.value } })}>
+            {game.order.map((pid) => (
+              <option key={pid} value={pid}>
+                {game.players[pid].name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Count
+          <input type="number" min={1} max={20} value={count} onChange={(e) => setCount(Math.min(20, Math.max(1, Number(e.target.value) || 1)))} />
+        </label>
+      </div>
+      <p className="muted small">Click to create, or drag onto any battlefield.</p>
+      <div className="token-panel-body">
+        {deckTokens.length > 0 && (
+          <section>
+            <h5>From the decklist</h5>
+            <div className="token-results">{deckTokens.map((d) => tile({ kind: 'def', def: d }, d.name))}</div>
+          </section>
+        )}
+        {related.length > 0 && (
+          <section>
+            <h5>{deckTokens.length ? 'Also made by their cards' : 'Made by their cards'}</h5>
+            <div className="token-results">{related.map((t) => tile({ kind: 'ref', id: t.id, name: t.name }, t.name))}</div>
+          </section>
+        )}
+        <section>
+          <h5>Search Scryfall</h5>
+          <form onSubmit={search} className="token-search">
+            <input placeholder={anyCard ? 'Any card name…' : 'e.g. "treasure" or "1/1 soldier"'} value={query} onChange={(e) => setQuery(e.target.value)} />
+            <button className="primary" disabled={busy || !query.trim()}>
+              {busy ? '…' : 'Search'}
+            </button>
+          </form>
+          <label className="check">
+            <input type="checkbox" checked={anyCard} onChange={(e) => setAnyCard(e.target.checked)} /> Any card (token copies)
+          </label>
+          {error && <p className="error">{error}</p>}
+          <div className="token-results">{results.map((d) => tile({ kind: 'def', def: d }, d.typeLine))}</div>
+        </section>
+      </div>
+      {ghost && (
+        <div className="drag-ghost token-ghost" style={{ left: ghost.x - 50 * zoom, top: ghost.y - 70 * zoom, width: 100 * zoom, height: 140 * zoom }}>
+          {ghost.source.kind === 'def' ? <CardImage def={ghost.source.def} /> : <span className="token-ref">{ghost.source.name}</span>}
+        </div>
+      )}
+    </aside>
+  );
+}

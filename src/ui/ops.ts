@@ -1,7 +1,7 @@
 // Shared card/library operations used by context menus, hotkeys and buttons.
 
 import type { Dest } from '../game/actions';
-import type { CardId, GameState, PileZone, PlayerId } from '../game/types';
+import { MAX_HAND, type CardId, type GameState, type PileZone, type PlayerId } from '../game/types';
 import { dispatch, useStore, type Viewer } from '../store';
 
 const S = () => useStore.getState();
@@ -14,7 +14,7 @@ export function targets(id: CardId): CardId[] {
   return sel.includes(id) ? sel.filter((c) => game().cards[c]) : [id];
 }
 
-export function askNumber(title: string, value: number, onSubmit: (n: number) => void) {
+export function askNumber(title: string, value: number | undefined, onSubmit: (n: number) => void) {
   S().set({ prompt: { title, value, onSubmit } });
 }
 
@@ -32,13 +32,59 @@ export function canSee(s: GameState, id: CardId, viewer: PlayerId | null): boole
   return true;
 }
 
+/** Warn (don't block) when you end your turn holding more than the maximum hand size. */
+function warnHandSize() {
+  const s = S();
+  const g = s.game;
+  if (!g || !s.me || g.phase !== 'playing' || g.turn.active !== s.me) return;
+  const over = g.players[s.me].zones.hand.length - MAX_HAND;
+  if (over > 0) s.toast(`You have ${MAX_HAND + over} cards in hand. Discard ${over} to get down to ${MAX_HAND}.`, 'info');
+}
+
+export const turnOps = {
+  next() {
+    // the end step is the last step, so moving on from it ends the turn
+    if (S().game?.turn.step === 'end') warnHandSize();
+    dispatch({ type: 'nextStep' });
+  },
+  pass() {
+    warnHandSize();
+    dispatch({ type: 'passTurn' });
+  },
+};
+
 export const cardOps = {
   tap(ids: CardId[]) {
     const cards = ids.map((id) => game().cards[id]).filter((c) => c?.zone === 'battlefield');
     if (!cards.length) return;
-    // if any are untapped, tap them all; otherwise untap all
-    const tapped = cards.some((c) => !c.tapped);
-    dispatch({ type: 'tap', cards: cards.map((c) => c.id), tapped });
+    // A summoning-sick (45°) card counts as "not upright", like a tapped one.
+    // If any are upright, tap them all. Otherwise untap the tapped ones (a sick
+    // card that was tapped drops back to 45°) and straighten the sick ones.
+    if (cards.some((c) => !c.tapped && !c.sick)) {
+      dispatch({ type: 'tap', cards: cards.map((c) => c.id), tapped: true });
+      return;
+    }
+    const tapped = cards.filter((c) => c.tapped).map((c) => c.id);
+    const sick = cards.filter((c) => !c.tapped && c.sick).map((c) => c.id);
+    if (tapped.length) dispatch({ type: 'tap', cards: tapped, tapped: false });
+    if (sick.length) dispatch({ type: 'sick', cards: sick, sick: false });
+  },
+  /** Toggle the 45° summoning-sickness reminder: straighten them all if any are tilted. */
+  sick(ids: CardId[]) {
+    const cards = ids.map((id) => game().cards[id]).filter((c) => c?.zone === 'battlefield');
+    if (!cards.length) return;
+    dispatch({ type: 'sick', cards: cards.map((c) => c.id), sick: !cards.some((c) => c.sick) });
+  },
+  /** Toggle an ability marker: add it to all of them unless they all have it already. */
+  ability(ids: CardId[], name: string) {
+    const cards = ids.map((id) => game().cards[id]).filter((c) => c?.zone === 'battlefield');
+    if (!cards.length) return;
+    const key = name.toLowerCase();
+    const allHave = cards.every((c) => c.abilities?.some((x) => x.toLowerCase() === key));
+    dispatch({ type: 'ability', cards: cards.map((c) => c.id), ability: name, on: !allHave });
+  },
+  clearAbilities(ids: CardId[]) {
+    dispatch({ type: 'clearAbilities', cards: ids });
   },
   flip(ids: CardId[]) {
     dispatch({ type: 'flip', cards: ids });

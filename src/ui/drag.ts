@@ -5,8 +5,8 @@
 //   hand                     the local player's hand (index from cursor x)
 
 import { create } from 'zustand';
-import { areaRects, snap as snapTo } from '../game/geometry';
-import type { CardId, PileZone } from '../game/types';
+import { CARD_H, CARD_W, areaRects, snap as snapTo, worldToArea } from '../game/geometry';
+import type { CardId, PileZone, PlayerId } from '../game/types';
 import { dispatch, useStore } from '../store';
 
 export interface DragInfo {
@@ -82,6 +82,37 @@ export function beginCardPointer(
   window.addEventListener('pointercancel', cancel);
 }
 
+/**
+ * Where on the table a new card dropped at a screen point would go: the
+ * battlefield it's over and the card's local position there, with the card
+ * centred on the point. Null if the point isn't over a battlefield.
+ */
+export function tableDropPoint(clientX: number, clientY: number): { controller: PlayerId; x: number; y: number } | null {
+  const s = useStore.getState();
+  const game = s.game;
+  const viewport = document.getElementById('table-viewport');
+  if (!game || !viewport) return null;
+  const spec = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>('[data-drop]')?.dataset.drop;
+  if (!spec?.startsWith('area:')) return null;
+  const controller = spec.slice('area:'.length);
+  const rect = areaRects(game.order, s.me, s.acrossTable)[controller];
+  if (!rect) return null;
+  const vr = viewport.getBoundingClientRect();
+  const { x: cx, y: cy, zoom } = s.camera;
+  let { x, y } = worldToArea(
+    rect,
+    (clientX - vr.left - cx) / zoom - CARD_W / 2,
+    (clientY - vr.top - cy) / zoom - CARD_H / 2,
+    CARD_W,
+    CARD_H,
+  );
+  if (s.snap) {
+    x = snapTo(x);
+    y = snapTo(y);
+  }
+  return { controller, x, y };
+}
+
 function drop(ev: PointerEvent, drag: DragInfo) {
   const s = useStore.getState();
   const game = s.game;
@@ -96,10 +127,16 @@ function drop(ev: PointerEvent, drag: DragInfo) {
     if (!viewport) return;
     const vr = viewport.getBoundingClientRect();
     const { x: cx, y: cy, zoom } = s.camera;
-    const rect = areaRects(game.order, s.me)[a];
+    const rect = areaRects(game.order, s.me, s.acrossTable)[a];
     if (!rect) return;
-    const wx = (ev.clientX - vr.left - cx) / zoom - rect.x - drag.grabX / zoom;
-    const wy = (ev.clientY - vr.top - cy) / zoom - rect.y - drag.grabY / zoom;
+    // the ghost's top-left in world space, then into the area's own frame
+    const { x: wx, y: wy } = worldToArea(
+      rect,
+      (ev.clientX - vr.left - cx - drag.grabX) / zoom,
+      (ev.clientY - vr.top - cy - drag.grabY) / zoom,
+      CARD_W,
+      CARD_H,
+    );
     const primary = game.cards[drag.primary];
     const fromField = primary.zone === 'battlefield';
     const positions = drag.cards.map((id, i) => {

@@ -1,0 +1,134 @@
+// Settings page: your local table preferences, the defaults new tables you
+// host start with, and (for the host, mid-game) the live table settings.
+
+import { useEffect, useState } from 'react';
+import type { Settings } from '../game/types';
+import { loadPrefs, savePrefs } from '../storage';
+import { dispatch, useStore } from '../store';
+
+const LIFE_TOTALS = [20, 25, 30, 40];
+
+export function SettingsPanel() {
+  const show = useStore((s) => s.showSettings);
+  const set = useStore((s) => s.set);
+  const close = () => set({ showSettings: false });
+
+  // the game screen's hotkeys close it too, but Home and the lobby have none
+  useEffect(() => {
+    if (!show) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [show]);
+
+  if (!show) return null;
+  return (
+    <div className="modal-backdrop" onPointerDown={(e) => e.target === e.currentTarget && close()}>
+      <div className="dialog settings-page no-wheel">
+        <header>
+          <strong>Settings</strong>
+          <div className="spacer" />
+          <button onClick={close}>✕</button>
+        </header>
+        <div className="settings-body">
+          <TablePrefs />
+          <LiveTable />
+          <GameDefaults />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TablePrefs() {
+  const acrossTable = useStore((s) => s.acrossTable);
+  const snap = useStore((s) => s.snap);
+  const showLog = useStore((s) => s.showLog);
+  const set = useStore((s) => s.set);
+  return (
+    <section>
+      <h4>Your view</h4>
+      <Toggle
+        checked={acrossTable}
+        onChange={(v) => set({ acrossTable: v })}
+        label="Opponents sit across the table"
+        hint="Players on the far side have their mats turned to face them, like a real table. Off: every mat faces you."
+      />
+      <Toggle checked={snap} onChange={(v) => set({ snap: v })} label="Snap cards to the grid" />
+      <Toggle checked={showLog} onChange={(v) => set({ showLog: v })} label="Show the game log" />
+    </section>
+  );
+}
+
+/** The current table's settings, while a game is running. Only the host can change them. */
+function LiveTable() {
+  const phase = useStore((s) => s.game?.phase);
+  const upkeep = useStore((s) => s.game?.settings.upkeep ?? false);
+  const isHost = useStore((s) => !!s.game && s.me === s.game.hostId);
+  if (!phase || phase === 'lobby') return null;
+  return (
+    <section>
+      <h4>This table</h4>
+      <Toggle
+        checked={upkeep}
+        disabled={!isHost}
+        onChange={(v) => dispatch({ type: 'settings', settings: { upkeep: v } })}
+        label="Stop in the upkeep step"
+        hint={isHost ? 'Applies from the next step on, for everyone.' : 'Only the host can change this.'}
+      />
+    </section>
+  );
+}
+
+function GameDefaults() {
+  const [d, setD] = useState<Settings>(() => loadPrefs().gameDefaults);
+  const update = (patch: Partial<Settings>) => {
+    const next = { ...d, ...patch };
+    setD(next);
+    savePrefs({ gameDefaults: next });
+  };
+  return (
+    <section>
+      <h4>Defaults for tables you host</h4>
+      <p className="muted small">New tables start with these. You can still change them in the lobby.</p>
+      <label className="row-label">
+        Starting life
+        <select value={d.startingLife} onChange={(e) => update({ startingLife: Number(e.target.value) })}>
+          {LIFE_TOTALS.map((n) => (
+            <option key={n} value={n}>
+              {n}
+            </option>
+          ))}
+        </select>
+      </label>
+      <Toggle checked={d.upkeep} onChange={(v) => update({ upkeep: v })} label="Stop in the upkeep step" />
+      <Toggle checked={d.autoDraw} onChange={(v) => update({ autoDraw: v })} label="Draw automatically in the draw step" />
+      <Toggle checked={d.freeMulligan} onChange={(v) => update({ freeMulligan: v })} label="First mulligan is free" />
+    </section>
+  );
+}
+
+function Toggle({
+  checked,
+  onChange,
+  label,
+  hint,
+  disabled,
+}: {
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  label: string;
+  hint?: string;
+  disabled?: boolean;
+}) {
+  return (
+    <label className={`toggle${disabled ? ' disabled' : ''}`}>
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+      <span className="switch" aria-hidden />
+      <span className="toggle-text">
+        {label}
+        {hint && <small>{hint}</small>}
+      </span>
+    </label>
+  );
+}

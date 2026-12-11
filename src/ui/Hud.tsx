@@ -3,14 +3,14 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { MAX_DICE, STEPS, STEP_LABELS, type CardId } from '../game/types';
+import { MAX_DICE, MAX_HAND, STEP_LABELS, turnSteps, type CardId } from '../game/types';
 import { largeImage } from '../deck/scryfall';
 import { safeImage } from '../game/validate';
 import { dispatch, useStore, type MenuItem } from '../store';
 import { CardBack, CardFace } from './CardFace';
 import { beginCardPointer, useDrag } from './drag';
 import { cardMenu, showMenu } from './menus';
-import { askNumber, canSee, cardOps } from './ops';
+import { askNumber, canSee, cardOps, turnOps } from './ops';
 
 const DICE = [4, 6, 8, 10, 12, 20];
 import { hoverCard, useClearHoverOnUnmount } from './PlayerArea';
@@ -22,6 +22,7 @@ export function TopBar() {
   const status = useStore((s) => s.status);
   const statusMsg = useStore((s) => s.statusMsg);
   const turn = useStore((s) => s.game!.turn);
+  const upkeep = useStore((s) => s.game!.settings.upkeep);
   const phase = useStore((s) => s.game!.phase);
   const order = useStore(useShallow((s) => s.game!.order));
   const players = useStore((s) => s.game!.players);
@@ -30,6 +31,7 @@ export function TopBar() {
   const showLog = useStore((s) => s.showLog);
   const hasPlanar = useStore((s) => s.game!.planar.deck.length > 0 || !!s.game!.planar.active);
   const set = useStore((s) => s.set);
+  const tokensOpen = useStore((s) => !!s.tokenPanel);
   const [copied, setCopied] = useState(false);
 
   const copy = () => {
@@ -68,6 +70,7 @@ export function TopBar() {
     showMenu(e, [
       { label: `${snap ? '✓ ' : ''}Snap to grid`, onClick: () => set({ snap: !snap }) },
       { label: `${showLog ? '✓ ' : ''}Show log`, hint: 'L', onClick: () => set({ showLog: !showLog }) },
+      { label: 'Settings…', onClick: () => set({ showSettings: true }) },
       { label: 'Keyboard shortcuts', hint: '?', onClick: () => set({ showHelp: true }) },
       { divider: true, label: '' },
       { label: 'Concede', onClick: () => confirm('Concede the game?') && dispatch({ type: 'concede' }) },
@@ -100,15 +103,15 @@ export function TopBar() {
       {phase === 'playing' && (
         <div className="steps">
           <span className="turn-num">T{turn.number}</span>
-          {STEPS.map((s) => (
+          {turnSteps({ upkeep }).map((s) => (
             <span key={s} className={`step${turn.step === s ? ' on' : ''}`}>
               {STEP_LABELS[s]}
             </span>
           ))}
-          <button className={isMyTurn ? 'primary' : ''} onClick={() => dispatch({ type: 'nextStep' })} title="Next step (N)">
+          <button className={isMyTurn ? 'primary' : ''} onClick={turnOps.next} title="Next step (N)">
             Next ›
           </button>
-          <button className={isMyTurn ? 'primary' : ''} onClick={() => dispatch({ type: 'passTurn' })} title="Pass turn (Shift+N)">
+          <button className={isMyTurn ? 'primary' : ''} onClick={turnOps.pass} title="Pass turn (Shift+N)">
             Pass turn »
           </button>
         </div>
@@ -117,6 +120,13 @@ export function TopBar() {
       <div className="spacer" />
       <button onClick={() => dispatch({ type: 'undo' })} title="Undo your last action (Ctrl+Z)">
         ↶ Undo
+      </button>
+      <button
+        className={tokensOpen ? 'on' : ''}
+        onClick={() => set({ tokenPanel: tokensOpen ? null : me ? { controller: me } : null })}
+        title="Token panel"
+      >
+        Tokens
       </button>
       <button onClick={diceMenu} title="Dice, coin, planar die">
         🎲
@@ -140,6 +150,8 @@ export function ConnectionBanner() {
 export function HandBar() {
   const me = useStore((s) => s.me);
   const hand = useStore(useShallow((s) => (s.me ? s.game!.players[s.me].zones.hand : [])));
+  const playing = useStore((s) => s.game!.phase === 'playing');
+  const over = playing ? hand.length - MAX_HAND : 0;
   const ref = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(800);
   useLayoutEffect(() => {
@@ -155,6 +167,11 @@ export function HandBar() {
   return (
     <div className="hand-bar no-wheel" data-drop="hand" ref={ref}>
       <MulliganBar />
+      {over > 0 && (
+        <div className="hand-warning" role="status">
+          ⚠ {hand.length} cards in hand. Discard {over} at the end of your turn (max {MAX_HAND}).
+        </div>
+      )}
       <div className="hand-cards" style={{ width: hand.length ? step * (hand.length - 1) + cardW : 0 }}>
         {hand.map((id, i) => (
           <HandCard key={id} id={id} index={i} left={i * step} />
@@ -242,6 +259,8 @@ export function Preview() {
   const hovering = useStore((s) => s.hoverCard !== null);
   const def = useStore((s) => (preview ? s.game?.defs[preview.defId] : undefined));
   const dragging = useDrag((s) => !!s.drag);
+  // read live so markers added while hovering show up
+  const abilities = useStore(useShallow((s) => (s.hoverCard ? (s.game?.cards[s.hoverCard]?.abilities ?? []) : [])));
   if (!def || !preview || !hovering || dragging) return null;
   const img = safeImage(preview.transformed && def.images[1] ? def.images[1] : def.images[0]);
   const face = preview.transformed && def.faces[1] ? def.faces[1] : def.faces[0];
@@ -262,6 +281,15 @@ export function Preview() {
         </div>
       )}
       {preview.faceDown && <div className="preview-note">Face down — hidden from others</div>}
+      {abilities.length > 0 && (
+        <div className="preview-abilities">
+          {abilities.map((a) => (
+            <span key={a} className="ability">
+              {a}
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -361,9 +389,9 @@ function MenuList({ items, close }: { items: MenuItem[]; close: () => void }) {
 export function NumberPromptDialog() {
   const prompt = useStore((s) => s.prompt);
   const set = useStore((s) => s.set);
-  const [value, setValue] = useState('1');
+  const [value, setValue] = useState('');
   useEffect(() => {
-    if (prompt) setValue(String(prompt.value));
+    if (prompt) setValue(prompt.value === undefined ? '' : String(prompt.value));
   }, [prompt]);
   if (!prompt) return null;
   const submit = (e: React.FormEvent) => {
@@ -381,7 +409,7 @@ export function NumberPromptDialog() {
           <button type="button" onClick={() => set({ prompt: null })}>
             Cancel
           </button>
-          <button className="primary" type="submit">
+          <button className="primary" type="submit" disabled={!(parseInt(value, 10) > 0)}>
             OK
           </button>
         </div>

@@ -3,7 +3,7 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { AREA_H, AREA_W, CARD_H, CARD_W, areaRects, worldBounds, type Rect } from '../game/geometry';
+import { AREA_W, AREA_H, CARD_H, CARD_W, areaRects, areaToWorld, worldBounds, type AreaRect, type Rect } from '../game/geometry';
 import type { PlayerId } from '../game/types';
 import { useStore } from '../store';
 import { PlayerArea } from './PlayerArea';
@@ -18,8 +18,9 @@ export function Table() {
   const camera = useStore((s) => s.camera);
   const order = useStore(useShallow((s) => s.game!.order));
   const me = useStore((s) => s.me);
+  const acrossTable = useStore((s) => s.acrossTable);
   const focusRequest = useStore((s) => s.focusRequest);
-  const rects = useMemo(() => areaRects(order, me), [order, me]);
+  const rects = useMemo(() => areaRects(order, me, acrossTable), [order, me, acrossTable]);
   const [box, setBox] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const spaceDown = useRef(false);
 
@@ -162,8 +163,9 @@ export function Table() {
       const c = g.cards[id];
       const area = rects[c.controller];
       if (!area) return false;
-      const sx = x + (area.x + c.x) * zoom;
-      const sy = y + (area.y + c.y) * zoom;
+      const w = areaToWorld(area, c.x, c.y, CARD_W, CARD_H);
+      const sx = x + w.x * zoom;
+      const sy = y + w.y * zoom;
       return sx < bx2 && sx + CARD_W * zoom > bx1 && sy < by2 && sy + CARD_H * zoom > by1;
     });
     s.set({ selection: [...new Set([...s.selection, ...picked])] });
@@ -206,7 +208,7 @@ export function Table() {
   );
 }
 
-const Areas = memo(function Areas({ order, rects }: { order: PlayerId[]; rects: Record<PlayerId, Rect> }) {
+const Areas = memo(function Areas({ order, rects }: { order: PlayerId[]; rects: Record<PlayerId, AreaRect> }) {
   return (
     <>
       {order.map((pid) => (

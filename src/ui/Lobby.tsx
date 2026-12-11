@@ -55,6 +55,9 @@ export function Home() {
               </button>
             </form>
           </div>
+          <button className="link" onClick={() => useStore.getState().set({ showSettings: true })}>
+            ⚙ Settings
+          </button>
           {last && (last.role === 'client' || loadGame(last.code)) && (
             <button className="link" disabled={!ready} onClick={rejoin}>
               ↻ Rejoin your last table ({last.code}{last.role === 'host' ? ', as host' : ''})
@@ -143,6 +146,7 @@ export function Room() {
           <span className="muted">{copied ? 'Copied!' : 'Share this code with your friends'}</span>
         </div>
         <div className="spacer" />
+        <button onClick={() => useStore.getState().set({ showSettings: true })}>⚙ Settings</button>
         <button onClick={leave}>Leave</button>
       </header>
 
@@ -210,8 +214,18 @@ export function Room() {
               />
               Draw automatically in the draw step
             </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                disabled={!isHost}
+                checked={game.settings.upkeep}
+                onChange={(e) => dispatch({ type: 'settings', settings: { upkeep: e.target.checked } })}
+              />
+              Stop in the upkeep step
+            </label>
           </div>
 
+          <p className="muted small">When the game starts, everyone rolls a d20 and the highest goes first. Ties re-roll.</p>
           {isHost ? (
             <button className="primary big" disabled={missing.length > 0} onClick={() => dispatch({ type: 'start' })}>
               {missing.length ? `Waiting for ${missing.length} deck${missing.length > 1 ? 's' : ''}…` : 'Start game'}

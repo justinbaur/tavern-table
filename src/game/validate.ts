@@ -17,6 +17,7 @@ export const LIMITS = {
   deckCards: 500,
   cardsPerAction: 300,
   counterKind: 24,
+  ability: 24,
   text: 200,
   oracle: 4000,
   coord: 10_000,
@@ -102,6 +103,11 @@ function key(v: unknown, re: RegExp, what: string): string {
 const playerId = (v: unknown) => key(v, /^p\d{1,6}$/, 'player');
 const cardId = (v: unknown) => key(v, /^c\d{1,7}$/, 'card');
 const defId = (v: unknown) => key(v, /^[A-Za-z0-9:_.-]{1,64}$/, 'card id');
+const ability = (v: unknown) => {
+  const k = str(v, LIMITS.ability, 'ability').trim();
+  if (!k || RESERVED.has(k) || !/^[\p{L}\p{N} \-'.]+$/u.test(k)) bad('ability');
+  return k;
+};
 const counterKind = (v: unknown) => {
   const k = str(v, LIMITS.counterKind, 'counter').trim();
   if (!k || RESERVED.has(k) || !/^[\p{L}\p{N} +\-/'.]+$/u.test(k)) bad('counter');
@@ -194,6 +200,7 @@ function settings(v: unknown): Partial<Settings> {
   if (s.startingLife !== undefined) out.startingLife = int(s.startingLife, 1, 999, 'starting life');
   if (s.freeMulligan !== undefined) out.freeMulligan = bool(s.freeMulligan, 'settings');
   if (s.autoDraw !== undefined) out.autoDraw = bool(s.autoDraw, 'settings');
+  if (s.upkeep !== undefined) out.upkeep = bool(s.upkeep, 'settings');
   return out;
 }
 
@@ -259,6 +266,12 @@ export function validateIntent(raw: unknown, actor: string | null): Action {
     }
     case 'tap':
       return { type: 'tap', cards: cardIds(a.cards), tapped: bool(a.tapped, 'tap state') };
+    case 'sick':
+      return { type: 'sick', cards: cardIds(a.cards), sick: bool(a.sick, 'summoning sickness') };
+    case 'ability':
+      return { type: 'ability', cards: cardIds(a.cards), ability: ability(a.ability), on: bool(a.on, 'ability') };
+    case 'clearAbilities':
+      return { type: 'clearAbilities', cards: cardIds(a.cards) };
     case 'flip':
       return { type: 'flip', cards: cardIds(a.cards) };
     case 'transform':

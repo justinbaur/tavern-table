@@ -1,6 +1,7 @@
 // Context-menu builders.
 
-import type { CardId, PileZone, PlayerId } from '../game/types';
+import { normalizeCounterKind, parsePtKind } from '../game/counters';
+import { ABILITY_MARKERS, type CardId, type PileZone, type PlayerId } from '../game/types';
 import { dispatch, useStore, type MenuItem } from '../store';
 import { askNumber, cardOps, libraryOps, openViewer, targets } from './ops';
 
@@ -11,19 +12,35 @@ export function showMenu(e: { clientX: number; clientY: number; preventDefault()
   S().set({ menu: { x: e.clientX, y: e.clientY, items } });
 }
 
-const COUNTERS = ['+1/+1', '-1/-1', 'loyalty', 'charge', 'shield', 'stun', 'lore', 'time', 'oil'];
+const COUNTERS = ['+1/+1', '-1/-1', '+1/+0', '+0/+1', 'loyalty', 'charge', 'shield', 'stun', 'lore', 'time', 'oil'];
 
 function counterMenu(ids: CardId[]): MenuItem[] {
+  // counters already on the cards (e.g. +2/+0 or a custom one) get an entry too, so they can be removed
+  const cards = S().game?.cards ?? {};
+  const present = ids.flatMap((id) => Object.keys(cards[id]?.counters ?? {}));
+  const kinds = [...new Set([...COUNTERS, ...present])];
   return [
-    ...COUNTERS.map((kind) => ({
+    ...kinds.map((kind) => ({
       label: kind,
       submenu: [
         { label: 'Add 1', hint: kind === '+1/+1' ? '+' : undefined, onClick: () => cardOps.counter(ids, kind, 1) },
         { label: 'Remove 1', hint: kind === '+1/+1' ? '−' : undefined, onClick: () => cardOps.counter(ids, kind, -1) },
-        { label: 'Add N…', onClick: () => askNumber(`Add ${kind} counters`, 2, (n) => cardOps.counter(ids, kind, n)) },
+        { label: 'Add N…', onClick: () => askNumber(`Add how many ${kind} counters?`, undefined, (n) => cardOps.counter(ids, kind, n)) },
       ],
     })),
     { divider: true, label: '' },
+    {
+      label: 'Other P/T counter…',
+      onClick: () => {
+        const input = window.prompt('Power/toughness counter, e.g. +2/+0, +0/+3, -1/-0')?.trim();
+        if (!input) return;
+        if (!parsePtKind(input)) {
+          S().toast(`"${input}" isn't a P/T counter. Use a form like +1/+0 or -0/-2.`);
+          return;
+        }
+        cardOps.counter(ids, normalizeCounterKind(input), 1);
+      },
+    },
     {
       label: 'Custom…',
       onClick: () => {
@@ -32,6 +49,34 @@ function counterMenu(ids: CardId[]): MenuItem[] {
       },
     },
   ];
+}
+
+/** Ability markers: ✓ shows which ones every target already has; clicking toggles. */
+function abilityMenu(ids: CardId[]): MenuItem[] {
+  const cards = ids.map((id) => S().game?.cards[id]).filter((c) => !!c);
+  const lists = cards.map((c) => (c.abilities ?? []).map((x) => x.toLowerCase()));
+  const all = (name: string) => lists.length > 0 && lists.every((l) => l.includes(name.toLowerCase()));
+  const some = (name: string) => lists.some((l) => l.includes(name.toLowerCase()));
+  // custom markers already on these cards get entries too
+  const custom = [...new Set(cards.flatMap((c) => c.abilities ?? []))].filter(
+    (x) => !ABILITY_MARKERS.some((k) => k.toLowerCase() === x.toLowerCase()),
+  );
+  const items: MenuItem[] = [...ABILITY_MARKERS, ...custom].map((name) => ({
+    label: `${all(name) ? '✓ ' : some(name) ? '– ' : ''}${name}`,
+    onClick: () => cardOps.ability(ids, name),
+  }));
+  items.push(
+    { divider: true, label: '' },
+    {
+      label: 'Custom…',
+      onClick: () => {
+        const name = window.prompt('Ability to mark, e.g. Protection from red')?.trim();
+        if (name) cardOps.ability(ids, name.slice(0, 24));
+      },
+    },
+  );
+  if (lists.some((l) => l.length)) items.push({ label: 'Clear all', onClick: () => cardOps.clearAbilities(ids) });
+  return items;
 }
 
 function moveMenu(ids: CardId[], from: string): MenuItem[] {
@@ -76,7 +121,12 @@ export function cardMenu(id: CardId): MenuItem[] {
 
   if (c.zone === 'battlefield') {
     const items: MenuItem[] = [
-      { label: (c.tapped ? 'Untap' : 'Tap') + many, hint: 'T', onClick: () => cardOps.tap(ids) },
+      { label: (c.tapped || c.sick ? 'Untap' : 'Tap') + many, hint: 'T', onClick: () => cardOps.tap(ids) },
+      {
+        label: (c.sick ? 'Straighten (no longer summoning sick)' : 'Summoning sick (tilt 45°)') + many,
+        hint: 'Q',
+        onClick: () => cardOps.sick(ids),
+      },
       { label: (c.faceDown ? 'Turn face up' : 'Turn face down') + many, hint: 'F', onClick: () => cardOps.flip(ids) },
     ];
     if (def && (def.faces.length > 1 || def.rotateOnTransform)) {
@@ -84,6 +134,7 @@ export function cardMenu(id: CardId): MenuItem[] {
     }
     items.push(
       { label: 'Counters', submenu: counterMenu(ids) },
+      { label: 'Abilities', submenu: abilityMenu(ids) },
       { label: 'Create token copy', hint: 'C', onClick: () => cardOps.copy(id) },
       { divider: true, label: '' },
       { label: 'Move to', submenu: moveMenu(ids, 'battlefield') },
@@ -158,7 +209,7 @@ export function pileMenu(owner: PlayerId, zone: PileZone): MenuItem[] {
 export function areaMenu(owner: PlayerId): MenuItem[] {
   const { me } = S();
   const items: MenuItem[] = [
-    { label: 'Create token…', onClick: () => S().set({ tokenDialog: { controller: owner } }) },
+    { label: 'Create token…', onClick: () => S().set({ tokenPanel: { controller: owner } }) },
     { label: 'Tidy battlefield', onClick: () => dispatch({ type: 'tidy', player: owner }) },
   ];
   if (owner === me) {

@@ -1,11 +1,10 @@
-// Floating panels: zone viewer, log + chat, token creator, planechase, help.
+// Floating panels: zone viewer, log + chat, planechase, help. (Tokens: TokenPanel.tsx.)
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { fetchCard, searchCards } from '../deck/scryfall';
-import type { CardDef, CardId } from '../game/types';
+import type { CardId } from '../game/types';
 import { dispatch, useStore } from '../store';
-import { CardBack, CardFace, CardImage } from './CardFace';
+import { CardBack, CardFace } from './CardFace';
 import { beginCardPointer, useDrag } from './drag';
 import { cardMenu, showMenu } from './menus';
 import { canSee, cardOps, libraryOps } from './ops';
@@ -201,140 +200,6 @@ export function LogPanel() {
   );
 }
 
-// ------------------------------------------------------------------ tokens
-
-export function TokenDialog() {
-  const dlg = useStore((s) => s.tokenDialog);
-  const set = useStore((s) => s.set);
-  const me = useStore((s) => s.me);
-  const game = useStore((s) => s.game!);
-  const [query, setQuery] = useState('');
-  const [anyCard, setAnyCard] = useState(false);
-  const [results, setResults] = useState<CardDef[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [count, setCount] = useState(1);
-  const [error, setError] = useState<string | null>(null);
-
-  // tokens referenced by cards this player owns
-  // tokens listed in the controller's imported decklist
-  const deckTokens = useMemo(() => {
-    if (!dlg) return [];
-    return (game.players[dlg.controller]?.tokens ?? []).map((id) => game.defs[id]).filter((d): d is CardDef => !!d);
-  }, [dlg, game.players, game.defs]);
-
-  // tokens Scryfall says the controller's cards can make
-  const related = useMemo(() => {
-    if (!dlg) return [];
-    const seen = new Map<string, string>();
-    for (const d of deckTokens) seen.set(d.name, '');
-    for (const c of Object.values(game.cards)) {
-      if (c.owner !== (dlg.controller === me ? me : dlg.controller)) continue;
-      for (const t of game.defs[c.defId]?.tokens ?? []) if (!seen.has(t.name)) seen.set(t.name, t.id);
-    }
-    return [...seen]
-      .filter(([, id]) => id)
-      .map(([name, id]) => ({ id, name }))
-      .sort((a, b) => a.name.localeCompare(b.name));
-  }, [dlg, game.cards, game.defs, me, deckTokens]);
-
-  useEffect(() => {
-    if (!dlg) {
-      setQuery('');
-      setResults([]);
-      setCount(1);
-      setError(null);
-    }
-  }, [dlg]);
-
-  if (!dlg) return null;
-  const close = () => set({ tokenDialog: null });
-
-  const search = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      const r = await searchCards(query, anyCard);
-      setResults(r);
-      if (!r.length) setError('No matches');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Search failed');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const create = (def: CardDef) => {
-    dispatch({ type: 'createToken', def: { ...def, isToken: true }, controller: dlg.controller, count, x: dlg.x, y: dlg.y });
-    close();
-  };
-
-  const createRelated = async (id: string) => {
-    setBusy(true);
-    try {
-      create(await fetchCard(id));
-    } catch {
-      setError('Could not load that token from Scryfall');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="modal-backdrop" onPointerDown={(e) => e.target === e.currentTarget && close()}>
-      <div className="dialog token-dialog no-wheel">
-        <header>
-          <strong>Create token for {game.players[dlg.controller]?.name}</strong>
-          <div className="spacer" />
-          <label className="count">
-            Count <input type="number" min={1} max={20} value={count} onChange={(e) => setCount(Math.max(1, Number(e.target.value) || 1))} />
-          </label>
-          <button onClick={close}>✕</button>
-        </header>
-        {deckTokens.length > 0 && (
-          <div className="deck-tokens">
-            <span className="muted">Your deck's tokens</span>
-            <div className="token-results">
-              {deckTokens.map((d) => (
-                <button key={d.id} className="token-result" onClick={() => create(d)} title={d.name}>
-                  <CardImage def={d} />
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-        {related.length > 0 && (
-          <div className="related">
-            <span className="muted">{deckTokens.length ? 'Also made by your cards:' : 'From your deck:'}</span>
-            {related.map((t) => (
-              <button key={t.id} disabled={busy} onClick={() => createRelated(t.id)}>
-                {t.name}
-              </button>
-            ))}
-          </div>
-        )}
-        <form onSubmit={search} className="row">
-          <input autoFocus placeholder={anyCard ? 'Any card name…' : 'Token name or type, e.g. "treasure" or "1/1 soldier"'} value={query} onChange={(e) => setQuery(e.target.value)} />
-          <label className="check">
-            <input type="checkbox" checked={anyCard} onChange={(e) => setAnyCard(e.target.checked)} /> Any card (copies)
-          </label>
-          <button className="primary" disabled={busy || !query.trim()}>
-            {busy ? '…' : 'Search'}
-          </button>
-        </form>
-        {error && <p className="error">{error}</p>}
-        <div className="token-results">
-          {results.map((d) => (
-            <button key={d.id} className="token-result" onClick={() => create(d)} title={d.typeLine}>
-              <CardImage def={d} />
-            </button>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-}
-
 // ------------------------------------------------------------------ planechase
 
 export function PlanarPanel() {
@@ -377,6 +242,7 @@ export function PlanarPanel() {
 const SHORTCUTS: [string, string][] = [
   ['Hover a card +', ''],
   ['T', 'Tap / untap (or click the card)'],
+  ['Q', 'Tilt 45° as summoning sick (click or T straightens it)'],
   ['F', 'Turn face down / up'],
   ['X', 'Transform'],
   ['+ / −', 'Add / remove a +1/+1 counter'],

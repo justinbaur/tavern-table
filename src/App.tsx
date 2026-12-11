@@ -1,9 +1,11 @@
 import { useStore } from './store';
 import { ContextMenu, ConnectionBanner, DragLayer, HandBar, NumberPromptDialog, Preview, Toasts, TopBar } from './ui/Hud';
 import { Home, Room } from './ui/Lobby';
-import { HelpOverlay, LogPanel, PlanarPanel, TokenDialog, ZoneViewer } from './ui/Panels';
+import { HelpOverlay, LogPanel, PlanarPanel, ZoneViewer } from './ui/Panels';
+import { TokenPanel } from './ui/TokenPanel';
 import { Table } from './ui/Table';
 import { DiceOverlay, RollWatcher } from './ui/Dice';
+import { SettingsPanel } from './ui/Settings';
 import { useHotkeys } from './ui/hotkeys';
 
 export function App() {
@@ -24,6 +26,7 @@ export function App() {
       <ConnectionBanner />
       <ContextMenu />
       <NumberPromptDialog />
+      <SettingsPanel />
       <Toasts />
     </>
   );
@@ -54,11 +57,11 @@ function GameScreen() {
           <DiceOverlay />
           <Preview />
         </div>
+        <TokenPanel />
         <LogPanel />
       </div>
       <RollWatcher />
       <DragLayer />
-      <TokenDialog />
       <HelpOverlay />
     </div>
   );

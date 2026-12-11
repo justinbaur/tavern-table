@@ -46,6 +46,16 @@ export interface CardInstance {
   controller: PlayerId;
   zone: ZoneName;
   tapped: boolean;
+  /**
+   * Drawn turned 45° as a summoning-sickness reminder, set and cleared by hand
+   * (Q / card menu). Purely visual: nothing reads it. Absent in older saves.
+   */
+  sick?: boolean;
+  /**
+   * Ability markers dropped on the card ("Trample", "Lifelink"…), e.g. when an
+   * enchantment grants them. Reminders only. Absent in older saves.
+   */
+  abilities?: string[];
   faceDown: boolean;
   transformed: boolean;
   counters: Record<string, number>;
@@ -113,6 +123,16 @@ export interface Settings {
   startingLife: number;
   freeMulligan: boolean;
   autoDraw: boolean;
+  /** Stop in the upkeep step each turn. Off: turns go straight from untap to draw. */
+  upkeep: boolean;
+}
+
+/** Settings the host may change after the game has started (the rest are lobby-only). */
+export const MID_GAME_SETTINGS = ['upkeep'] as const satisfies readonly (keyof Settings)[];
+
+/** The steps a turn actually passes through under these settings. */
+export function turnSteps(settings: Pick<Settings, 'upkeep'>): Step[] {
+  return settings.upkeep ? [...STEPS] : STEPS.filter((s) => s !== 'upkeep');
 }
 
 export interface LogEntry {
@@ -130,8 +150,13 @@ export interface LogEntry {
   base?: number;
 }
 
+/** One round of the roll for first player: everyone still in contention rolls a d20. */
+export type FirstRollRound = { player: PlayerId; value: number }[];
+
 export type LogRoll =
   | { kind: 'die'; sides: number; results: number[] }
+  /** Who goes first: round 0 is everyone; each later round is a re-roll between the tied highest. */
+  | { kind: 'first'; rounds: FirstRollRound[] }
   | { kind: 'coin'; results: ('heads' | 'tails')[] }
   | { kind: 'planar'; results: ('blank' | 'chaos' | 'planeswalk')[] };
 
@@ -162,7 +187,28 @@ export const DEFAULT_SETTINGS: Settings = {
   startingLife: 40,
   freeMulligan: true,
   autoDraw: true,
+  upkeep: false,
 };
 
 export const MAX_PLAYERS = 4;
+/** Most ability markers one card can carry. */
+export const MAX_ABILITIES = 12;
+/** Ability markers offered in the card menu; any other name can be added as a custom one. */
+export const ABILITY_MARKERS = [
+  'Flying',
+  'Trample',
+  'Lifelink',
+  'Deathtouch',
+  'Menace',
+  'First strike',
+  'Double strike',
+  'Vigilance',
+  'Haste',
+  'Reach',
+  'Hexproof',
+  'Indestructible',
+  'Ward',
+] as const;
+/** Maximum hand size at cleanup. Only ever warned about, never enforced. */
+export const MAX_HAND = 7;
 export const LOG_LIMIT = 300;

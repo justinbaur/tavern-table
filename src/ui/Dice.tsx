@@ -4,7 +4,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
-import type { LogRoll, PlayerId } from '../game/types';
+import type { FirstRollRound, LogEntry, LogRoll, PlayerId } from '../game/types';
 import { useStore } from '../store';
 import { manaSymbol } from './symbols';
 
@@ -23,16 +23,30 @@ interface RollFx {
 interface DiceState {
   queue: RollFx[];
   /** Most recent roll per player, with the local time it arrived. */
-  last: Record<PlayerId, { roll: LogRoll; at: number }>;
+  last: Record<PlayerId, { roll: MatRollValue; at: number }>;
 }
 
 export const useDice = create<DiceState>(() => ({ queue: [], last: {} }));
+
+/** A plain die roll as it sits on a mat (the first-player roll is split per player). */
+type MatRollValue = Exclude<LogRoll, { kind: 'first' }>;
+
+/** Record a log roll as each roller's latest result, for their mat. */
+function noteLast(last: Record<PlayerId, { roll: MatRollValue; at: number }>, l: LogEntry, at: number) {
+  if (!l.roll) return;
+  if (l.roll.kind === 'first') {
+    // everyone's d20 lands on their own mat; a re-roll replaces the earlier one
+    for (const round of l.roll.rounds) for (const r of round) last[r.player] = { roll: { kind: 'die', sides: 20, results: [r.value] }, at };
+  } else if (l.actor) last[l.actor] = { roll: l.roll, at };
+}
 
 const reducedMotion = () => typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /** Watches the log for new rolls. Mounted once per game screen. */
 export function RollWatcher() {
   const log = useStore((s) => s.game!.log);
+  // the game screen mounts as the game starts, so the roll for first is already in the log
+  const choosingFirst = useStore((s) => s.game!.phase === 'mulligan' && s.game!.order.every((id) => !s.game!.players[id].kept));
   const seen = useRef<number | null>(null);
 
   useEffect(() => {
@@ -42,8 +56,12 @@ export function RollWatcher() {
       const last: DiceState['last'] = {};
       const now = Date.now();
       // l.t is the host's clock; close enough to age out stale rolls
-      for (const l of log) if (l.roll && l.actor && now - l.t < MAT_MS) last[l.actor] = { roll: l.roll, at: l.t };
-      useDice.setState({ queue: [], last });
+      for (const l of log) if (now - l.t < MAT_MS) noteLast(last, l, l.t);
+      // play the roll for first, unless the table has moved on (e.g. a later reconnect)
+      const first = choosingFirst ? log.findLast((l) => l.roll?.kind === 'first') : undefined;
+      if (first) noteLast(last, first, now);
+      const queue = first ? [{ id: first.seq, actor: null, roll: first.roll! }] : [];
+      useDice.setState({ queue, last });
       seen.current = maxSeq;
       return;
     }
@@ -52,12 +70,19 @@ export function RollWatcher() {
     if (!fresh.length) return;
     useDice.setState((s) => {
       const last = { ...s.last };
-      for (const l of fresh) if (l.actor) last[l.actor] = { roll: l.roll!, at: Date.now() };
+      for (const l of fresh) noteLast(last, l, Date.now());
       return { last, queue: [...s.queue, ...fresh.map((l) => ({ id: l.seq, actor: l.actor, roll: l.roll! }))] };
     });
   }, [log]);
 
-  useEffect(() => () => useDice.setState({ queue: [], last: {} }), []);
+  useEffect(
+    () => () => {
+      // forget what we've seen so a remount (StrictMode does one in dev) sets up afresh
+      seen.current = null;
+      useDice.setState({ queue: [], last: {} });
+    },
+    [],
+  );
   return null;
 }
 
@@ -149,6 +174,7 @@ function Faces({ roll, color, size, tumbling }: { roll: LogRoll; color: string; 
   const rnd = (n: number) => 1 + Math.floor(Math.random() * n);
   void tick; // re-render drives the random faces
 
+  if (roll.kind === 'first') return <FirstRollFaces rounds={roll.rounds} size={size} tumbling={tumbling} />;
   if (roll.kind === 'coin') {
     return <Coin face={tumbling ? (rnd(2) === 1 ? 'heads' : 'tails') : roll.results[0]} size={size} />;
   }
@@ -165,7 +191,46 @@ function Faces({ roll, color, size, tumbling }: { roll: LogRoll; color: string; 
   );
 }
 
-function describe(roll: LogRoll): { title: string; result: string } {
+/** One row per round: each contender's d20 in their seat colour, the winner picked out. */
+function FirstRollFaces({ rounds, size, tumbling }: { rounds: FirstRollRound[]; size: number; tumbling?: boolean }) {
+  const players = useStore((s) => s.game?.players);
+  const rnd = () => 1 + Math.floor(Math.random() * 20);
+  return (
+    <div className="first-rolls">
+      {rounds.map((round, i) => {
+        const top = Math.max(...round.map((r) => r.value));
+        const decided = i === rounds.length - 1;
+        return (
+          <div key={i} className="first-round">
+            {i > 0 && <span className="first-reroll">Tie! Re-roll</span>}
+            <div className="first-dice">
+              {round.map((r) => {
+                const p = players?.[r.player];
+                const win = !tumbling && decided && r.value === top;
+                const out = !tumbling && r.value !== top;
+                return (
+                  <div key={r.player} className={`first-die${win ? ' win' : ''}${out ? ' out' : ''}`} style={{ ['--pc' as string]: p?.color }}>
+                    <Die sides={20} value={tumbling ? rnd() : r.value} color={p?.color ?? '#e0a33a'} size={size} />
+                    <span className="first-name">{p?.name ?? 'Someone'}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function winnerOf(rounds: FirstRollRound[]): PlayerId | undefined {
+  const last = rounds[rounds.length - 1];
+  if (!last?.length) return undefined;
+  return last.reduce((a, b) => (b.value > a.value ? b : a)).player;
+}
+
+function describe(roll: LogRoll, name: (pid: PlayerId | undefined) => string): { title: string; result: string } {
+  if (roll.kind === 'first') return { title: 'Rolling d20s for first player', result: `${name(winnerOf(roll.rounds))} goes first!` };
   if (roll.kind === 'coin') return { title: 'flipped a coin', result: roll.results[0] === 'heads' ? 'Heads' : 'Tails' };
   if (roll.kind === 'planar') {
     const r = roll.results[0];
@@ -187,12 +252,15 @@ export function DiceOverlay() {
 
 function RollAnimation({ fx }: { fx: RollFx }) {
   const player = useStore((s) => (fx.actor ? s.game?.players[fx.actor] : undefined));
+  const players = useStore((s) => s.game?.players);
+  const first = fx.roll.kind === 'first';
   const [phase, setPhase] = useState<'tumble' | 'land' | 'exit'>(() => (reducedMotion() ? 'land' : 'tumble'));
   const backlog = useDice((s) => s.queue.length - 1);
 
   useEffect(() => {
     // speed through a backlog of rolls so the table never lags behind
-    const hold = backlog > 0 ? HOLD_MS / 2 : HOLD_MS;
+    // the roll for first gets time to read every die (and any re-rolls)
+    const hold = first ? HOLD_MS * 2 + 800 * (fx.roll.kind === 'first' ? fx.roll.rounds.length : 0) : backlog > 0 ? HOLD_MS / 2 : HOLD_MS;
     const timers: ReturnType<typeof setTimeout>[] = [];
     let at = phase === 'tumble' ? TUMBLE_MS : 0;
     if (phase === 'tumble') timers.push(setTimeout(() => setPhase('land'), at));
@@ -202,15 +270,21 @@ function RollAnimation({ fx }: { fx: RollFx }) {
   }, [phase === 'tumble']); // scheduled once per roll (phase only changes via these timers)
 
   const color = player?.color ?? '#e0a33a';
-  const { title, result } = describe(fx.roll);
-  const many = fx.roll.results.length;
-  const size = many > 8 ? 56 : many > 3 ? 72 : 104;
+  const { title, result } = describe(fx.roll, (pid) => (pid && players?.[pid]?.name) || 'Someone');
+  const many = fx.roll.kind === 'first' ? Math.max(...fx.roll.rounds.map((r) => r.length)) : fx.roll.results.length;
+  const size = first ? (many > 2 ? 64 : 84) : many > 8 ? 56 : many > 3 ? 72 : 104;
 
   return (
     <div className="dice-overlay" aria-live="polite">
       <div className={`dice-card phase-${phase}`} style={{ ['--pc' as string]: color }}>
         <div className="dice-who">
-          <b>{player?.name ?? 'Someone'}</b> {title}
+          {first ? (
+            title
+          ) : (
+            <>
+              <b>{player?.name ?? 'Someone'}</b> {title}
+            </>
+          )}
         </div>
         <div className={`dice-faces kind-${fx.roll.kind}${phase === 'tumble' ? ' tumbling' : ''}`}>
           <Faces roll={fx.roll} color={color} size={size} tumbling={phase === 'tumble'} />
@@ -236,8 +310,8 @@ export function MatRoll({ pid }: { pid: PlayerId }) {
     return () => clearTimeout(id);
   }, [last]);
   if (!last || Date.now() - last.at >= MAT_MS) return null;
-  const { result } = describe(last.roll);
-  const shown = { ...last.roll, results: last.roll.results.slice(0, 5) } as LogRoll;
+  const { result } = describe(last.roll, () => '');
+  const shown = { ...last.roll, results: last.roll.results.slice(0, 5) } as MatRollValue;
   return (
     <div className="mat-roll" title="Last roll">
       <div className="mat-roll-faces">

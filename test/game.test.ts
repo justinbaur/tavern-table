@@ -1,9 +1,11 @@
 import { expect } from 'chai';
 import { ActionError, type Action, type ActionEnvelope } from '../src/game/actions';
-import { MAT } from '../src/game/geometry';
+import { AREA_H, AREA_W, CARD_H, CARD_W, MAT, areaRects, areaToWorld, worldToArea } from '../src/game/geometry';
 import { HostEngine } from '../src/game/host';
+import { normalizeCounterKind, parsePtKind, ptBonus } from '../src/game/counters';
 import { createInitialState, reduce } from '../src/game/reducer';
-import type { CardDef, Deck, GameState } from '../src/game/types';
+import { rollForFirst } from '../src/game/resolve';
+import type { CardDef, Deck, FirstRollRound, GameState, Settings } from '../src/game/types';
 
 const img = (id: string) => `https://cards.scryfall.io/normal/front/${id}.jpg`;
 /** A valid public seat key (normally SHA-256 of a clientId). */
@@ -74,6 +76,13 @@ function started(players = 2) {
 }
 
 describe('lobby', () => {
+  it('starts a new table from the host\'s saved defaults, ignoring junk', () => {
+    const s = createInitialState('Alice', JSON.parse('{"startingLife":20,"upkeep":true,"autoDraw":"yes","__proto__":{"x":1}}'));
+    expect(s.settings).to.deep.equal({ startingLife: 20, freeMulligan: true, autoDraw: true, upkeep: true });
+    expect(s.players[s.hostId].life).to.equal(20);
+    expect(createInitialState('Bob').settings.upkeep).to.equal(false);
+  });
+
   it('joins players with distinct ids and colors, up to 4', () => {
     const t = table(4);
     expect(t.ids).to.have.length(4);
@@ -86,6 +95,55 @@ describe('lobby', () => {
     t.run(t.ids[0], { type: 'setDeck', deck: deck('a') });
     expect(() => t.run(t.ids[1], { type: 'start' })).to.throw(/host/);
     expect(() => t.run(t.ids[0], { type: 'start' })).to.throw(/P2/);
+  });
+});
+
+describe('rolling for first player', () => {
+  /** Feeds rollForFirst exact d20 faces (1–20) in order. */
+  const faces = (...vals: number[]) => () => (vals.shift()! - 1) / 20 + 0.001;
+
+  it('rolls a d20 each and re-rolls only the tied highest', () => {
+    const rounds = rollForFirst(['a', 'b', 'c'], faces(17, 17, 4, 9, 12));
+    expect(rounds).to.deep.equal([
+      [{ player: 'a', value: 17 }, { player: 'b', value: 17 }, { player: 'c', value: 4 }],
+      [{ player: 'a', value: 9 }, { player: 'b', value: 12 }],
+    ]);
+  });
+
+  it('starts with the highest roller and logs every die for the table animation', () => {
+    const { engine, mirror } = started(3);
+    const entry = engine.state.log.find((l) => l.roll?.kind === 'first')!;
+    const rounds = (entry.roll as { rounds: FirstRollRound[] }).rounds;
+    expect(rounds[0].map((r) => r.player)).to.deep.equal(engine.state.order);
+    const last = rounds.at(-1)!;
+    const top = Math.max(...last.map((r) => r.value));
+    expect(last.filter((r) => r.value === top)).to.have.length(1);
+    expect(engine.state.turn.active).to.equal(last.find((r) => r.value === top)!.player);
+    expect(engine.state.log.at(-1)!.text).to.match(/goes first/);
+    expect(mirror()).to.deep.equal(engine.state);
+  });
+
+  it('rejects rolls that do not add up', () => {
+    const t = table(2);
+    t.ids.forEach((id, i) => t.run(id, { type: 'setDeck', deck: deck(`d${i}`) }));
+    const [a, b] = t.ids;
+    const envFor = (firstRolls: FirstRollRound[]): ActionEnvelope => ({
+      seq: t.engine.state.seq + 1,
+      actor: a,
+      t: 0,
+      action: { type: 'start', perms: { [a]: [...Array(39).keys()], [b]: [...Array(39).keys()] }, planarPerm: [], firstRolls },
+    });
+    const bad: FirstRollRound[][] = [
+      [], // no rolls
+      [[{ player: a, value: 20 }]], // someone didn't roll
+      [[{ player: a, value: 5 }, { player: b, value: 5 }]], // unresolved tie
+      [[{ player: a, value: 21 }, { player: b, value: 3 }]], // not a d20
+      [[{ player: a, value: 9 }, { player: b, value: 3 }], [{ player: a, value: 1 }]], // a decided round wasn't last
+      [[{ player: a, value: 9 }, { player: b, value: 9 }], [{ player: a, value: 2 }, { player: 'p9', value: 1 }]], // wrong re-rollers
+    ];
+    for (const rolls of bad) expect(() => reduce(t.engine.state, envFor(rolls)), JSON.stringify(rolls)).to.throw(ActionError);
+    const ok = reduce(t.engine.state, envFor([[{ player: a, value: 9 }, { player: b, value: 9 }], [{ player: a, value: 2 }, { player: b, value: 11 }]]));
+    expect(ok.turn.active).to.equal(b);
   });
 });
 
@@ -130,12 +188,16 @@ describe('game start and mulligans', () => {
     expect(engine.state.players[a].zones.hand).to.have.length(6);
     expect(engine.state.phase).to.equal('playing');
     expect(engine.state.turn.number).to.equal(1);
-    expect(engine.state.turn.step).to.equal('upkeep');
+    // no upkeep by default, and the starting player skips their first draw
+    expect(engine.state.turn.step).to.equal('main1');
   });
 });
 
-function playing(players = 2) {
-  const t = started(players);
+function playing(players = 2, settings: Partial<Settings> = {}) {
+  const t = table(players);
+  if (Object.keys(settings).length) t.run(t.ids[0], { type: 'settings', settings });
+  t.ids.forEach((id, i) => t.run(id, { type: 'setDeck', deck: deck(`d${i}`) }));
+  t.run(t.ids[0], { type: 'start' });
   t.ids.forEach((id) => t.run(id, { type: 'keep' }));
   return t;
 }
@@ -224,6 +286,33 @@ describe('card actions', () => {
   });
 });
 
+describe('table layout', () => {
+  const order = ['a', 'b', 'c', 'd'];
+
+  it('keeps every mat facing the viewer by default', () => {
+    expect(Object.values(areaRects(order, 'b')).every((r) => !r.flipped)).to.equal(true);
+  });
+
+  it('flips the far row when viewed across the table, from any seat', () => {
+    const rects = areaRects(order, 'c', true);
+    const far = Object.entries(rects).filter(([, r]) => r.flipped).map(([id]) => id);
+    expect(rects.c.flipped).to.equal(false);
+    expect(far.sort()).to.deep.equal(['a', 'd']);
+    expect(areaRects(['a', 'b'], 'a', true).b.flipped).to.equal(true);
+    expect(areaRects(['a'], 'a', true).a.flipped).to.equal(false);
+  });
+
+  it('converts card positions to and from a flipped area', () => {
+    const area = areaRects(['a', 'b'], 'a', true).b;
+    const top = areaToWorld(area, 0, 0, CARD_W, CARD_H);
+    // a card at the mat's local top-left shows at the world bottom-right
+    expect(top).to.deep.equal({ x: area.x + AREA_W - CARD_W, y: area.y + AREA_H - CARD_H });
+    expect(worldToArea(area, top.x, top.y, CARD_W, CARD_H)).to.deep.equal({ x: 0, y: 0 });
+    const near = areaRects(['a', 'b'], 'a', true).a;
+    expect(worldToArea(near, near.x + 30, near.y + 40)).to.deep.equal({ x: 30, y: 40 });
+  });
+});
+
 describe('playmat placement', () => {
   const inside = (p: { x: number; y: number }, r: { x: number; y: number; w: number; h: number }) =>
     p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h;
@@ -251,15 +340,17 @@ describe('playmat placement', () => {
     expect(new Set(xs).size).to.equal(3);
   });
 
-  it('puts new tokens and token copies in the token zone', () => {
+  it('puts new tokens in the row for their type', () => {
     const { engine, run, ids } = playing();
     const a = ids[0];
     run(a, { type: 'createToken', def: def('tok', 'Treasure', 'Token Artifact — Treasure', { isToken: true }), controller: a, count: 2 });
-    const tokens = engine.state.battlefield.filter((id) => engine.state.cards[id].isToken);
-    expect(tokens.every((id) => inside(engine.state.cards[id], MAT.tokens))).to.equal(true);
+    run(a, { type: 'createToken', def: def('gob', 'Goblin', 'Token Creature — Goblin', { isToken: true }), controller: a, count: 1 });
+    const of = (defId: string) => engine.state.battlefield.map((id) => engine.state.cards[id]).filter((c) => c.defId === defId);
+    expect(of('tok').every((c) => inside(c, MAT.other))).to.equal(true);
+    expect(of('gob').every((c) => inside(c, MAT.creatures))).to.equal(true);
   });
 
-  it('tidies cards into rows and the token zone', () => {
+  it('tidies cards into type rows, tokens included, with tokens after the cards', () => {
     const { engine, run, ids } = playing();
     const a = ids[0];
     const hand = engine.state.players[a].zones.hand;
@@ -269,15 +360,51 @@ describe('playmat placement', () => {
     for (const id of engine.state.battlefield) {
       const c = engine.state.cards[id];
       const t = engine.state.defs[c.defId].typeLine;
-      const zone = c.isToken ? MAT.tokens : /Creature/.test(t) ? MAT.creatures : MAT.lands;
+      const zone = /Creature/.test(t) ? MAT.creatures : MAT.lands;
       expect(inside(c, zone), `${engine.state.defs[c.defId].name} at ${c.x},${c.y}`).to.equal(true);
     }
+    const creatures = engine.state.battlefield.map((id) => engine.state.cards[id]).filter((c) => inside(c, MAT.creatures));
+    const goblin = creatures.find((c) => c.isToken)!;
+    // the token sits after every real creature on its line
+    expect(creatures.filter((c) => !c.isToken && c.y === goblin.y).every((c) => c.x < goblin.x)).to.equal(true);
   });
 });
 
 describe('turns', () => {
+  it('skips the upkeep step by default and auto-draws at the start of the turn', () => {
+    const { engine, run } = playing(3);
+    const a = engine.state.turn.active!;
+    // 3 players: the starting player draws on turn 1
+    expect(engine.state.players[a].zones.hand.length).to.equal(8);
+    expect(engine.state.turn.step).to.equal('main1');
+    run(a, { type: 'passTurn' });
+    const b = engine.state.turn.active!;
+    expect(engine.state.players[b].zones.hand.length).to.equal(8);
+    expect(engine.state.turn.step).to.equal('main1');
+    // walking the steps never lands in upkeep
+    const seen: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      run(b, { type: 'nextStep' });
+      seen.push(engine.state.turn.step);
+    }
+    expect(seen).to.deep.equal(['combat', 'main2', 'end', 'main1']);
+  });
+
+  it('can be switched to stop in the upkeep step, by the host only, mid-game too', () => {
+    const { engine, run, ids, mirror } = playing(3);
+    expect(() => run(ids[1], { type: 'settings', settings: { upkeep: true } })).to.throw(/host/);
+    run(ids[0], { type: 'settings', settings: { upkeep: true } });
+    expect(engine.state.settings.upkeep).to.equal(true);
+    expect(mirror().settings.upkeep).to.equal(true);
+    expect(engine.state.log.at(-1)!.text).to.match(/upkeep step on/);
+    // other settings stay locked once the game has started
+    expect(() => run(ids[0], { type: 'settings', settings: { startingLife: 20 } })).to.throw(/started/);
+    run(engine.state.turn.active!, { type: 'passTurn' });
+    expect(engine.state.turn.step).to.equal('upkeep');
+  });
+
   it('auto-draws on the draw step except the first turn of a 2-player game', () => {
-    const { engine, run, ids } = playing(2);
+    const { engine, run, ids } = playing(2, { upkeep: true });
     const a = ids.find((id) => id === engine.state.turn.active)!;
     const handBefore = engine.state.players[a].zones.hand.length;
     run(a, { type: 'nextStep' }); // upkeep -> main 1 (turn 1 draw skipped)
@@ -292,7 +419,7 @@ describe('turns', () => {
   });
 
   it('moves to main 1 when the active player draws in their upkeep', () => {
-    const { engine, run } = playing(3);
+    const { engine, run } = playing(3, { upkeep: true });
     const a = engine.state.turn.active!;
     expect(engine.state.turn.step).to.equal('upkeep');
     const other = engine.state.order.find((id) => id !== a)!;
@@ -303,11 +430,7 @@ describe('turns', () => {
   });
 
   it('stops at the draw step when auto-draw is off, and drawing there advances', () => {
-    const t = table(3);
-    t.run(t.ids[0], { type: 'settings', settings: { autoDraw: false } });
-    t.ids.forEach((id, i) => t.run(id, { type: 'setDeck', deck: deck(`d${i}`) }));
-    t.run(t.ids[0], { type: 'start' });
-    t.ids.forEach((id) => t.run(id, { type: 'keep' }));
+    const t = playing(3, { autoDraw: false, upkeep: true });
     const a = t.engine.state.turn.active!;
     t.run(a, { type: 'nextStep' });
     expect(t.engine.state.turn.step).to.equal('draw');
@@ -323,6 +446,117 @@ describe('turns', () => {
     run(next, { type: 'concede' });
     run(active, { type: 'passTurn' });
     expect(engine.state.turn.active).to.equal(order[(order.indexOf(active) + 2) % 3]);
+  });
+});
+
+describe('power/toughness counters', () => {
+  it('reads asymmetric counters and writes them one canonical way', () => {
+    expect(parsePtKind('+1/+0')).to.deep.equal({ p: 1, t: 0 });
+    expect(parsePtKind('+0/+2')).to.deep.equal({ p: 0, t: 2 });
+    expect(parsePtKind('-1/-0')).to.deep.equal({ p: -1, t: 0 });
+    expect(parsePtKind('charge')).to.equal(null);
+    expect(parsePtKind('1/1')).to.equal(null); // no sign: could be a name
+    expect(parsePtKind('+0/+0')).to.equal(null);
+    expect(normalizeCounterKind('+1/0')).to.equal('+1/+0');
+    expect(normalizeCounterKind(' -1 / 0 ')).to.equal('-1/-0');
+    expect(normalizeCounterKind('+2/-1')).to.equal('+2/-1');
+    expect(normalizeCounterKind(' oil ')).to.equal('oil');
+  });
+
+  it('adds every P/T counter into the bonus', () => {
+    expect(ptBonus({ '+1/+1': 2, '+1/+0': 3, '-0/-1': 1, charge: 4 })).to.deep.equal({ p: 5, t: 1 });
+  });
+
+  it('stacks the same counter however it was typed', () => {
+    const { engine, run, ids } = playing(2);
+    const bear = Object.values(engine.state.cards).find((c) => c.defId === 'd0-bear')!.id;
+    run(ids[0], { type: 'move', cards: [bear], to: { zone: 'battlefield', controller: ids[0] } });
+    run(ids[0], { type: 'counter', cards: [bear], kind: '+1/0', delta: 1 });
+    run(ids[0], { type: 'counter', cards: [bear], kind: '+1/+0', delta: 2 });
+    expect(engine.state.cards[bear].counters).to.deep.equal({ '+1/+0': 3 });
+    expect(engine.state.log.at(-1)!.text).to.contain('+1/+0 counters');
+  });
+});
+
+describe('ability markers', () => {
+  const onField = () => {
+    const t = playing(2);
+    const [a] = t.ids;
+    const bears = Object.values(t.engine.state.cards).filter((c) => c.defId === 'd0-bear').slice(0, 2).map((c) => c.id);
+    t.run(a, { type: 'move', cards: bears, to: { zone: 'battlefield', controller: a } });
+    return { ...t, a, bears };
+  };
+
+  it('marks a whole selection at once, using the menu spelling, and logs it', () => {
+    const { engine, run, a, bears, mirror } = onField();
+    run(a, { type: 'ability', cards: bears, ability: 'trample', on: true });
+    run(a, { type: 'ability', cards: [bears[0]], ability: 'Lifelink', on: true });
+    expect(engine.state.cards[bears[0]].abilities).to.deep.equal(['Trample', 'Lifelink']);
+    expect(engine.state.cards[bears[1]].abilities).to.deep.equal(['Trample']);
+    expect(engine.state.log.at(-2)!.text).to.equal('Alice gives 2 cards trample');
+    expect(engine.state.log.at(-1)!.text).to.equal('Alice gives Grizzly Bears lifelink');
+    // adding one it already has changes nothing (and logs nothing)
+    const before = engine.state.log.length;
+    run(a, { type: 'ability', cards: [bears[0]], ability: 'TRAMPLE', on: true });
+    expect(engine.state.log.length).to.equal(before);
+    expect(mirror().cards[bears[0]].abilities).to.deep.equal(['Trample', 'Lifelink']);
+  });
+
+  it('removes one, clears all, and keeps custom names', () => {
+    const { engine, run, a, bears } = onField();
+    run(a, { type: 'ability', cards: [bears[0]], ability: 'Protection from red', on: true });
+    run(a, { type: 'ability', cards: [bears[0]], ability: 'Flying', on: true });
+    run(a, { type: 'ability', cards: [bears[0]], ability: 'flying', on: false });
+    expect(engine.state.cards[bears[0]].abilities).to.deep.equal(['Protection from red']);
+    run(a, { type: 'clearAbilities', cards: bears });
+    expect(engine.state.cards[bears[0]].abilities).to.deep.equal([]);
+  });
+
+  it('drops the markers when the card leaves the battlefield', () => {
+    const { engine, run, a, bears } = onField();
+    run(a, { type: 'ability', cards: [bears[0]], ability: 'Haste', on: true });
+    run(a, { type: 'move', cards: [bears[0]], to: { zone: 'hand' } });
+    run(a, { type: 'move', cards: [bears[0]], to: { zone: 'battlefield', controller: a } });
+    expect(engine.state.cards[bears[0]].abilities).to.deep.equal([]);
+  });
+
+  it('caps markers per card and rejects odd names from the wire', () => {
+    const { run, a, bears } = onField();
+    for (let i = 0; i < 12; i++) run(a, { type: 'ability', cards: [bears[0]], ability: `Custom ${i}`, on: true });
+    expect(() => run(a, { type: 'ability', cards: [bears[0]], ability: 'One more', on: true })).to.throw(ActionError, /at most 12/);
+    expect(() => run(a, { type: 'ability', cards: [bears[0]], ability: '<img src=x>', on: true })).to.throw(ActionError);
+    expect(() => run(a, { type: 'ability', cards: [bears[0]], ability: '__proto__', on: true })).to.throw(ActionError);
+  });
+});
+
+describe('summoning-sickness tilt', () => {
+  const cardOf = (s: GameState, defId: string) => Object.values(s.cards).find((c) => c.defId === defId && c.zone !== 'command')!.id;
+
+  it('is set and cleared only by hand, and survives taps and turns', () => {
+    const { engine, run, ids, mirror } = playing(2);
+    const bear = cardOf(engine.state, 'd0-bear');
+    run(ids[0], { type: 'move', cards: [bear], to: { zone: 'battlefield', controller: ids[0] } });
+    expect(engine.state.cards[bear].sick).to.equal(false); // nothing enters tilted on its own
+    run(ids[0], { type: 'sick', cards: [bear], sick: true });
+    expect(mirror().cards[bear].sick).to.equal(true);
+    run(ids[0], { type: 'tap', cards: [bear], tapped: true });
+    run(ids[0], { type: 'untapAll' });
+    run(ids[0], { type: 'passTurn' });
+    run(ids[1], { type: 'passTurn' });
+    expect(engine.state.cards[bear]).to.include({ tapped: false, sick: true });
+    run(ids[0], { type: 'sick', cards: [bear], sick: false });
+    expect(engine.state.cards[bear].sick).to.equal(false);
+  });
+
+  it('resets when the card leaves the battlefield', () => {
+    const { engine, run, ids } = playing(2);
+    const bear = cardOf(engine.state, 'd0-bear');
+    run(ids[0], { type: 'move', cards: [bear], to: { zone: 'battlefield', controller: ids[0] } });
+    run(ids[0], { type: 'sick', cards: [bear], sick: true });
+    run(ids[0], { type: 'move', cards: [bear], to: { zone: 'hand' } });
+    expect(engine.state.cards[bear].sick).to.equal(false);
+    run(ids[0], { type: 'move', cards: [bear], to: { zone: 'battlefield', controller: ids[0] } });
+    expect(engine.state.cards[bear].sick).to.equal(false);
   });
 });
 
@@ -359,7 +593,7 @@ describe('host engine', () => {
     run(ids[0], { type: 'roll', sides: 6, count: 3 });
     const entry = engine.state.log.at(-1)!;
     expect(entry.roll?.kind).to.equal('die');
-    const results = entry.roll!.results as number[];
+    const results = (entry.roll as { results: number[] }).results;
     expect(results).to.have.length(3);
     expect(results.every((r) => r >= 1 && r <= 6)).to.equal(true);
     expect(entry.text).to.contain(`3d6: ${results.join(', ')}`);
@@ -372,7 +606,7 @@ describe('host engine', () => {
     const { engine, run, ids } = playing();
     expect(() => run(ids[0], { type: 'roll', sides: 20, count: 500 })).to.throw(ActionError, /dice count/);
     run(ids[0], { type: 'roll', sides: 20, count: 20 });
-    expect(engine.state.log.at(-1)!.roll!.results).to.have.length(20);
+    expect((engine.state.log.at(-1)!.roll as { results: number[] }).results).to.have.length(20);
     const env: ActionEnvelope = {
       seq: engine.state.seq + 1,
       actor: ids[0],

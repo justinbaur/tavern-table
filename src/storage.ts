@@ -1,7 +1,7 @@
 // Browser persistence: saved decks, preferences, host autosaves.
 // Every access is guarded — storage can be unavailable (private mode, quota).
 
-import type { Deck, GameState } from './game/types';
+import { DEFAULT_SETTINGS, type Deck, type GameState, type Settings } from './game/types';
 
 const K = {
   decks: 'tt:decks',
@@ -65,12 +65,26 @@ export interface Prefs {
   deckId: string | null;
   lastRoom: { code: string; role: 'host' | 'client'; clientId?: string } | null;
   showLog: boolean;
+  /** Turn the far row of mats 180° so they face their owners across the table. */
+  acrossTable: boolean;
+  /** Game settings for new tables you host. */
+  gameDefaults: Settings;
 }
 
-const DEFAULT_PREFS: Prefs = { name: '', snap: true, deckId: null, lastRoom: null, showLog: true };
+const DEFAULT_PREFS: Prefs = {
+  name: '',
+  snap: true,
+  deckId: null,
+  lastRoom: null,
+  showLog: true,
+  acrossTable: false,
+  gameDefaults: DEFAULT_SETTINGS,
+};
 
 export function loadPrefs(): Prefs {
-  return { ...DEFAULT_PREFS, ...read<Partial<Prefs>>(local, K.prefs, {}) };
+  const saved = read<Partial<Prefs>>(local, K.prefs, {});
+  // merge nested defaults too, so settings added later get their default value
+  return { ...DEFAULT_PREFS, ...saved, gameDefaults: { ...DEFAULT_SETTINGS, ...saved.gameDefaults } };
 }
 
 export function savePrefs(p: Partial<Prefs>) {
