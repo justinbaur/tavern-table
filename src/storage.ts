@@ -1,6 +1,7 @@
 // Browser persistence: saved decks, preferences, host autosaves.
 // Every access is guarded — storage can be unavailable (private mode, quota).
 
+import type { TableTheme } from './game/geometry';
 import { DEFAULT_SETTINGS, type Deck, type GameState, type Settings } from './game/types';
 
 const K = {
@@ -69,6 +70,8 @@ export interface Prefs {
   acrossTable: boolean;
   /** Play sound effects (e.g. a chime when the turn passes). */
   sounds: boolean;
+  /** The table under the mats: the tavern painting or plain planks. */
+  tableTheme: TableTheme;
   /** Game settings for new tables you host. */
   gameDefaults: Settings;
 }
@@ -81,13 +84,16 @@ const DEFAULT_PREFS: Prefs = {
   showLog: true,
   acrossTable: false,
   sounds: true,
+  tableTheme: 'tavern',
   gameDefaults: DEFAULT_SETTINGS,
 };
 
 export function loadPrefs(): Prefs {
   const saved = read<Partial<Prefs>>(local, K.prefs, {});
   // merge nested defaults too, so settings added later get their default value
-  return { ...DEFAULT_PREFS, ...saved, gameDefaults: { ...DEFAULT_SETTINGS, ...saved.gameDefaults } };
+  const prefs = { ...DEFAULT_PREFS, ...saved, gameDefaults: { ...DEFAULT_SETTINGS, ...saved.gameDefaults } };
+  if (prefs.tableTheme !== 'tavern' && prefs.tableTheme !== 'plain') prefs.tableTheme = DEFAULT_PREFS.tableTheme;
+  return prefs;
 }
 
 export function savePrefs(p: Partial<Prefs>) {

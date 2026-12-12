@@ -2363,3 +2363,15 @@ body.dragging * {
 .board-die.ghosted {
   pointer-events: none;
 }
+
+/* the painted tavern table under the mats (Settings → Tavern table artwork) */
+.table-art {
+  position: absolute;
+  pointer-events: none;
+  user-select: none;
+  max-width: none;
+  border-radius: 28px;
+  box-shadow:
+    0 30px 80px rgba(0, 0, 0, 0.7),
+    0 0 0 6px rgba(20, 10, 4, 0.6);
+}

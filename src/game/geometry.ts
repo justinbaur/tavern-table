@@ -75,23 +75,56 @@ export function areaRects(
   order: PlayerId[],
   viewer: PlayerId | null,
   acrossTable = false,
+  theme: TableTheme = 'plain',
 ): Record<PlayerId, AreaRect> {
   const n = order.length;
   const start = viewer ? Math.max(0, order.indexOf(viewer)) : 0;
   const rotated = order.map((_, i) => order[(start + i) % n]);
+  const tavern = theme === 'tavern';
   const cell = (col: number, row: number): AreaRect => ({
-    x: col * (AREA_W + AREA_GAP),
-    y: row * (AREA_H + AREA_GAP),
+    ...(tavern ? tavernSeat(col, row) : { x: col * (AREA_W + AREA_GAP), y: row * (AREA_H + AREA_GAP) }),
     w: AREA_W,
     h: AREA_H,
     // row 0 is the far side of the table once there is a near side
     flipped: acrossTable && n > 1 && row === 0,
   });
+  // two players face each other: stacked on the plain table, across the diagonal of the tavern's four seats
+  const two = tavern ? [cell(0, 1), cell(1, 0)] : [cell(0, 1), cell(0, 0)];
   const slots: AreaRect[] =
-    n <= 1 ? [cell(0, 0)] : n === 2 ? [cell(0, 1), cell(0, 0)] : [cell(0, 1), cell(0, 0), cell(1, 0), cell(1, 1)];
+    n <= 1 ? [tavern ? cell(0, 1) : cell(0, 0)] : n === 2 ? two : [cell(0, 1), cell(0, 0), cell(1, 0), cell(1, 1)];
   const out: Record<PlayerId, AreaRect> = {};
   rotated.forEach((id, i) => (out[id] = slots[i]));
   return out;
+}
+
+// ---------------------------------------------------------------- table artwork
+
+/** The table drawn under the mats: plain planks, or the tavern table painting. */
+export type TableTheme = 'tavern' | 'plain';
+
+/**
+ * The tavern painting (src/assets/tavern-table.jpg) is measured in its original
+ * 1344×756 pixels: four recessed seats, columns at x 152–583 and 760–1191, rows
+ * at y 31–283 and 470–724. It's scaled so a mat fills a seat with a small rim
+ * of the recess showing around it.
+ */
+const TAVERN_PX = { w: 1344, h: 756, cols: [152, 760], rows: [31, 470], seatW: 431, seatH: 253 } as const;
+const TAVERN_RIM_PX = 6;
+const TAVERN_SCALE = AREA_W / (TAVERN_PX.seatW - TAVERN_RIM_PX * 2);
+
+/** Where the tavern painting sits in the world. */
+export const TAVERN_BG: Rect = r(0, 0, TAVERN_PX.w * TAVERN_SCALE, TAVERN_PX.h * TAVERN_SCALE);
+
+/** A mat centred in one of the painting's seats. */
+function tavernSeat(col: number, row: number): { x: number; y: number } {
+  const cx = (TAVERN_PX.cols[col] + TAVERN_PX.seatW / 2) * TAVERN_SCALE;
+  const cy = (TAVERN_PX.rows[row] + TAVERN_PX.seatH / 2) * TAVERN_SCALE;
+  return { x: Math.round(cx - AREA_W / 2), y: Math.round(cy - AREA_H / 2) };
+}
+
+/** What "fit the whole table" frames: the whole painting, or just the mats on plain wood. */
+export function tableBounds(rects: Record<PlayerId, Rect>, theme: TableTheme): Rect {
+  return theme === 'tavern' ? TAVERN_BG : worldBounds(rects);
 }
 
 /**

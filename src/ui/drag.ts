@@ -102,7 +102,7 @@ export function tableDropPoint(clientX: number, clientY: number): { controller: 
   const spec = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>('[data-drop]')?.dataset.drop;
   if (!spec?.startsWith('area:')) return null;
   const controller = spec.slice('area:'.length);
-  const rect = areaRects(game.order, s.me, s.acrossTable)[controller];
+  const rect = areaRects(game.order, s.me, s.acrossTable, s.tableTheme)[controller];
   if (!rect) return null;
   const vr = viewport.getBoundingClientRect();
   const { x: cx, y: cy, zoom } = s.camera;
@@ -134,7 +134,7 @@ function drop(ev: PointerEvent, drag: DragInfo) {
     if (!viewport) return;
     const vr = viewport.getBoundingClientRect();
     const { x: cx, y: cy, zoom } = s.camera;
-    const rect = areaRects(game.order, s.me, s.acrossTable)[a];
+    const rect = areaRects(game.order, s.me, s.acrossTable, s.tableTheme)[a];
     if (!rect) return;
     // the ghost's top-left in world space, then into the area's own frame
     const { x: wx, y: wy } = worldToArea(

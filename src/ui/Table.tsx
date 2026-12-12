@@ -3,15 +3,27 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { AREA_W, AREA_H, CARD_H, CARD_W, areaRects, areaToWorld, worldBounds, type AreaRect, type Rect } from '../game/geometry';
+import { AREA_W, AREA_H, CARD_H, CARD_W, TAVERN_BG, areaRects, areaToWorld, tableBounds, type AreaRect, type Rect } from '../game/geometry';
+import tavernArt from '../assets/tavern-table.jpg';
 import type { PlayerId } from '../game/types';
 import { useStore } from '../store';
 import { PlayerArea } from './PlayerArea';
 
-const MIN_ZOOM = 0.15;
+const MIN_ZOOM = 0.05;
 const MAX_ZOOM = 2.5;
 /** Screen space reserved for the hand bar at the bottom. */
 const HAND_RESERVE = 180;
+/** Fully zoomed out, the whole table takes up this share of the view, leaving a little room around it. */
+const MAX_OUT_FILL = 0.85;
+
+/** How far out you can zoom: just past the whole table fitting the view. */
+function minZoomFor(el: HTMLElement | null): number {
+  const s = useStore.getState();
+  if (!el || !s.game) return MIN_ZOOM;
+  const b = tableBounds(areaRects(s.game.order, s.me, s.acrossTable, s.tableTheme), s.tableTheme);
+  const fits = Math.min(el.clientWidth / b.w, (el.clientHeight - HAND_RESERVE) / b.h);
+  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, fits * MAX_OUT_FILL));
+}
 
 export function Table() {
   const ref = useRef<HTMLDivElement>(null);
@@ -19,9 +31,10 @@ export function Table() {
   const order = useStore(useShallow((s) => s.game!.order));
   const me = useStore((s) => s.me);
   const acrossTable = useStore((s) => s.acrossTable);
+  const theme = useStore((s) => s.tableTheme);
   const focusRequest = useStore((s) => s.focusRequest);
   const flipping = useStore((s) => s.flipFx?.id ?? null);
-  const rects = useMemo(() => areaRects(order, me, acrossTable), [order, me, acrossTable]);
+  const rects = useMemo(() => areaRects(order, me, acrossTable, theme), [order, me, acrossTable, theme]);
   const [box, setBox] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const spaceDown = useRef(false);
 
@@ -34,7 +47,7 @@ export function Table() {
       const vw = el.clientWidth;
       const vh = el.clientHeight - HAND_RESERVE;
       const pad = 60;
-      const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.min((vw - pad) / r.w, (vh - pad) / r.h)));
+      const zoom = Math.min(MAX_ZOOM, Math.max(minZoomFor(el), Math.min((vw - pad) / r.w, (vh - pad) / r.h)));
       setCamera({ zoom, x: vw / 2 - (r.x + r.w / 2) * zoom, y: vh / 2 - (r.y + r.h / 2) * zoom });
     },
     [setCamera],
@@ -43,9 +56,17 @@ export function Table() {
   // focus requests from hotkeys / turn tracker
   useEffect(() => {
     if (!focusRequest) return;
-    const r = focusRequest.player === 'all' ? worldBounds(rects) : rects[focusRequest.player];
+    const r = focusRequest.player === 'all' ? tableBounds(rects, theme) : rects[focusRequest.player];
     if (r) fit(r);
   }, [focusRequest]);
+
+  // switching the table artwork moves the mats: show the whole table again
+  const shownTheme = useRef(theme);
+  useEffect(() => {
+    if (shownTheme.current === theme) return;
+    shownTheme.current = theme;
+    fit(tableBounds(rects, theme));
+  }, [theme]);
 
   // wheel: mouse wheel zooms around the cursor, trackpad two-finger scroll pans
   useEffect(() => {
@@ -64,7 +85,7 @@ export function Table() {
       const px = e.clientX - r.left;
       const py = e.clientY - r.top;
       const factor = Math.exp(-(e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY) * (e.ctrlKey ? 0.01 : 0.0015));
-      const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, c.zoom * factor));
+      const zoom = Math.min(MAX_ZOOM, Math.max(minZoomFor(el), c.zoom * factor));
       const k = zoom / c.zoom;
       setCamera({ zoom, x: px - (px - c.x) * k, y: py - (py - c.y) * k });
     };
@@ -191,6 +212,15 @@ export function Table() {
         className="world"
         style={{ transform: `translate(${camera.x}px, ${camera.y}px) scale(${camera.zoom})`, width: AREA_W, height: AREA_H }}
       >
+        {theme === 'tavern' && (
+          <img
+            className="table-art"
+            src={tavernArt}
+            alt=""
+            draggable={false}
+            style={{ left: TAVERN_BG.x, top: TAVERN_BG.y, width: TAVERN_BG.w, height: TAVERN_BG.h }}
+          />
+        )}
         <Areas order={order} rects={rects} />
       </div>
       {box && (
@@ -204,7 +234,7 @@ export function Table() {
           }}
         />
       )}
-      <ZoomControls onFit={() => fit(worldBounds(rects))} />
+      <ZoomControls onFit={() => fit(tableBounds(rects, theme))} />
     </div>
   );
 }
@@ -225,7 +255,7 @@ function ZoomControls({ onFit }: { onFit: () => void }) {
     const el = document.getElementById('table-viewport');
     const s = useStore.getState();
     const c = s.camera;
-    const z = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, c.zoom * k));
+    const z = Math.min(MAX_ZOOM, Math.max(minZoomFor(el), c.zoom * k));
     const px = (el?.clientWidth ?? 0) / 2;
     const py = (el?.clientHeight ?? 0) / 2;
     s.set({ camera: { zoom: z, x: px - (px - c.x) * (z / c.zoom), y: py - (py - c.y) * (z / c.zoom) } });

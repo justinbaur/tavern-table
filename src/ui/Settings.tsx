@@ -59,6 +59,7 @@ function preview(sound?: TurnSound) {
 
 function TablePrefs() {
   const acrossTable = useStore((s) => s.acrossTable);
+  const tableTheme = useStore((s) => s.tableTheme);
   const snap = useStore((s) => s.snap);
   const showLog = useStore((s) => s.showLog);
   const sounds = useStore((s) => s.sounds);
@@ -71,6 +72,12 @@ function TablePrefs() {
         onChange={(v) => set({ acrossTable: v })}
         label="Opponents sit across the table"
         hint="Players on the far side have their mats turned to face them, like a real table. Off: every mat faces you."
+      />
+      <Toggle
+        checked={tableTheme === 'tavern'}
+        onChange={(v) => set({ tableTheme: v ? 'tavern' : 'plain' })}
+        label="Tavern table artwork"
+        hint="The painted tavern table, with each mat in one of its seats. Off: plain planks with the mats close together."
       />
       <Toggle checked={snap} onChange={(v) => set({ snap: v })} label="Snap cards to the grid" />
       <Toggle checked={showLog} onChange={(v) => set({ showLog: v })} label="Show the game log" />

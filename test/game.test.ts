@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import { ActionError, type Action, type ActionEnvelope } from '../src/game/actions';
-import { AREA_H, AREA_W, CARD_H, CARD_W, DIE_SIZE, MAT, areaRects, areaToDieOnCard, areaToWorld, dieOnCardToArea, worldToArea } from '../src/game/geometry';
+import { AREA_H, AREA_W, CARD_H, CARD_W, DIE_SIZE, MAT, TAVERN_BG, areaRects, tableBounds, type Rect, areaToDieOnCard, areaToWorld, dieOnCardToArea, worldToArea } from '../src/game/geometry';
 import { HostEngine } from '../src/game/host';
 import { normalizeCounterKind, parsePtKind, ptBonus } from '../src/game/counters';
 import { createInitialState, reduce } from '../src/game/reducer';
@@ -288,6 +288,26 @@ describe('card actions', () => {
 
 describe('table layout', () => {
   const order = ['a', 'b', 'c', 'd'];
+
+  it('seats the mats inside the tavern painting without overlapping, two players on the diagonal', () => {
+    const rects = Object.values(areaRects(order, 'a', false, 'tavern'));
+    for (const r of rects) {
+      expect(r.x).to.be.at.least(TAVERN_BG.x);
+      expect(r.y).to.be.at.least(TAVERN_BG.y);
+      expect(r.x + r.w).to.be.at.most(TAVERN_BG.x + TAVERN_BG.w);
+      expect(r.y + r.h).to.be.at.most(TAVERN_BG.y + TAVERN_BG.h);
+    }
+    const overlap = (p: Rect, q: Rect) => p.x < q.x + q.w && q.x < p.x + p.w && p.y < q.y + q.h && q.y < p.y + p.h;
+    for (const [i, p] of rects.entries()) for (const q of rects.slice(i + 1)) expect(overlap(p, q)).to.equal(false);
+    // you're bottom-left; a lone opponent sits top-right, across the table
+    const two = areaRects(['a', 'b'], 'a', true, 'tavern');
+    expect(two.a.y).to.be.above(two.b.y);
+    expect(two.a.x).to.be.below(two.b.x);
+    expect(two.b.flipped).to.equal(true);
+    // the whole table fits the painting there, and the mats on plain wood
+    expect(tableBounds(areaRects(order, 'a', false, 'tavern'), 'tavern')).to.deep.equal(TAVERN_BG);
+    expect(tableBounds(areaRects(['a'], 'a'), 'plain')).to.deep.include({ w: AREA_W, h: AREA_H });
+  });
 
   it('keeps every mat facing the viewer by default', () => {
     expect(Object.values(areaRects(order, 'b')).every((r) => !r.flipped)).to.equal(true);

@@ -14,6 +14,7 @@ A P2P Magic: The Gathering tabletop. Static React app, no backend.
   - `resolve.ts`: runs on the host only. It fills in random or derived fields (shuffle orders, die results, tidy positions) before the reducer runs.
   - `host.ts`: `HostEngine`, which runs resolve, then reduce, and keeps the undo history (undo is a snapshot restore and only works when you made the latest undoable action).
   - `geometry.ts`: world and area layout. A card's x/y is **local to its controller's area**, so each viewer lays the areas out with themselves at the bottom-left. Each area is a playmat whose printed zones are in `MAT` (command, life, creatures, artifacts & enchantments, lands, library, graveyard, exile, step strip). There is no token zone..
+  - The table artwork is a local view pref (`tableTheme`, default `'tavern'`), set in Settings. `'tavern'` draws `src/assets/tavern-table.jpg` (upscaled 4× from a 1344×756 original) at `TAVERN_BG` and seats each mat in one of the painting's four recesses (`tavernSeat`, measured in the original's pixels). Two players sit on the diagonal. `'plain'` is the old planks grid. `areaRects` takes the theme, so every caller passes `s.tableTheme`; "fit whole table" uses `tableBounds`. Layout is per viewer, and card x/y is area-local, so peers can use different themes.
   - With the "opponents sit across the table" pref (`acrossTable`), `areaRects` marks the far row `flipped` and those mats render turned 180°. Card x/y stays in the owner's unrotated frame, so screen↔area conversions (drag drop, box select) must go through `areaToWorld` / `worldToArea`.
   - The upkeep step is optional (`settings.upkeep`, off by default). `turnSteps(settings)` gives the steps in use. `MID_GAME_SETTINGS` lists the settings the host can change after the game starts; the rest are lobby-only. A new turn never draws for you: without upkeep it opens on the draw step and waits (`beginTurn` passes `autoDraw = false` to `enterStep`). Drawing there, or with the top bar's "Draw ▸" chip, moves on to main 1. `settings.autoDraw` only applies when Next moves you from upkeep into draw.
   - Who goes first is decided by d20s. On `start`, `resolve` fills `firstRolls` (rounds of rolls, with the tied highest re-rolling). The reducer checks the rounds and works out the winner itself, so it never trusts a `first` field. They are logged as a `roll: { kind: 'first' }` entry, which `Dice.tsx` replays when the game screen mounts during mulligans.
@@ -34,7 +35,7 @@ A P2P Magic: The Gathering tabletop. Static React app, no backend.
 - `src/store.ts`: the Zustand store, holding the network session, replicated `game`, and local UI state.
 - `src/storage.ts`: localStorage for decks, prefs (including `gameDefaults`, the settings new hosted tables start with) and host autosaves. The per-tab `clientId` lives in sessionStorage and is used to rejoin your seat.
 - `src/ui/`:
-  - `Table.tsx`: pan and zoom.
+  - `Table.tsx`: pan and zoom. Zoom-out stops where the whole table (`tableBounds`) fills `MAX_OUT_FILL` (85%) of the view, so the floor depends on the window size and the table theme.
   - `PlayerArea.tsx`: header, piles, battlefield cards.
   - `drag.ts`: drag and drop, with drop targets marked by `data-drop`.
   - `menus.ts`, `ops.ts` and `hotkeys.ts`: card actions.

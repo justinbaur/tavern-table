@@ -9,6 +9,7 @@ import type { CardId, DieId, GameState, PileZone, PlayerId } from './game/types'
 import { NetClient, NetHost, type NetStatus } from './net/peer';
 import { newRoomCode } from './net/protocol';
 import type { NetLink } from './net/latency';
+import type { TableTheme } from './game/geometry';
 import { clientId, loadPrefs, saveGame, savePrefs } from './storage';
 
 export type ViewerMode = 'view' | 'scry' | 'surveil' | 'search' | 'look';
@@ -86,6 +87,7 @@ interface Store {
   snap: boolean;
   showLog: boolean;
   acrossTable: boolean;
+  tableTheme: TableTheme;
   sounds: boolean;
   showHelp: boolean;
   showSettings: boolean;
@@ -139,6 +141,7 @@ export const useStore = create<Store>((set, get) => {
     snap: prefs.snap,
     showLog: prefs.showLog,
     acrossTable: prefs.acrossTable,
+    tableTheme: prefs.tableTheme,
     sounds: prefs.sounds,
     showHelp: false,
     showSettings: false,
@@ -226,9 +229,9 @@ export const useStore = create<Store>((set, get) => {
 
     set(partial) {
       set(partial);
-      if ('snap' in partial || 'showLog' in partial || 'acrossTable' in partial || 'sounds' in partial) {
-        const { snap, showLog, acrossTable, sounds } = get();
-        savePrefs({ snap, showLog, acrossTable, sounds });
+      if ('snap' in partial || 'showLog' in partial || 'acrossTable' in partial || 'sounds' in partial || 'tableTheme' in partial) {
+        const { snap, showLog, acrossTable, sounds, tableTheme } = get();
+        savePrefs({ snap, showLog, acrossTable, sounds, tableTheme });
       }
     },
 

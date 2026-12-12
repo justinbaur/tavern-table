@@ -125,7 +125,7 @@ export function dieDropAt(clientX: number, clientY: number): DieDrop | 'theirs' 
   const spec = el?.closest<HTMLElement>('.area')?.dataset.drop;
   if (!spec?.startsWith('area:')) return null;
   if (spec !== `area:${s.me}`) return 'theirs';
-  const rect = areaRects(game.order, s.me, s.acrossTable)[s.me];
+  const rect = areaRects(game.order, s.me, s.acrossTable, s.tableTheme)[s.me];
   if (!rect) return null;
   const vr = viewport.getBoundingClientRect();
   const { x: cx, y: cy, zoom } = s.camera;
