@@ -2304,3 +2304,62 @@ body.dragging * {
   margin: 0;
   font-weight: normal;
 }
+
+/* ------------------------------------------------------------ dice on the table */
+.board-die {
+  position: absolute;
+  /* above every card (card z-indexes count up from 1) */
+  z-index: 1000000;
+  filter: drop-shadow(0 3px 3px rgba(0, 0, 0, 0.55));
+  touch-action: none;
+}
+.board-die .die-svg {
+  display: block;
+}
+.board-die.mine {
+  cursor: grab;
+}
+.board-die.mine:hover {
+  filter: drop-shadow(0 0 5px rgba(255, 230, 160, 0.85)) drop-shadow(0 3px 3px rgba(0, 0, 0, 0.55));
+}
+.board-die.rolling {
+  animation: board-die-tumble 0.65s cubic-bezier(0.3, 0.7, 0.4, 1);
+}
+@keyframes board-die-tumble {
+  0% {
+    transform: rotate(0) scale(1);
+  }
+  35% {
+    transform: rotate(240deg) scale(1.35) translateY(-8px);
+  }
+  70% {
+    transform: rotate(330deg) scale(0.95);
+  }
+  100% {
+    transform: rotate(360deg) scale(1);
+  }
+}
+.die-ghost {
+  position: fixed;
+  pointer-events: none;
+  z-index: 9999;
+  filter: drop-shadow(0 8px 8px rgba(0, 0, 0, 0.5));
+}
+.dice-tray {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.dice-tray-die {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 6px 4px;
+  font-size: 11px;
+  cursor: grab;
+  touch-action: none;
+}
+.board-die.ghosted {
+  pointer-events: none;
+}

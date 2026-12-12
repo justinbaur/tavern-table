@@ -26,6 +26,8 @@ export const AREA_W = 1600;
 export const AREA_H = 900;
 export const AREA_GAP = 80;
 export const GRID = 20;
+/** Side of a die on the table, in area units. */
+export const DIE_SIZE = 44;
 /** Width a card turned 45° (summoning sick) takes up: (w + h) · cos 45°. */
 export const SICK_W = Math.round((CARD_W + CARD_H) * Math.SQRT1_2);
 
@@ -159,4 +161,45 @@ export function freeSpot(zone: Rect, occupied: { x: number; y: number }[]): { x:
   }
   const n = occupied.filter((o) => o.x >= zone.x && o.x < zone.x + zone.w && o.y >= zone.y && o.y < zone.y + zone.h).length;
   return { x: zone.x + 12 + (n % 12) * 22, y: lineY(zone, 0) + (n % 4) * 14 };
+}
+
+// ---------------------------------------------------------------- dice on cards
+
+/** How far a card is drawn turned, clockwise in degrees (tapped beats summoning sick). */
+export function cardTurn(c: { tapped: boolean; sick?: boolean }): number {
+  return c.tapped ? 90 : c.sick ? 45 : 0;
+}
+
+function rotate(x: number, y: number, deg: number): { x: number; y: number } {
+  const a = (deg * Math.PI) / 180;
+  return { x: x * Math.cos(a) - y * Math.sin(a), y: x * Math.sin(a) + y * Math.cos(a) };
+}
+
+/** Keep a die's offset on the card: its centre stays over the (upright) card. */
+export function clampDieOffset(x: number, y: number): { x: number; y: number } {
+  const h = DIE_SIZE / 2;
+  return { x: Math.min(Math.max(x, -h), CARD_W - h), y: Math.min(Math.max(y, -h), CARD_H - h) };
+}
+
+/** Area-local top-left of a die sitting on a card, following the card's turn. */
+export function dieOnCardToArea(
+  card: { x: number; y: number; tapped: boolean; sick?: boolean },
+  off: { x: number; y: number },
+): { x: number; y: number } {
+  const h = DIE_SIZE / 2;
+  // the card turns about its centre; turn the die's centre with it
+  const p = rotate(off.x + h - CARD_W / 2, off.y + h - CARD_H / 2, cardTurn(card));
+  return { x: card.x + CARD_W / 2 + p.x - h, y: card.y + CARD_H / 2 + p.y - h };
+}
+
+/** Inverse of dieOnCardToArea: the offset for a die whose top-left is at area (x, y). */
+export function areaToDieOnCard(card: { x: number; y: number; tapped: boolean; sick?: boolean }, x: number, y: number): { x: number; y: number } {
+  const h = DIE_SIZE / 2;
+  const p = rotate(x + h - (card.x + CARD_W / 2), y + h - (card.y + CARD_H / 2), -cardTurn(card));
+  return clampDieOffset(p.x + CARD_W / 2 - h, p.y + CARD_H / 2 - h);
+}
+
+/** Keep a loose die on its owner's mat. */
+export function clampDie(x: number, y: number): { x: number; y: number } {
+  return { x: Math.min(Math.max(x, 0), AREA_W - DIE_SIZE), y: Math.min(Math.max(y, 0), AREA_H - DIE_SIZE) };
 }

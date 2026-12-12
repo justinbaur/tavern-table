@@ -3,7 +3,7 @@
 // applies it with the deterministic reducer, and broadcasts the resolved
 // action so every peer applies the exact same change.
 
-import type { CardDef, CardId, Deck, FirstRollRound, PileZone, PlayerId, Settings } from './types';
+import type { CardDef, CardId, Deck, DieId, FirstRollRound, PileZone, PlayerId, Settings } from './types';
 
 export type Dest =
   | { zone: 'battlefield'; controller: PlayerId }
@@ -70,6 +70,18 @@ export type Action =
   | { type: 'planarRoll'; result?: 'blank' | 'chaos' | 'planeswalk' }
   | { type: 'planeswalk' }
   | { type: 'chat'; text: string }
+  // ---- dice on the table (owner only) ----
+  /**
+   * Put a die on your mat at area-local (x, y), or on one of your battlefield
+   * cards (`on`, with x/y an offset on the card). The host fills `value`:
+   * a die put on a card starts at 1 (it's a counter), a loose one is rolled.
+   */
+  | { type: 'addDie'; sides: number; x: number; y: number; on?: CardId; value?: number }
+  /** Move a die; it keeps its number. `on` attaches it to a card, leaving it out sets it loose. */
+  | { type: 'moveDie'; die: DieId; x: number; y: number; on?: CardId }
+  | { type: 'rollDie'; die: DieId; value?: number }
+  | { type: 'setDie'; die: DieId; value: number }
+  | { type: 'removeDie'; die: DieId }
   /** (╯°□°)╯︵ ┻━┻ — an animation for everyone and a log line; the board is untouched. */
   | { type: 'flipTable' }
   // ---- host-only meta (never reaches the reducer) ----

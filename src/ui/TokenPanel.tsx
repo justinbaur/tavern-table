@@ -8,6 +8,9 @@ import type { CardDef, PlayerId } from '../game/types';
 import { dispatch, useStore } from '../store';
 import { CardImage } from './CardFace';
 import { tableDropPoint } from './drag';
+import { beginDieDrag, dieOps } from './BoardDice';
+import { Die } from './Dice';
+import { BOARD_DIE_SIDES } from '../game/types';
 
 const DRAG_THRESHOLD = 5;
 
@@ -34,6 +37,7 @@ export function TokenPanel() {
   const [error, setError] = useState<string | null>(null);
   const [ghost, setGhost] = useState<Ghost | null>(null);
   const controller = panel?.controller ?? null;
+  const myColor = useStore((s) => (s.me ? s.game?.players[s.me]?.color : undefined) ?? '#e0a33a');
 
   // tokens listed in the controller's imported decklist
   const deckTokens = useMemo(() => {
@@ -144,7 +148,7 @@ export function TokenPanel() {
   return (
     <aside className="token-panel no-wheel no-pan">
       <header>
-        <strong>Tokens</strong>
+        <strong>Tokens &amp; dice</strong>
         <div className="spacer" />
         <button onClick={close} title="Close">
           ✕
@@ -158,6 +162,28 @@ export function TokenPanel() {
       </div>
       <p className="muted small">Click to create, or drag onto your battlefield.</p>
       <div className="token-panel-body">
+        <section>
+          <h5>Dice</h5>
+          <div className="dice-tray">
+            {BOARD_DIE_SIDES.map((sides) => (
+              <button
+                key={sides}
+                className="dice-tray-die"
+                title={`d${sides}: click to put one on your mat, or drag it onto your mat or one of your cards`}
+                onPointerDown={(e) =>
+                  beginDieDrag(e, { sides, value: sides, color: myColor }, { onClick: () => dieOps.add(sides), onDrop: (at) => dieOps.add(sides, at) })
+                }
+              >
+                <Die sides={sides} value={sides} color={myColor} size={34} />
+                <span>d{sides}</span>
+              </button>
+            ))}
+          </div>
+          <p className="muted small">
+            Drag to move a die; it keeps its number. Double-click or R rolls it, the wheel or +/− turns it, right-click for more. Drop one on a card to
+            use it as a counter.
+          </p>
+        </section>
         {deckTokens.length > 0 && (
           <section>
             <h5>From the decklist</h5>

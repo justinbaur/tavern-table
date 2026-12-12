@@ -5,6 +5,7 @@ import { HelpOverlay, LogPanel, PlanarPanel, ZoneViewer } from './ui/Panels';
 import { TokenPanel } from './ui/TokenPanel';
 import { Table } from './ui/Table';
 import { DiceOverlay, RollWatcher } from './ui/Dice';
+import { DieGhost } from './ui/BoardDice';
 import { SettingsPanel } from './ui/Settings';
 import { TableFlipBanner, TableFlipWatcher, TurnSoundWatcher } from './ui/TableFlip';
 import { useHotkeys } from './ui/hotkeys';
@@ -57,6 +58,7 @@ function GameScreen() {
           <PlanarPanel />
           <ZoneViewer />
           <DiceOverlay />
+          <DieGhost />
           <TableFlipBanner />
           <Preview />
         </div>

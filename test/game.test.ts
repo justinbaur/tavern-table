@@ -1,11 +1,11 @@
 import { expect } from 'chai';
 import { ActionError, type Action, type ActionEnvelope } from '../src/game/actions';
-import { AREA_H, AREA_W, CARD_H, CARD_W, MAT, areaRects, areaToWorld, worldToArea } from '../src/game/geometry';
+import { AREA_H, AREA_W, CARD_H, CARD_W, DIE_SIZE, MAT, areaRects, areaToDieOnCard, areaToWorld, dieOnCardToArea, worldToArea } from '../src/game/geometry';
 import { HostEngine } from '../src/game/host';
 import { normalizeCounterKind, parsePtKind, ptBonus } from '../src/game/counters';
 import { createInitialState, reduce } from '../src/game/reducer';
 import { rollForFirst } from '../src/game/resolve';
-import type { CardDef, Deck, FirstRollRound, GameState, Settings } from '../src/game/types';
+import { MAX_BOARD_DICE, type CardDef, type Deck, type FirstRollRound, type GameState, type Settings } from '../src/game/types';
 
 const img = (id: string) => `https://cards.scryfall.io/normal/front/${id}.jpg`;
 /** A valid public seat key (normally SHA-256 of a clientId). */
@@ -688,6 +688,119 @@ describe('summoning-sickness tilt', () => {
     expect(engine.state.cards[bear].sick).to.equal(false);
     run(ids[0], { type: 'move', cards: [bear], to: { zone: 'battlefield', controller: ids[0] } });
     expect(engine.state.cards[bear].sick).to.equal(false);
+  });
+});
+
+describe('dice on the table', () => {
+  const cardOf = (s: GameState, defId: string) => Object.values(s.cards).find((c) => c.defId === defId && c.zone !== 'command')!.id;
+  const onlyDie = (s: GameState) => Object.values(s.dice ?? {})[0];
+
+  it('throws a loose die with a random number, and moving it keeps the number', () => {
+    const { engine, run, ids, mirror } = playing(2);
+    run(ids[0], { type: 'addDie', sides: 20, x: 600, y: 400, value: 20 } as Action); // a client can't pick the number
+    const d = onlyDie(engine.state);
+    expect(d).to.include({ owner: ids[0], sides: 20, x: 600, y: 400, rolls: 1 });
+    expect(d.value).to.be.within(1, 20);
+    expect(engine.state.log.at(-1)!.text).to.match(/puts a d20 on the table, rolling \d+/);
+    run(ids[0], { type: 'moveDie', die: d.id, x: 900, y: 100 });
+    expect(mirror().dice![d.id]).to.include({ x: 900, y: 100, value: d.value, rolls: 1 });
+    // loose dice stay on the mat
+    run(ids[0], { type: 'moveDie', die: d.id, x: -500, y: 9999 });
+    expect(engine.state.dice![d.id]).to.include({ x: 0, y: AREA_H - DIE_SIZE });
+  });
+
+  it('rolls with the host picking the number, and sets the face by hand within the die', () => {
+    const { engine, run, ids, mirror } = playing(2);
+    run(ids[0], { type: 'addDie', sides: 6, x: 600, y: 400 });
+    const id = onlyDie(engine.state).id;
+    run(ids[0], { type: 'rollDie', die: id, value: 6 } as Action);
+    expect(engine.state.dice![id].rolls).to.equal(2);
+    expect(engine.state.dice![id].value).to.be.within(1, 6);
+    expect(engine.state.log.at(-1)!.text).to.match(/rolls a d6: \d/);
+    run(ids[0], { type: 'setDie', die: id, value: 4 });
+    run(ids[0], { type: 'setDie', die: id, value: 5 });
+    expect(mirror().dice![id]).to.include({ value: 5, rolls: 2 });
+    expect(engine.state.log.at(-1)!.text).to.match(/turns a d6 to 5/);
+    expect(engine.state.log.filter((l) => /turns a d6/.test(l.text))).to.have.length(1); // quick changes share a line
+    expect(() => run(ids[0], { type: 'setDie', die: id, value: 7 })).to.throw(/only goes up to 6/);
+  });
+
+  it('sits on a card as a counter starting at 1, rides along, and is left behind when the card goes', () => {
+    const { engine, run, ids, mirror } = playing(2);
+    const bear = cardOf(engine.state, 'd0-bear');
+    run(ids[0], { type: 'move', cards: [bear], to: { zone: 'battlefield', controller: ids[0] }, positions: [{ x: 400, y: 100 }] });
+    run(ids[0], { type: 'addDie', sides: 6, x: 10, y: 20, on: bear });
+    const id = onlyDie(engine.state).id;
+    expect(engine.state.dice![id]).to.include({ value: 1, on: bear, x: 10, y: 20 });
+    expect(engine.state.log.at(-1)!.text).to.match(/puts a d6 on Grizzly Bears$/);
+    // moving the card around its own battlefield keeps the die on it
+    run(ids[0], { type: 'move', cards: [bear], to: { zone: 'battlefield', controller: ids[0] }, positions: [{ x: 700, y: 300 }] });
+    expect(engine.state.dice![id].on).to.equal(bear);
+    // to the graveyard: the die stays where the card was
+    run(ids[0], { type: 'move', cards: [bear], to: { zone: 'graveyard' } });
+    expect(mirror().dice![id]).to.include({ x: 710, y: 320 }).and.not.have.property('on');
+  });
+
+  it('is left behind when its card changes control, and only sits on its owner’s cards', () => {
+    const { engine, run, ids } = playing(2);
+    const bear = cardOf(engine.state, 'd0-bear');
+    run(ids[0], { type: 'move', cards: [bear], to: { zone: 'battlefield', controller: ids[0] } });
+    run(ids[0], { type: 'addDie', sides: 6, x: 0, y: 0, on: bear });
+    const id = onlyDie(engine.state).id;
+    run(ids[0], { type: 'move', cards: [bear], to: { zone: 'battlefield', controller: ids[1] } });
+    expect(engine.state.dice![id].on).to.equal(undefined);
+    // now it's theirs: neither a new die nor a moved one can go on it
+    expect(() => run(ids[0], { type: 'moveDie', die: id, x: 0, y: 0, on: bear })).to.throw(/your own battlefield cards/);
+    expect(() => run(ids[0], { type: 'addDie', sides: 6, x: 0, y: 0, on: bear })).to.throw(/your own battlefield cards/);
+  });
+
+  it('a token leaving the battlefield leaves its die behind', () => {
+    const { engine, run, ids } = playing(2);
+    run(ids[0], { type: 'createToken', def: { id: 'tok', name: 'Goblin', layout: 'token', typeLine: 'Token Creature — Goblin', cmc: 0, colorIdentity: [], faces: [{ name: 'Goblin', typeLine: 'Token Creature — Goblin' }], images: [] }, controller: ids[0], count: 1 });
+    const tok = Object.values(engine.state.cards).find((c) => c.isToken)!.id;
+    run(ids[0], { type: 'addDie', sides: 6, x: 0, y: 0, on: tok });
+    run(ids[0], { type: 'move', cards: [tok], to: { zone: 'graveyard' } });
+    expect(engine.state.cards[tok]).to.equal(undefined);
+    expect(onlyDie(engine.state).on).to.equal(undefined);
+  });
+
+  it("is hands off: other players can't move, roll, set or pick up your dice", () => {
+    const { engine, run, ids } = playing(2);
+    run(ids[0], { type: 'addDie', sides: 20, x: 600, y: 400 });
+    const id = onlyDie(engine.state).id;
+    for (const a of [
+      { type: 'moveDie', die: id, x: 0, y: 0 },
+      { type: 'rollDie', die: id },
+      { type: 'setDie', die: id, value: 3 },
+      { type: 'removeDie', die: id },
+    ] as Action[]) expect(() => run(ids[1], a)).to.throw(/another player's die/);
+    run(ids[0], { type: 'removeDie', die: id });
+    expect(engine.state.dice).to.deep.equal({});
+    expect(engine.state.log.at(-1)!.text).to.match(/picks up a d20/);
+  });
+
+  it(`caps each player at ${MAX_BOARD_DICE} dice`, () => {
+    const { run, ids } = playing(2);
+    for (let i = 0; i < MAX_BOARD_DICE; i++) run(ids[0], { type: 'addDie', sides: 6, x: i * 50, y: 400 });
+    expect(() => run(ids[0], { type: 'addDie', sides: 6, x: 0, y: 0 })).to.throw(/at most/);
+    run(ids[1], { type: 'addDie', sides: 6, x: 0, y: 0 }); // the cap is per player
+  });
+
+  it('turns a die with its card when the card is tapped, and back again', () => {
+    const card = { x: 400, y: 100, tapped: false };
+    const off = { x: 60, y: 10 };
+    const upright = dieOnCardToArea(card, off);
+    expect(upright).to.deep.equal({ x: 460, y: 110 });
+    const tapped = dieOnCardToArea({ ...card, tapped: true }, off);
+    // tapping turns the card 90° clockwise: the top-right corner swings to the bottom-right
+    expect(tapped.x).to.be.above(upright.x);
+    expect(tapped.y).to.be.above(upright.y);
+    const back = areaToDieOnCard({ ...card, tapped: true }, tapped.x, tapped.y);
+    expect(back.x).to.be.closeTo(off.x, 1e-9);
+    expect(back.y).to.be.closeTo(off.y, 1e-9);
+    // a die dropped way off a card is pulled back onto it
+    expect(areaToDieOnCard(card, 0, 0)).to.deep.equal({ x: -DIE_SIZE / 2, y: -DIE_SIZE / 2 });
+    expect(areaToDieOnCard(card, 9999, 9999)).to.deep.equal({ x: CARD_W - DIE_SIZE / 2, y: CARD_H - DIE_SIZE / 2 });
   });
 });
 

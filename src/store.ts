@@ -5,7 +5,7 @@ import type { Action } from './game/actions';
 import { HostEngine, prepareResume } from './game/host';
 import { createInitialState, reduce } from './game/reducer';
 import { cryptoRng } from './game/resolve';
-import type { CardId, GameState, PileZone, PlayerId } from './game/types';
+import type { CardId, DieId, GameState, PileZone, PlayerId } from './game/types';
 import { NetClient, NetHost, type NetStatus } from './net/peer';
 import { newRoomCode } from './net/protocol';
 import type { NetLink } from './net/latency';
@@ -76,6 +76,8 @@ interface Store {
   selection: CardId[];
   preview: Preview | null;
   hoverCard: CardId | null;
+  /** The table die under the pointer, for its hotkeys. */
+  hoverDie: DieId | null;
   viewer: Viewer | null;
   menu: { x: number; y: number; items: MenuItem[] } | null;
   prompt: NumberPrompt | null;
@@ -129,6 +131,7 @@ export const useStore = create<Store>((set, get) => {
     selection: [],
     preview: null,
     hoverCard: null,
+    hoverDie: null,
     viewer: null,
     menu: null,
     prompt: null,

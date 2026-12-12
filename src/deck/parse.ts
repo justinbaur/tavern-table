@@ -45,16 +45,39 @@ const SECTIONS: Record<string, DeckSection | 'ignore'> = {
   token: 'token',
   'tokens & emblems': 'token',
   emblems: 'token',
+  // card-type groupings (ManaBox's default export, Moxfield's "Creatures (19)") are all main deck
+  creature: 'main',
+  creatures: 'main',
+  artifact: 'main',
+  artifacts: 'main',
+  enchantment: 'main',
+  enchantments: 'main',
+  instant: 'main',
+  instants: 'main',
+  sorcery: 'main',
+  sorceries: 'main',
+  planeswalker: 'main',
+  planeswalkers: 'main',
+  battle: 'main',
+  battles: 'main',
+  land: 'main',
+  lands: 'main',
+  other: 'main',
+  spells: 'main',
 };
 
 function sectionHeader(line: string): DeckSection | 'ignore' | null {
-  const key = line
+  // ManaBox's default text export wraps headings in brackets: "[COMMANDER]", "[LANDS]"
+  const bracketed = /^\[([^\]]*)\]$/.exec(line);
+  const key = (bracketed ? bracketed[1] : line)
     .replace(/^(\/\/|#)\s*/, '')
+    .replace(/\{[^}]*\}/g, '') // Archidekt-style tags: "Commander{top}"
     .replace(/:$/, '')
     .replace(/\s*\(\d+\)$/, '')
     .trim()
     .toLowerCase();
-  return SECTIONS[key] ?? null;
+  // an unknown bracketed heading is a grouping of its own (a custom category): main deck
+  return SECTIONS[key] ?? (bracketed ? 'main' : null);
 }
 
 // "1x Sol Ring (C21) 263 *F*", "Sol Ring", "2 Fire // Ice (MH2) 290"

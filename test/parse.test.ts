@@ -34,6 +34,50 @@ describe('parseText', () => {
     ]);
   });
 
+  it("reads ManaBox's default export: [BRACKETED] headings, with card-type groups in the main deck", () => {
+    const text = [
+      '[COMMANDER]',
+      '1 The Borg Queen',
+      '',
+      '[CREATURES]',
+      '1 Locutus of Borg',
+      '1 Võx, Child of the Collective',
+      '',
+      '[ARTIFACTS]',
+      "1 Commander's Sphere",
+      '',
+      '[LANDS]',
+      '4 Island',
+      '',
+      '[SIDEBOARD]',
+      '1 Disallow',
+      '[MY PET CARDS]',
+      '1 Skullclamp',
+    ].join('\n');
+    const { lines, errors } = parseText(text);
+    expect(errors).to.be.empty;
+    expect(lines.map((l) => [l.qty, l.name, l.section])).to.deep.equal([
+      [1, 'The Borg Queen', 'commander'],
+      [1, 'Locutus of Borg', 'main'],
+      [1, 'Võx, Child of the Collective', 'main'],
+      [1, "Commander's Sphere", 'main'],
+      [4, 'Island', 'main'],
+      [1, 'Disallow', 'side'],
+      [1, 'Skullclamp', 'main'], // an unknown bracketed group is a custom category
+    ]);
+    // and the same through format detection
+    expect(parseAny(text).lines[0]).to.include({ name: 'The Borg Queen', section: 'commander' });
+  });
+
+  it('treats unbracketed card-type headings ("Creatures (19)") as main deck after a commander', () => {
+    const { lines } = parseText('Commander (1)\n1 Krenko, Mob Boss\nCreatures (2)\n2 Goblin Guide\nLands\n10 Mountain');
+    expect(lines.map((l) => [l.name, l.section])).to.deep.equal([
+      ['Krenko, Mob Boss', 'commander'],
+      ['Goblin Guide', 'main'],
+      ['Mountain', 'main'],
+    ]);
+  });
+
   it('handles *CMDR* markers, SB: prefixes and Arena "About" blocks', () => {
     const { lines } = parseText('About\nName My Deck\n\nDeck\n1 Krenko, Mob Boss *CMDR*\nSB: 1 Abrade\n1 Mountain');
     expect(lines.map((l) => [l.name, l.section])).to.deep.equal([

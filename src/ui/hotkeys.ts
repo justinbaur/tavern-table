@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { dieOps } from './BoardDice';
 import { areaRects } from '../game/geometry';
 import { isMine } from '../game/reducer';
 import type { CardId } from '../game/types';
@@ -35,6 +36,17 @@ export function useHotkeys() {
         return;
       }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      // a table die under the pointer takes R, +/− and Delete
+      const die = s.hoverDie && s.game.dice?.[s.hoverDie]?.owner === s.me ? s.hoverDie : null;
+      if (die) {
+        const dk = { r: () => dieOps.roll(die), '+': () => dieOps.step(die, 1), '=': () => dieOps.step(die, 1), '-': () => dieOps.step(die, -1), _: () => dieOps.step(die, -1), Delete: () => dieOps.remove(die), Backspace: () => dieOps.remove(die) }[e.key];
+        if (dk) {
+          e.preventDefault();
+          dk();
+          return;
+        }
+      }
 
       const ids = hotTargets();
       const withCards = (fn: (ids: CardId[]) => void) => {

@@ -57,6 +57,13 @@ export function resolve(s: GameState, a: Action, actor: PlayerId | null, rng: Rn
     }
     case 'tidy':
       return { ...a, positions: tidyPositions(s, a.player) };
+    case 'addDie':
+      // on a card it's a counter, so it starts at 1; a loose die is thrown onto the table
+      return { ...a, value: a.on ? 1 : 1 + Math.floor(rng() * a.sides) };
+    case 'rollDie': {
+      const die = s.dice && Object.hasOwn(s.dice, a.die) ? s.dice[a.die] : undefined;
+      return die ? { ...a, value: 1 + Math.floor(rng() * die.sides) } : a;
+    }
     default:
       return a;
   }

@@ -139,9 +139,9 @@ export function TopBar() {
       <button
         className={tokensOpen ? 'on' : ''}
         onClick={() => set({ tokenPanel: tokensOpen ? null : me ? { controller: me } : null })}
-        title="Token panel"
+        title="Tokens and dice to put on the table"
       >
-        Tokens
+        Tokens &amp; dice
       </button>
       {canFlip && (
         <button className="flip-btn" onClick={() => dispatch({ type: 'flipTable' })} title="Flip the table (╯°□°)╯︵ ┻━┻">

@@ -183,7 +183,38 @@ export interface GameState {
   nextId: number;
   zTop: number;
   log: LogEntry[];
+  /** Dice sitting on the table (absent in older saves). */
+  dice?: Record<DieId, BoardDie>;
 }
+
+export type DieId = string;
+
+/**
+ * A die on the table, usually a counter (life on a d20, +1/+1s on a d6).
+ * Dragging moves it and keeps its number; rolling is a separate action.
+ */
+export interface BoardDie {
+  id: DieId;
+  /** Only the owner can touch it, and it lives in the owner's area. */
+  owner: PlayerId;
+  sides: number;
+  value: number;
+  /**
+   * Area-local top-left of the die. When `on` is set it's instead an offset from
+   * that card's top-left, measured on the card as if it were upright, so the die
+   * rides along when the card is moved, tapped or tidied.
+   */
+  x: number;
+  y: number;
+  /** A battlefield card the owner controls that the die is sitting on. */
+  on?: CardId;
+  /** Counts rolls, so every peer replays the tumble when it changes. */
+  rolls: number;
+}
+
+export const BOARD_DIE_SIDES = [4, 6, 8, 10, 12, 20] as const;
+/** Most dice one player can have on the table. */
+export const MAX_BOARD_DICE = 12;
 
 export const PLAYER_COLORS = ['#e0a33a', '#4fa3d9', '#c95f8f', '#5fb36b'];
 

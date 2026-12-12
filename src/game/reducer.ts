@@ -6,13 +6,14 @@ import { produce, type Draft } from 'immer';
 import { ActionError, type Action, type ActionEnvelope, type Dest } from './actions';
 import { normalizeCounterKind } from './counters';
 import { isOut, outLabel } from './status';
-import { clampToPlay, freeSpot, MAT, rowForType } from './geometry';
+import { clampDie, clampDieOffset, clampToPlay, dieOnCardToArea, freeSpot, MAT, rowForType } from './geometry';
 import {
   DEFAULT_SETTINGS,
   HIDDEN_ZONES,
   ABILITY_MARKERS,
   LOG_LIMIT,
   MAX_ABILITIES,
+  MAX_BOARD_DICE,
   MID_GAME_SETTINGS,
   MAX_DICE,
   MAX_PLAYERS,
@@ -20,6 +21,7 @@ import {
   STEPS,
   TABLE_FLIP_COOLDOWN_MS,
   turnSteps,
+  type BoardDie,
   type CardId,
   type CardInstance,
   type GameState,
@@ -62,6 +64,7 @@ export function createInitialState(hostName: string, defaults: Partial<Settings>
     nextId: 2,
     zTop: 0,
     log: [],
+    dice: {},
   };
 }
 
@@ -165,6 +168,36 @@ function cardsPhrase(n: number): string {
   return n === 1 ? 'a card' : `${n} cards`;
 }
 
+function die(d: D, id: string): Draft<BoardDie> {
+  const x = d.dice ? own(d.dice, id) : undefined;
+  if (!x) fail('Unknown die');
+  return x;
+}
+
+/** Leave any dice sitting on a card where they are, loose on the mat. */
+function dropDiceOff(d: D, c: Draft<CardInstance>) {
+  for (const x of Object.values(d.dice ?? {})) {
+    if (x.on !== c.id) continue;
+    const spot = dieOnCardToArea(c, x);
+    const at = clampDie(spot.x, spot.y);
+    x.x = at.x;
+    x.y = at.y;
+    delete x.on;
+  }
+}
+
+/** A card a die may sit on: on the battlefield and controlled by the die's owner. */
+function dieHost(d: D, id: CardId, owner: PlayerId): Draft<CardInstance> {
+  const c = card(d, id);
+  if (c.zone !== 'battlefield' || c.controller !== owner) fail('Dice can only sit on your own battlefield cards');
+  return c;
+}
+
+function dieLabel(d: D, x: BoardDie): string {
+  const on = x.on ? own(d.cards, x.on) : undefined;
+  return `a d${x.sides}${on ? ` on ${on.faceDown ? 'a face-down card' : cardName(d, on)}` : ''}`;
+}
+
 function removeFromZone(d: D, c: Draft<CardInstance>) {
   const drop = (arr: CardId[]) => {
     const i = arr.indexOf(c.id);
@@ -202,6 +235,8 @@ function place(
   faceDown?: boolean,
 ): boolean {
   const fromBattlefield = c.zone === 'battlefield';
+  // dice ride along when a card moves about its controller's battlefield; otherwise they're left behind
+  if (fromBattlefield && !(to.zone === 'battlefield' && to.controller === c.controller)) dropDiceOff(d, c);
   if (to.zone === 'battlefield') {
     if (!own(d.players, to.controller)) fail('Unknown controller');
     if (!fromBattlefield) {
@@ -436,6 +471,9 @@ function assertOwnBoard(d: D, a: Action, actor: PlayerId | null) {
     for (const id of ids) if (!isMine(card(d, id), actor)) fail("That's another player's card");
   }
   if (a.type === 'tidy' && a.player !== actor) fail("You can only tidy your own battlefield");
+  if ((a.type === 'moveDie' || a.type === 'rollDie' || a.type === 'setDie' || a.type === 'removeDie') && die(d, a.die).owner !== actor) {
+    fail("That's another player's die");
+  }
   if (a.type === 'createToken' && a.controller !== actor) fail('You can only create tokens on your own battlefield');
   if (a.type === 'peek' && a.owner !== actor && (a.zone === 'library' || a.zone === 'hand')) {
     fail("You can't look at another player's library or hand");
@@ -976,6 +1014,62 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
       const last = d.log.findLast((l) => l.fx === 'tableFlip');
       if (last && t - last.t < TABLE_FLIP_COOLDOWN_MS) fail('The table is still settling…');
       log(d, actor, t, `${pname(d, actor)} flips the table! (╯°□°)╯︵ ┻━┻`, { kind: 'system', fx: 'tableFlip' });
+      return;
+    }
+    case 'addDie': {
+      const p = me();
+      if (d.phase === 'lobby') fail('The game has not started yet');
+      if (a.value === undefined) fail('Unresolved die');
+      if (!Number.isInteger(a.value) || a.value < 1 || a.value > a.sides) fail('Invalid die value');
+      d.dice ??= {};
+      if (Object.values(d.dice).filter((x) => x.owner === p.id).length >= MAX_BOARD_DICE) {
+        fail(`You can have at most ${MAX_BOARD_DICE} dice on the table`);
+      }
+      const id = `d${d.nextId++}`;
+      const pos = a.on ? (dieHost(d, a.on, p.id), clampDieOffset(a.x, a.y)) : clampDie(a.x, a.y);
+      const x: BoardDie = { id, owner: p.id, sides: a.sides, value: a.value, x: pos.x, y: pos.y, rolls: a.on ? 0 : 1 };
+      if (a.on) x.on = a.on;
+      d.dice[id] = x;
+      log(d, actor, t, a.on ? `${p.name} puts ${dieLabel(d, x)}` : `${p.name} puts a d${a.sides} on the table, rolling ${a.value}`);
+      return;
+    }
+    case 'moveDie': {
+      const x = die(d, a.die);
+      if (a.on) {
+        dieHost(d, a.on, x.owner);
+        const pos = clampDieOffset(a.x, a.y);
+        x.on = a.on;
+        x.x = pos.x;
+        x.y = pos.y;
+      } else {
+        const pos = clampDie(a.x, a.y);
+        delete x.on;
+        x.x = pos.x;
+        x.y = pos.y;
+      }
+      return; // like nudging a card, moving a die isn't logged
+    }
+    case 'rollDie': {
+      const x = die(d, a.die);
+      if (a.value === undefined) fail('Unresolved roll');
+      if (!Number.isInteger(a.value) || a.value < 1 || a.value > x.sides) fail('Invalid die value');
+      x.value = a.value;
+      x.rolls += 1;
+      log(d, actor, t, `${pname(d, actor)} rolls ${dieLabel(d, x)}: ${a.value}`, { kind: 'system' });
+      return;
+    }
+    case 'setDie': {
+      const x = die(d, a.die);
+      if (a.value > x.sides) fail(`A d${x.sides} only goes up to ${x.sides}`);
+      if (a.value === x.value) return;
+      x.value = a.value;
+      log(d, actor, t, `${pname(d, actor)} turns ${dieLabel(d, x)} to ${a.value}`, { key: `die:${x.id}` });
+      return;
+    }
+    case 'removeDie': {
+      const x = die(d, a.die);
+      log(d, actor, t, `${pname(d, actor)} picks up ${dieLabel(d, x)}`);
+      delete d.dice![x.id];
       return;
     }
     case 'chat': {

@@ -1,5 +1,6 @@
 // Context-menu builders.
 
+import { dieOps } from './BoardDice';
 import { normalizeCounterKind, parsePtKind } from '../game/counters';
 import { isMine } from '../game/reducer';
 import { ABILITY_MARKERS, type CardId, type PileZone, type PlayerId } from '../game/types';
@@ -139,6 +140,13 @@ export function cardMenu(id: CardId): MenuItem[] {
     items.push(
       { label: 'Counters', submenu: counterMenu(ids) },
       { label: 'Abilities', submenu: abilityMenu(ids) },
+      {
+        label: 'Put a die on it',
+        submenu: [
+          { label: 'd6 (starts at 1)', onClick: () => dieOps.addToCard(id, 6) },
+          { label: 'd20 (starts at 1)', onClick: () => dieOps.addToCard(id, 20) },
+        ],
+      },
       { label: 'Create token copy', hint: 'C', onClick: () => cardOps.copy(id) },
       { divider: true, label: '' },
       { label: 'Move to', submenu: moveMenu(ids, 'battlefield') },

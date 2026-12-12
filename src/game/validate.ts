@@ -102,6 +102,7 @@ function key(v: unknown, re: RegExp, what: string): string {
 
 const playerId = (v: unknown) => key(v, /^p\d{1,6}$/, 'player');
 const cardId = (v: unknown) => key(v, /^c\d{1,7}$/, 'card');
+const dieId = (v: unknown) => key(v, /^d\d{1,7}$/, 'die');
 const defId = (v: unknown) => key(v, /^[A-Za-z0-9:_.-]{1,64}$/, 'card id');
 const ability = (v: unknown) => {
   const k = str(v, LIMITS.ability, 'ability').trim();
@@ -322,6 +323,27 @@ export function validateIntent(raw: unknown, actor: string | null): Action {
     }
     case 'chat':
       return { type: 'chat', text: str(a.text, 2000, 'message') };
+    case 'addDie': {
+      const out: Action = {
+        type: 'addDie',
+        sides: int(a.sides, 2, 100, 'die'),
+        x: coord(a.x, 'position'),
+        y: coord(a.y, 'position'),
+      };
+      if (a.on !== undefined) out.on = cardId(a.on);
+      return out;
+    }
+    case 'moveDie': {
+      const out: Action = { type: 'moveDie', die: dieId(a.die), x: coord(a.x, 'position'), y: coord(a.y, 'position') };
+      if (a.on !== undefined) out.on = cardId(a.on);
+      return out;
+    }
+    case 'rollDie':
+      return { type: 'rollDie', die: dieId(a.die) };
+    case 'setDie':
+      return { type: 'setDie', die: dieId(a.die), value: int(a.value, 1, 100, 'die value') };
+    case 'removeDie':
+      return { type: 'removeDie', die: dieId(a.die) };
     default:
       bad('action');
   }

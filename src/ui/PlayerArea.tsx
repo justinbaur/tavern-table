@@ -1,5 +1,6 @@
 import { memo, useEffect } from 'react';
 import { NetDot, NetLabel } from './NetDot';
+import { BoardDice } from './BoardDice';
 import { useShallow } from 'zustand/react/shallow';
 import { AREA_H, AREA_W, CARD_W, MAT, ZONE_LABEL, type AreaRect, type Rect } from '../game/geometry';
 import { MAX_HAND, STEP_LABELS, turnSteps, type CardId, type GameState, type PlayerId } from '../game/types';
@@ -85,6 +86,7 @@ export const PlayerArea = memo(function PlayerArea({ pid, rect }: { pid: PlayerI
       {cardIds.map((id) => (
         <BattlefieldCard key={id} id={id} />
       ))}
+      <BoardDice pid={pid} />
     </div>
   );
 });
@@ -430,6 +432,7 @@ const BattlefieldCard = memo(function BattlefieldCard({ id }: { id: CardId }) {
     <div
       className={`card bf${c.tapped ? ' tapped' : ''}${c.sick ? ' sick' : ''}${selected ? ' selected' : ''}${dragging ? ' ghosted' : ''}`}
       style={{ left: c.x, top: c.y, zIndex: c.z }}
+      data-card={id}
       onPointerDown={(e) =>
         beginCardPointer(e, {
           cards: targets(id),
