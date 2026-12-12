@@ -125,10 +125,12 @@ export interface Settings {
   autoDraw: boolean;
   /** Stop in the upkeep step each turn. Off: turns go straight from untap to draw. */
   upkeep: boolean;
+  /** Show the (╯°□°)╯︵ ┻━┻ button. Purely for fun: a flip changes nothing on the board. */
+  tableFlip: boolean;
 }
 
 /** Settings the host may change after the game has started (the rest are lobby-only). */
-export const MID_GAME_SETTINGS = ['upkeep'] as const satisfies readonly (keyof Settings)[];
+export const MID_GAME_SETTINGS = ['upkeep', 'tableFlip'] as const satisfies readonly (keyof Settings)[];
 
 /** The steps a turn actually passes through under these settings. */
 export function turnSteps(settings: Pick<Settings, 'upkeep'>): Step[] {
@@ -145,6 +147,8 @@ export interface LogEntry {
   kind?: 'chat' | 'system' | 'action';
   /** Structured outcome of a die roll / coin flip, for the table animation. */
   roll?: LogRoll;
+  /** A table-wide effect to play when this entry arrives. */
+  fx?: 'tableFlip';
   /** Rapid repeated changes (life clicks, counters) coalesce on this key. */
   key?: string;
   base?: number;
@@ -188,7 +192,11 @@ export const DEFAULT_SETTINGS: Settings = {
   freeMulligan: true,
   autoDraw: true,
   upkeep: false,
+  tableFlip: false,
 };
+
+/** Seconds between table flips, so it stays a moment rather than a strobe light. */
+export const TABLE_FLIP_COOLDOWN_MS = 10_000;
 
 export const MAX_PLAYERS = 4;
 /** Most ability markers one card can carry. */

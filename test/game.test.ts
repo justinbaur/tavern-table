@@ -78,7 +78,7 @@ function started(players = 2) {
 describe('lobby', () => {
   it('starts a new table from the host\'s saved defaults, ignoring junk', () => {
     const s = createInitialState('Alice', JSON.parse('{"startingLife":20,"upkeep":true,"autoDraw":"yes","__proto__":{"x":1}}'));
-    expect(s.settings).to.deep.equal({ startingLife: 20, freeMulligan: true, autoDraw: true, upkeep: true });
+    expect(s.settings).to.deep.equal({ startingLife: 20, freeMulligan: true, autoDraw: true, upkeep: true, tableFlip: false });
     expect(s.players[s.hostId].life).to.equal(20);
     expect(createInitialState('Bob').settings.upkeep).to.equal(false);
   });
@@ -371,15 +371,21 @@ describe('playmat placement', () => {
 });
 
 describe('turns', () => {
-  it('skips the upkeep step by default and auto-draws at the start of the turn', () => {
+  it('skips the upkeep step by default and waits in the draw step for a manual draw', () => {
     const { engine, run } = playing(3);
     const a = engine.state.turn.active!;
-    // 3 players: the starting player draws on turn 1
+    // 3 players: the starting player draws on turn 1, but not automatically
+    expect(engine.state.players[a].zones.hand.length).to.equal(7);
+    expect(engine.state.turn.step).to.equal('draw');
+    run(a, { type: 'draw', n: 1 }); // drawing in the draw step moves on to main 1
     expect(engine.state.players[a].zones.hand.length).to.equal(8);
     expect(engine.state.turn.step).to.equal('main1');
     run(a, { type: 'passTurn' });
     const b = engine.state.turn.active!;
-    expect(engine.state.players[b].zones.hand.length).to.equal(8);
+    expect(engine.state.players[b].zones.hand.length).to.equal(7);
+    expect(engine.state.turn.step).to.equal('draw');
+    run(b, { type: 'nextStep' }); // Next skips the draw without drawing
+    expect(engine.state.players[b].zones.hand.length).to.equal(7);
     expect(engine.state.turn.step).to.equal('main1');
     // walking the steps never lands in upkeep
     const seen: string[] = [];
@@ -387,7 +393,7 @@ describe('turns', () => {
       run(b, { type: 'nextStep' });
       seen.push(engine.state.turn.step);
     }
-    expect(seen).to.deep.equal(['combat', 'main2', 'end', 'main1']);
+    expect(seen).to.deep.equal(['combat', 'main2', 'end', 'draw']); // end -> next player's turn opens on draw
   });
 
   it('can be switched to stop in the upkeep step, by the host only, mid-game too', () => {
@@ -436,6 +442,35 @@ describe('turns', () => {
     expect(t.engine.state.turn.step).to.equal('draw');
     t.run(a, { type: 'draw', n: 1 });
     expect(t.engine.state.turn.step).to.equal('main1');
+  });
+
+  it('skips players who are out: 0 life, 10 poison or 21 commander damage', () => {
+    const { engine, run } = playing(4);
+    const order = engine.state.order;
+    const active = engine.state.turn.active!;
+    const seat = (k: number) => order[(order.indexOf(active) + k) % 4];
+    run(active, { type: 'life', player: seat(1), delta: -40 });
+    expect(engine.state.log.at(-1)!.text).to.match(/is out \(0 life\)/);
+    run(active, { type: 'playerCounter', player: seat(2), kind: 'poison', delta: 10 });
+    run(active, { type: 'passTurn' });
+    expect(engine.state.turn.active).to.equal(seat(3));
+    // 21 from one commander knocks the last opponent out too, leaving a winner
+    run(seat(3), { type: 'cmdDamage', player: seat(3), source: active, delta: 21 });
+    expect(engine.state.log.at(-1)!.text).to.equal(`🏆 ${engine.state.players[active].name} is the last one standing!`);
+    run(seat(3), { type: 'passTurn' });
+    expect(engine.state.turn.active).to.equal(active);
+  });
+
+  it('brings a player back if their life is put right', () => {
+    const { engine, run } = playing(3);
+    const order = engine.state.order;
+    const active = engine.state.turn.active!;
+    const next = order[(order.indexOf(active) + 1) % 3];
+    run(active, { type: 'life', player: next, delta: -40 });
+    run(active, { type: 'life', player: next, delta: 5 }); // oops, that was a mis-click
+    expect(engine.state.log.at(-1)!.text).to.match(/is back in the game/);
+    run(active, { type: 'passTurn' });
+    expect(engine.state.turn.active).to.equal(next);
   });
 
   it('skips conceded players', () => {
@@ -578,10 +613,37 @@ describe('hands off other players\' boards', () => {
   });
 });
 
+describe('table flip', () => {
+  it('is off by default, and when on it only logs (the board is untouched)', () => {
+    const { engine, run, ids, mirror } = playing(2);
+    const [a, b] = ids;
+    expect(() => run(a, { type: 'flipTable' })).to.throw(ActionError, /turned off/);
+    run(a, { type: 'settings', settings: { tableFlip: true } });
+    const before = { cards: engine.state.cards, players: engine.state.players, battlefield: engine.state.battlefield };
+    run(b, { type: 'flipTable' });
+    expect(engine.state.log.at(-1)).to.include({ fx: 'tableFlip', actor: b });
+    expect(engine.state.log.at(-1)!.text).to.contain('┻━┻');
+    expect({ cards: engine.state.cards, players: engine.state.players, battlefield: engine.state.battlefield }).to.deep.equal(before);
+    expect(mirror()).to.deep.equal(engine.state);
+  });
+
+  it('has a cooldown so it can\'t be spammed', () => {
+    // the test clock advances 10s per action, the same as the cooldown
+    const { run, ids } = playing(2, { tableFlip: true });
+    run(ids[0], { type: 'flipTable' });
+    run(ids[1], { type: 'flipTable' }); // 10s later: allowed
+    const env: ActionEnvelope = { seq: 0, actor: ids[0], t: 0, action: { type: 'flipTable' } };
+    const t = playing(2, { tableFlip: true });
+    t.run(ids[0], { type: 'flipTable' });
+    const last = t.engine.state.log.at(-1)!;
+    expect(() => reduce(t.engine.state, { ...env, seq: t.engine.state.seq + 1, t: last.t + 3000 })).to.throw(ActionError, /settling/);
+  });
+});
+
 describe('summoning-sickness tilt', () => {
   const cardOf = (s: GameState, defId: string) => Object.values(s.cards).find((c) => c.defId === defId && c.zone !== 'command')!.id;
 
-  it('is set and cleared only by hand, and survives taps and turns', () => {
+  it('is set by hand, survives taps and other players turns, and straightens on its controller untap', () => {
     const { engine, run, ids, mirror } = playing(2);
     const bear = cardOf(engine.state, 'd0-bear');
     run(ids[0], { type: 'move', cards: [bear], to: { zone: 'battlefield', controller: ids[0] } });
@@ -589,11 +651,31 @@ describe('summoning-sickness tilt', () => {
     run(ids[0], { type: 'sick', cards: [bear], sick: true });
     expect(mirror().cards[bear].sick).to.equal(true);
     run(ids[0], { type: 'tap', cards: [bear], tapped: true });
-    run(ids[0], { type: 'untapAll' });
-    run(ids[0], { type: 'passTurn' });
-    run(ids[1], { type: 'passTurn' });
-    expect(engine.state.cards[bear]).to.include({ tapped: false, sick: true });
+    run(ids[0], { type: 'tap', cards: [bear], tapped: false });
+    expect(engine.state.cards[bear].sick).to.equal(true);
     run(ids[0], { type: 'sick', cards: [bear], sick: false });
+    expect(engine.state.cards[bear].sick).to.equal(false);
+  });
+
+  it("straightens at the start of its controller's turn, not anyone else's", () => {
+    const { engine, run, ids, mirror } = playing(2);
+    const bear = cardOf(engine.state, 'd0-bear');
+    run(ids[0], { type: 'move', cards: [bear], to: { zone: 'battlefield', controller: ids[0] } });
+    run(ids[0], { type: 'sick', cards: [bear], sick: true });
+    // pass until it is the other player's turn: the bear stays tilted
+    while (engine.state.turn.active !== ids[1]) run(engine.state.turn.active!, { type: 'passTurn' });
+    expect(engine.state.cards[bear].sick).to.equal(true);
+    run(ids[1], { type: 'passTurn' });
+    expect(engine.state.turn.active).to.equal(ids[0]);
+    expect(mirror().cards[bear]).to.include({ tapped: false, sick: false });
+  });
+
+  it('straightens with Untap all', () => {
+    const { engine, run, ids } = playing(2);
+    const bear = cardOf(engine.state, 'd0-bear');
+    run(ids[0], { type: 'move', cards: [bear], to: { zone: 'battlefield', controller: ids[0] } });
+    run(ids[0], { type: 'sick', cards: [bear], sick: true });
+    run(ids[0], { type: 'untapAll' });
     expect(engine.state.cards[bear].sick).to.equal(false);
   });
 

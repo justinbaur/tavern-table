@@ -6,6 +6,7 @@ import { TokenPanel } from './ui/TokenPanel';
 import { Table } from './ui/Table';
 import { DiceOverlay, RollWatcher } from './ui/Dice';
 import { SettingsPanel } from './ui/Settings';
+import { TableFlipBanner, TableFlipWatcher, TurnSoundWatcher } from './ui/TableFlip';
 import { useHotkeys } from './ui/hotkeys';
 
 export function App() {
@@ -45,22 +46,26 @@ function Connecting({ status, message }: { status: string; message: string | nul
 
 function GameScreen() {
   useHotkeys();
+  const flipping = useStore((s) => !!s.flipFx);
   return (
     <div className="game">
       <TopBar />
       <div className="game-main">
-        <div className="table-wrap">
+        <div className={`table-wrap${flipping ? ' shaking' : ''}`}>
           <Table />
           <HandBar />
           <PlanarPanel />
           <ZoneViewer />
           <DiceOverlay />
+          <TableFlipBanner />
           <Preview />
         </div>
         <TokenPanel />
         <LogPanel />
       </div>
       <RollWatcher />
+      <TableFlipWatcher />
+      <TurnSoundWatcher />
       <DragLayer />
       <HelpOverlay />
     </div>

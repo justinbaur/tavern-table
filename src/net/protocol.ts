@@ -5,11 +5,13 @@
 import type { DataConnection } from 'peerjs';
 import type { Action, ActionEnvelope } from '../game/actions';
 import type { GameState, PlayerId } from '../game/types';
+import type { NetLink } from './latency';
 
 export type ClientMsg =
   | { t: 'hello'; clientId: string; name: string }
   | { t: 'intent'; action: Action }
-  | { t: 'resync' };
+  | { t: 'resync' }
+  | { t: 'pong'; id: number };
 
 export type HostMsg =
   | { t: 'welcome'; you: PlayerId; state: GameState; online: PlayerId[] }
@@ -17,7 +19,11 @@ export type HostMsg =
   | { t: 'snapshot'; state: GameState }
   | { t: 'presence'; online: PlayerId[] }
   | { t: 'error'; message: string }
-  | { t: 'reject'; message: string };
+  | { t: 'reject'; message: string }
+  /** Latency probe: echo the id back as a pong. */
+  | { t: 'ping'; id: number }
+  /** Every guest's link to the host, keyed by player. */
+  | { t: 'net'; links: Record<PlayerId, NetLink> };
 
 export const PEER_PREFIX = 'tavern-table-v1-';
 const CHUNK = 16_000;

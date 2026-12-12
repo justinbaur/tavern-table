@@ -161,6 +161,38 @@ kbd {
   background: #5fcf6f;
   box-shadow: 0 0 6px #5fcf6f;
 }
+/* link quality to the host (see NetDot.tsx); 'good' and 'host' keep the green */
+.presence.on.q-slow {
+  background: #e8b14a;
+  box-shadow: 0 0 6px #e8b14a;
+}
+.presence.on.q-bad {
+  background: #e0573f;
+  box-shadow: 0 0 6px #e0573f;
+  animation: net-blink 1.2s steps(2, jump-none) infinite;
+}
+@keyframes net-blink {
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .presence.on.q-bad {
+    animation: none;
+  }
+}
+.net-ms {
+  font-size: 15px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  margin-top: -2px;
+}
+.net-ms.q-slow {
+  color: #e8b14a;
+}
+.net-ms.q-bad {
+  color: #e0573f;
+}
 
 /* ------------------------------------------------------------ home / lobby */
 
@@ -1662,6 +1694,14 @@ body.dragging * {
   padding: 3px 8px;
   line-height: 1.35;
 }
+.log-time {
+  float: right;
+  margin-left: 8px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
 .log-entry.system {
   border-left-color: var(--accent);
   color: var(--accent);
@@ -1993,4 +2033,274 @@ body.dragging * {
 .topbar button.on {
   border-color: var(--accent);
   color: var(--accent);
+}
+
+/* ------------------------------------------------------------ table flip (╯°□°)╯︵ ┻━┻ */
+
+.table-wrap {
+  perspective: 1400px;
+}
+.table-viewport.flipping {
+  transform-origin: 50% 100%;
+  animation: table-flip 3.2s cubic-bezier(0.3, 0.6, 0.3, 1) both;
+  pointer-events: none;
+}
+@keyframes table-flip {
+  0% {
+    transform: none;
+  }
+  6% {
+    /* fingers under the edge… */
+    transform: rotateX(12deg) translateY(14px) scale(1.02);
+  }
+  13% {
+    /* …and HEAVE */
+    transform: rotateX(-40deg) translateY(-90px) rotateZ(-6deg);
+  }
+  28% {
+    transform: rotateX(-150deg) translateY(-420px) rotateZ(16deg) scale(0.85);
+  }
+  40% {
+    transform: rotateX(-250deg) translateY(-640px) rotateZ(28deg) scale(0.7);
+    opacity: 0.9;
+  }
+  50% {
+    transform: rotateX(-320deg) translateY(-780px) rotateZ(34deg) scale(0.6);
+    opacity: 0;
+  }
+  68% {
+    /* off in a corner somewhere… until someone sheepishly sets it back */
+    opacity: 0;
+    transform: translateY(-80px) scale(1.04);
+  }
+  78% {
+    opacity: 1;
+    transform: translateY(24px) scale(1);
+  }
+  84% {
+    transform: translateY(-10px) rotateZ(0.6deg);
+  }
+  90% {
+    transform: translateY(4px) rotateZ(-0.3deg);
+  }
+  100% {
+    transform: none;
+  }
+}
+/* the whole room jolts: once on the heave, once when it slams back down */
+.table-wrap.shaking {
+  animation: flip-shake 3.2s linear both;
+}
+@keyframes flip-shake {
+  0%,
+  4% {
+    transform: none;
+  }
+  6% {
+    transform: translate(-10px, 6px) rotate(-0.6deg);
+  }
+  8% {
+    transform: translate(12px, -8px) rotate(0.7deg);
+  }
+  10% {
+    transform: translate(-8px, 4px) rotate(-0.4deg);
+  }
+  12% {
+    transform: translate(5px, -2px);
+  }
+  14%,
+  77% {
+    transform: none;
+  }
+  79% {
+    transform: translate(0, 14px);
+  }
+  81% {
+    transform: translate(-7px, -6px) rotate(-0.4deg);
+  }
+  83% {
+    transform: translate(6px, 3px) rotate(0.3deg);
+  }
+  86% {
+    transform: translate(-2px, -1px);
+  }
+  88%,
+  100% {
+    transform: none;
+  }
+}
+.flip-debris {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 47;
+  perspective: 600px;
+}
+.debris {
+  position: absolute;
+  left: 0;
+  top: 0;
+  opacity: 0;
+  will-change: transform;
+  filter: drop-shadow(0 8px 10px rgba(0, 0, 0, 0.5));
+}
+.debris-card {
+  border-radius: 5px;
+  overflow: hidden;
+}
+.flip-btn {
+  font-weight: 800;
+  letter-spacing: -1px;
+}
+.flip-btn:hover {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+.flip-banner {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  pointer-events: none;
+  z-index: 46;
+  animation: flip-banner 3.2s ease both;
+}
+.flip-face {
+  font-size: 84px;
+  font-weight: 800;
+  color: #fff4dc;
+  text-shadow: 0 4px 24px rgba(0, 0, 0, 0.8);
+  white-space: nowrap;
+}
+.flip-who {
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: 24px;
+  font-weight: 700;
+  color: var(--accent);
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.8);
+}
+@keyframes flip-banner {
+  0% {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  15% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+  25% {
+    transform: scale(1);
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* keep the joke, skip the motion */
+  .table-wrap.shaking,
+  .table-viewport.flipping {
+    animation: none;
+  }
+}
+
+.sound-previews {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: -4px 0 0 44px;
+}
+
+/* scry / surveil / look: top and bottom of the library as separate, labelled groups */
+.viewer-split {
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 0;
+}
+.lib-group h4 {
+  margin: 10px 14px 0;
+  font-size: 13px;
+  color: var(--accent);
+}
+.lib-group h4 .muted {
+  font-weight: normal;
+  font-size: 12px;
+}
+.lib-group .viewer-cards {
+  overflow: visible;
+  min-height: 60px;
+}
+.lib-bottom {
+  margin-top: 4px;
+  border-top: 2px dashed var(--line);
+  background: rgba(0, 0, 0, 0.18);
+}
+.lib-bottom .viewer-card .card {
+  opacity: 0.9;
+}
+.viewer-badge {
+  position: absolute;
+  top: -6px;
+  left: -6px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 11px;
+  background: var(--accent);
+  color: #1c1713;
+  font-weight: 700;
+  font-size: 12px;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+  z-index: 2;
+}
+
+/* your turn opened on the draw step: the chip is the draw button */
+.topbar .steps button.step-draw {
+  margin: 0;
+  border: none;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  animation: draw-nudge 1.6s ease-in-out infinite;
+}
+@keyframes draw-nudge {
+  50% {
+    box-shadow: 0 0 0 4px rgba(232, 177, 74, 0.35);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .topbar .steps button.step-draw {
+    animation: none;
+  }
+}
+.players .net-ms {
+  font-size: 12px;
+  margin-left: 6px;
+}
+/* connection dot and ping inside a top-bar seat */
+.seat {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.seat .presence {
+  width: 8px;
+  height: 8px;
+}
+.seat .net-ms {
+  font-size: 11px;
+  margin: 0;
+  font-weight: normal;
 }

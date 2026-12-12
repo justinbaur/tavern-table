@@ -67,6 +67,8 @@ export interface Prefs {
   showLog: boolean;
   /** Turn the far row of mats 180° so they face their owners across the table. */
   acrossTable: boolean;
+  /** Play sound effects (e.g. a chime when the turn passes). */
+  sounds: boolean;
   /** Game settings for new tables you host. */
   gameDefaults: Settings;
 }
@@ -78,6 +80,7 @@ const DEFAULT_PREFS: Prefs = {
   lastRoom: null,
   showLog: true,
   acrossTable: false,
+  sounds: true,
   gameDefaults: DEFAULT_SETTINGS,
 };
 

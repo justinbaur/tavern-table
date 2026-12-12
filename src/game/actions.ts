@@ -70,6 +70,8 @@ export type Action =
   | { type: 'planarRoll'; result?: 'blank' | 'chaos' | 'planeswalk' }
   | { type: 'planeswalk' }
   | { type: 'chat'; text: string }
+  /** (╯°□°)╯︵ ┻━┻ — an animation for everyone and a log line; the board is untouched. */
+  | { type: 'flipTable' }
   // ---- host-only meta (never reaches the reducer) ----
   | { type: 'undo' };
 

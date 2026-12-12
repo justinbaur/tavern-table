@@ -5,6 +5,7 @@
 import { produce, type Draft } from 'immer';
 import { ActionError, type Action, type ActionEnvelope, type Dest } from './actions';
 import { normalizeCounterKind } from './counters';
+import { isOut, outLabel } from './status';
 import { clampToPlay, freeSpot, MAT, rowForType } from './geometry';
 import {
   DEFAULT_SETTINGS,
@@ -17,6 +18,7 @@ import {
   MAX_PLAYERS,
   PLAYER_COLORS,
   STEPS,
+  TABLE_FLIP_COOLDOWN_MS,
   turnSteps,
   type CardId,
   type CardInstance,
@@ -65,13 +67,14 @@ export function createInitialState(hostName: string, defaults: Partial<Settings>
 
 /** Copy known, well-typed keys only: Object.assign would honour a "__proto__" key. */
 function applySettings(out: Settings, s: Partial<Settings>) {
-  const { startingLife, freeMulligan, autoDraw, upkeep } = s;
+  const { startingLife, freeMulligan, autoDraw, upkeep, tableFlip } = s;
   if (typeof startingLife === 'number' && Number.isInteger(startingLife) && startingLife >= 1 && startingLife <= 999) {
     out.startingLife = startingLife;
   }
   if (typeof freeMulligan === 'boolean') out.freeMulligan = freeMulligan;
   if (typeof autoDraw === 'boolean') out.autoDraw = autoDraw;
   if (typeof upkeep === 'boolean') out.upkeep = upkeep;
+  if (typeof tableFlip === 'boolean') out.tableFlip = tableFlip;
 }
 
 function newPlayer(id: PlayerId, seatKey: string, name: string, color: string): Player {
@@ -268,16 +271,35 @@ function assertPermutation(order: CardId[] | undefined, ids: CardId[]): CardId[]
   return order;
 }
 
+/** The next player still in the game after `from`, in seat order (players who are out are skipped). */
 function nextActive(d: D, from: PlayerId | null): PlayerId | null {
-  const alive = d.order.filter((id) => !d.players[id].conceded);
+  const alive = d.order.filter((id) => !isOut(d.players[id]));
   if (alive.length === 0) return null;
   if (!from) return alive[0];
   const start = d.order.indexOf(from);
   for (let i = 1; i <= d.order.length; i++) {
     const id = d.order[(start + i) % d.order.length];
-    if (!d.players[id].conceded) return id;
+    if (!isOut(d.players[id])) return id;
   }
   return alive[0];
+}
+
+/**
+ * Log a player going out (or coming back, e.g. a mis-click undone by hand)
+ * after a life, poison or commander-damage change, and call the winner when
+ * one player is left standing.
+ */
+function noteStanding(d: D, p: Draft<Player>, wasOut: boolean, t: number) {
+  if (d.phase !== 'playing') return;
+  const now = isOut(p);
+  if (now === wasOut) return;
+  if (!now) {
+    log(d, null, t, `${p.name} is back in the game`, { kind: 'system' });
+    return;
+  }
+  log(d, null, t, `${p.name} is ${outLabel(p)}. Their turns will be skipped.`, { kind: 'system' });
+  const left = d.order.filter((id) => !isOut(d.players[id]));
+  if (d.order.length > 1 && left.length === 1) log(d, null, t, `🏆 ${pname(d, left[0])} is the last one standing!`, { kind: 'system' });
 }
 
 function beginTurn(d: D, pid: PlayerId | null, t: number) {
@@ -287,10 +309,14 @@ function beginTurn(d: D, pid: PlayerId | null, t: number) {
   if (!pid) return;
   for (const id of d.battlefield) {
     const c = d.cards[id];
-    if (c.controller === pid) c.tapped = false;
+    if (c.controller === pid) {
+      c.tapped = false;
+      c.sick = false; // the 45° summoning-sick tilt straightens with the untap, like a tapped card
+    }
   }
   log(d, null, t, `Turn ${d.turn.number}: ${pname(d, pid)}`, { kind: 'system' });
-  enterStep(d, d.settings.upkeep ? 'upkeep' : 'draw', t);
+  // without an upkeep the turn opens on the draw step, and the player draws by hand
+  enterStep(d, d.settings.upkeep ? 'upkeep' : 'draw', t, false);
 }
 
 /** The step after the current one, skipping steps the settings turn off. */
@@ -302,13 +328,14 @@ function stepAfter(d: D): Step | null {
   return null;
 }
 
-function enterStep(d: D, step: Step, t: number) {
+/** `autoDraw` false: arrive in the draw step without drawing (a turn that starts there). */
+function enterStep(d: D, step: Step, t: number, autoDraw = true) {
   d.turn.step = step;
   if (step !== 'draw' || !d.turn.active) return;
   // the starting player skips their first draw in a 2-player game
   const skip = d.turn.number === 1 && d.order.length === 2;
   if (skip) d.turn.step = 'main1';
-  else if (d.settings.autoDraw) {
+  else if (autoDraw && d.settings.autoDraw) {
     const n = drawCards(d, d.turn.active, 1);
     log(d, d.turn.active, t, `${pname(d, d.turn.active)} draws ${cardsPhrase(n)} for the turn`);
     d.turn.step = 'main1';
@@ -471,7 +498,7 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
         for (const id of d.order) d.players[id].life = d.settings.startingLife;
         return;
       }
-      const label = { upkeep: 'the upkeep step' };
+      const label = { upkeep: 'the upkeep step', tableFlip: 'table flips' };
       for (const k of MID_GAME_SETTINGS) {
         if (d.settings[k] !== before[k]) {
           log(d, actor, t, `${pname(d, actor)} turned ${label[k]} ${d.settings[k] ? 'on' : 'off'}`, { kind: 'system' });
@@ -682,7 +709,10 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
       const p = me();
       for (const id of d.battlefield) {
         const c = d.cards[id];
-        if (c.controller === p.id) c.tapped = false;
+        if (c.controller === p.id) {
+          c.tapped = false;
+          c.sick = false;
+        }
       }
       log(d, actor, t, `${p.name} untaps all their permanents`);
       return;
@@ -844,35 +874,46 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
       const last = d.log[d.log.length - 1];
       const key = `life:${p.id}`;
       const base = last?.key === key && last.actor === actor && t - last.t < COALESCE_MS ? (last.base ?? p.life) : p.life;
+      const wasOut = isOut(p);
       p.life += a.delta;
       log(d, actor, t, `${p.name}'s life: ${base} → ${p.life}`, { key, base });
+      noteStanding(d, p, wasOut, t);
       return;
     }
     case 'playerCounter': {
       const p = player(d, a.player);
+      const wasOut = isOut(p);
       const next = Math.max(0, (own(p.counters, a.kind) ?? 0) + a.delta);
       if (next === 0) delete p.counters[a.kind];
       else p.counters[a.kind] = next;
       log(d, actor, t, `${p.name}'s ${a.kind}: ${next}`, { key: `pc:${p.id}:${a.kind}` });
+      noteStanding(d, p, wasOut, t);
       return;
     }
     case 'cmdDamage': {
       const p = player(d, a.player);
       const src = player(d, a.source);
       const prev = own(p.cmdDamage, src.id) ?? 0;
+      const wasOut = isOut(p);
       const next = Math.max(0, prev + a.delta);
       p.cmdDamage[src.id] = next;
       p.life -= next - prev;
       log(d, actor, t, `${p.name} has taken ${next} commander damage from ${src.name} (life ${p.life})`, {
         key: `cmd:${p.id}:${src.id}`,
       });
+      noteStanding(d, p, wasOut, t);
       return;
     }
     case 'concede': {
       const p = me();
       if (p.conceded) return;
+      const wasOut = isOut(p);
       p.conceded = true;
       log(d, null, t, `${p.name} has conceded`, { kind: 'system' });
+      if (!wasOut && d.phase === 'playing') {
+        const left = d.order.filter((id) => !isOut(d.players[id]));
+        if (d.order.length > 1 && left.length === 1) log(d, null, t, `🏆 ${pname(d, left[0])} is the last one standing!`, { kind: 'system' });
+      }
       if (d.phase === 'mulligan') maybeFinishMulligans(d, t);
       else if (d.turn.active === p.id) beginTurn(d, nextActive(d, p.id), t);
       return;
@@ -926,6 +967,15 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
     }
     case 'planeswalk': {
       planeswalk(d, actor, t);
+      return;
+    }
+    case 'flipTable': {
+      if (!d.settings.tableFlip) fail('Table flips are turned off at this table');
+      if (d.phase === 'lobby') fail('There is no table to flip yet');
+      // t comes from the envelope, so the cooldown is the same on every peer
+      const last = d.log.findLast((l) => l.fx === 'tableFlip');
+      if (last && t - last.t < TABLE_FLIP_COOLDOWN_MS) fail('The table is still settling…');
+      log(d, actor, t, `${pname(d, actor)} flips the table! (╯°□°)╯︵ ┻━┻`, { kind: 'system', fx: 'tableFlip' });
       return;
     }
     case 'chat': {

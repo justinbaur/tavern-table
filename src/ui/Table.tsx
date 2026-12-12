@@ -20,6 +20,7 @@ export function Table() {
   const me = useStore((s) => s.me);
   const acrossTable = useStore((s) => s.acrossTable);
   const focusRequest = useStore((s) => s.focusRequest);
+  const flipping = useStore((s) => s.flipFx?.id ?? null);
   const rects = useMemo(() => areaRects(order, me, acrossTable), [order, me, acrossTable]);
   const [box, setBox] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const spaceDown = useRef(false);
@@ -175,7 +176,7 @@ export function Table() {
     <div
       id="table-viewport"
       ref={ref}
-      className="table-viewport"
+      className={`table-viewport${flipping !== null ? ' flipping' : ''}`}
       style={{
         // the plank texture pans and scales with the table
         ['--wx' as string]: `${camera.x}px`,

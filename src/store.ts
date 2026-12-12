@@ -8,6 +8,7 @@ import { cryptoRng } from './game/resolve';
 import type { CardId, GameState, PileZone, PlayerId } from './game/types';
 import { NetClient, NetHost, type NetStatus } from './net/peer';
 import { newRoomCode } from './net/protocol';
+import type { NetLink } from './net/latency';
 import { clientId, loadPrefs, saveGame, savePrefs } from './storage';
 
 export type ViewerMode = 'view' | 'scry' | 'surveil' | 'search' | 'look';
@@ -65,6 +66,10 @@ interface Store {
   me: PlayerId | null;
   game: GameState | null;
   online: PlayerId[];
+  /** Each guest's link to the host (the host's own seat has none). */
+  net: Record<PlayerId, NetLink>;
+  /** Client only: nothing heard from the host for a while. */
+  hostSilent: boolean;
   toasts: Toast[];
 
   camera: Camera;
@@ -79,8 +84,11 @@ interface Store {
   snap: boolean;
   showLog: boolean;
   acrossTable: boolean;
+  sounds: boolean;
   showHelp: boolean;
   showSettings: boolean;
+  /** A table flip playing right now (see ui/TableFlip.tsx). */
+  flipFx: { by: PlayerId | null; id: number } | null;
   focusRequest: { player: PlayerId | 'all'; n: number } | null;
 
   hostGame(name: string, resume?: { code: string; state: GameState }): void;
@@ -113,6 +121,8 @@ export const useStore = create<Store>((set, get) => {
     me: null,
     game: null,
     online: [],
+    net: {},
+    hostSilent: false,
     toasts: [],
 
     camera: { x: 0, y: 0, zoom: 0.5 },
@@ -126,8 +136,10 @@ export const useStore = create<Store>((set, get) => {
     snap: prefs.snap,
     showLog: prefs.showLog,
     acrossTable: prefs.acrossTable,
+    sounds: prefs.sounds,
     showHelp: false,
     showSettings: false,
+    flipFx: null,
     focusRequest: null,
 
     hostGame(name, resume) {
@@ -143,6 +155,7 @@ export const useStore = create<Store>((set, get) => {
         },
         onStatus: (status, msg) => set({ status, statusMsg: msg ?? null }),
         onPresence: (online) => set({ online }),
+        onNet: (net) => set({ net }),
         onError: (m) => get().toast(m),
       });
       set({ role: 'host', code, me: fixed.hostId, game: fixed, online: [fixed.hostId], selection: [] });
@@ -176,6 +189,8 @@ export const useStore = create<Store>((set, get) => {
         },
         onSnapshot: (state) => set({ game: state }),
         onPresence: (online) => set({ online }),
+        onNet: (net) => set({ net }),
+        onHostSilent: (hostSilent) => set({ hostSilent }),
         onStatus: (status, msg) => set({ status, statusMsg: msg ?? null }),
         onError: (m) => get().toast(m),
         onRejected: (m) => {
@@ -192,7 +207,7 @@ export const useStore = create<Store>((set, get) => {
       host?.close();
       client?.close();
       host = client = null;
-      set({ role: 'none', code: null, game: null, me: null, status: 'closed', statusMsg: null, viewer: null, menu: null });
+      set({ role: 'none', code: null, game: null, me: null, net: {}, hostSilent: false, status: 'closed', statusMsg: null, viewer: null, menu: null });
     },
 
     dispatch(action) {
@@ -208,9 +223,9 @@ export const useStore = create<Store>((set, get) => {
 
     set(partial) {
       set(partial);
-      if ('snap' in partial || 'showLog' in partial || 'acrossTable' in partial) {
-        const { snap, showLog, acrossTable } = get();
-        savePrefs({ snap, showLog, acrossTable });
+      if ('snap' in partial || 'showLog' in partial || 'acrossTable' in partial || 'sounds' in partial) {
+        const { snap, showLog, acrossTable, sounds } = get();
+        savePrefs({ snap, showLog, acrossTable, sounds });
       }
     },
 

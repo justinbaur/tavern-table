@@ -6,6 +6,7 @@ import { normalizeCode } from '../net/protocol';
 import { deleteSave, listDecks, listSaves, loadGame, loadPrefs, savePrefs, setClientId, type SavedDeck } from '../storage';
 import { dispatch, useStore } from '../store';
 import { DeckManager, deckSummary } from './DeckManager';
+import { NetDot, NetLabel } from './NetDot';
 
 export function Home() {
   const prefs = loadPrefs();
@@ -105,7 +106,6 @@ export function Room() {
   const game = useStore((s) => s.game!);
   const me = useStore((s) => s.me);
   const code = useStore((s) => s.code);
-  const online = useStore((s) => s.online);
   const leave = useStore((s) => s.leave);
   const isHost = me === game.hostId;
   const [deckId, setDeckId] = useState<string | null>(loadPrefs().deckId);
@@ -162,10 +162,10 @@ export function Room() {
               const sum = deck ? deckSummary(deck) : null;
               return (
                 <li key={pid} style={{ ['--pc' as string]: p.color }}>
-                  <span className={`presence${online.includes(pid) ? ' on' : ''}`} />
+                  <NetDot pid={pid} />
                   <span className="pname">
                     {pid === me ? <NameEdit name={p.name} /> : p.name}
-                    {pid === game.hostId && <span className="tag">host</span>}
+                    {pid === game.hostId ? <span className="tag">host</span> : <NetLabel pid={pid} />}
                   </span>
                   <span className={`muted${deck ? '' : ' warn'}`}>
                     {deck ? `${deck.name}${sum?.commanders.length ? ` — ${sum.commanders.join(' & ')}` : ''}` : 'choosing a deck…'}
@@ -212,7 +212,7 @@ export function Room() {
                 checked={game.settings.autoDraw}
                 onChange={(e) => dispatch({ type: 'settings', settings: { autoDraw: e.target.checked } })}
               />
-              Draw automatically in the draw step
+              Draw automatically after the upkeep step
             </label>
             <label className="check">
               <input
@@ -222,6 +222,15 @@ export function Room() {
                 onChange={(e) => dispatch({ type: 'settings', settings: { upkeep: e.target.checked } })}
               />
               Stop in the upkeep step
+            </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                disabled={!isHost}
+                checked={game.settings.tableFlip}
+                onChange={(e) => dispatch({ type: 'settings', settings: { tableFlip: e.target.checked } })}
+              />
+              Allow table flips (╯°□°)╯︵ ┻━┻
             </label>
           </div>
 

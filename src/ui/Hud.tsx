@@ -5,14 +5,16 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { MAX_DICE, MAX_HAND, STEP_LABELS, turnSteps, type CardId } from '../game/types';
 import { largeImage } from '../deck/scryfall';
+import { isOut } from '../game/status';
 import { safeImage } from '../game/validate';
 import { dispatch, useStore, type MenuItem } from '../store';
 import { CardBack, CardFace } from './CardFace';
 import { beginCardPointer, useDrag } from './drag';
 import { cardMenu, showMenu } from './menus';
-import { askNumber, canSee, cardOps, turnOps } from './ops';
+import { askNumber, canSee, cardOps, libraryOps, turnOps } from './ops';
 
 const DICE = [4, 6, 8, 10, 12, 20];
+import { NetDot, NetLabel } from './NetDot';
 import { hoverCard, useClearHoverOnUnmount } from './PlayerArea';
 
 // ------------------------------------------------------------------ top bar
@@ -27,11 +29,14 @@ export function TopBar() {
   const order = useStore(useShallow((s) => s.game!.order));
   const players = useStore((s) => s.game!.players);
   const me = useStore((s) => s.me);
+  const hostId = useStore((s) => s.game!.hostId);
   const snap = useStore((s) => s.snap);
   const showLog = useStore((s) => s.showLog);
+  const sounds = useStore((s) => s.sounds);
   const hasPlanar = useStore((s) => s.game!.planar.deck.length > 0 || !!s.game!.planar.active);
   const set = useStore((s) => s.set);
   const tokensOpen = useStore((s) => !!s.tokenPanel);
+  const canFlip = useStore((s) => s.game!.settings.tableFlip && s.game!.phase !== 'lobby');
   const [copied, setCopied] = useState(false);
 
   const copy = () => {
@@ -70,6 +75,7 @@ export function TopBar() {
     showMenu(e, [
       { label: `${snap ? '✓ ' : ''}Snap to grid`, onClick: () => set({ snap: !snap }) },
       { label: `${showLog ? '✓ ' : ''}Show log`, hint: 'L', onClick: () => set({ showLog: !showLog }) },
+      { label: `${sounds ? '✓ ' : ''}Sound effects`, onClick: () => set({ sounds: !sounds }) },
       { label: 'Settings…', onClick: () => set({ showSettings: true }) },
       { label: 'Keyboard shortcuts', hint: '?', onClick: () => set({ showHelp: true }) },
       { divider: true, label: '' },
@@ -90,24 +96,33 @@ export function TopBar() {
         {order.map((pid) => (
           <button
             key={pid}
-            className={`seat${turn.active === pid ? ' active' : ''}${players[pid].conceded ? ' out' : ''}`}
+            className={`seat${turn.active === pid ? ' active' : ''}${isOut(players[pid]) ? ' out' : ''}`}
             style={{ ['--pc' as string]: players[pid].color }}
             onClick={() => useStore.getState().focus(pid)}
             title="Jump to this player's area"
           >
+            {order.length > 1 && <NetDot pid={pid} />}
             {players[pid].name}
             {pid === me && <small> (you)</small>}
+            {order.length > 1 && pid !== hostId && <NetLabel pid={pid} />}
           </button>
         ))}
       </nav>
       {phase === 'playing' && (
         <div className="steps">
           <span className="turn-num">T{turn.number}</span>
-          {turnSteps({ upkeep }).map((s) => (
-            <span key={s} className={`step${turn.step === s ? ' on' : ''}`}>
-              {STEP_LABELS[s]}
-            </span>
-          ))}
+          {turnSteps({ upkeep }).map((s) =>
+            // your draw step waits for you: the chip draws your card
+            s === 'draw' && turn.step === 'draw' && isMyTurn ? (
+              <button key={s} className="step on step-draw" onClick={() => libraryOps.draw(1)} title="Draw a card for the turn">
+                Draw ▸
+              </button>
+            ) : (
+              <span key={s} className={`step${turn.step === s ? ' on' : ''}`}>
+                {STEP_LABELS[s]}
+              </span>
+            ),
+          )}
           <button className={isMyTurn ? 'primary' : ''} onClick={turnOps.next} title="Next step (N)">
             Next ›
           </button>
@@ -128,6 +143,11 @@ export function TopBar() {
       >
         Tokens
       </button>
+      {canFlip && (
+        <button className="flip-btn" onClick={() => dispatch({ type: 'flipTable' })} title="Flip the table (╯°□°)╯︵ ┻━┻">
+          ┻━┻
+        </button>
+      )}
       <button onClick={diceMenu} title="Dice, coin, planar die">
         🎲
       </button>

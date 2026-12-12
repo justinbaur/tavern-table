@@ -201,6 +201,7 @@ function settings(v: unknown): Partial<Settings> {
   if (s.freeMulligan !== undefined) out.freeMulligan = bool(s.freeMulligan, 'settings');
   if (s.autoDraw !== undefined) out.autoDraw = bool(s.autoDraw, 'settings');
   if (s.upkeep !== undefined) out.upkeep = bool(s.upkeep, 'settings');
+  if (s.tableFlip !== undefined) out.tableFlip = bool(s.tableFlip, 'settings');
   return out;
 }
 
@@ -236,6 +237,7 @@ export function validateIntent(raw: unknown, actor: string | null): Action {
     case 'concede':
     case 'nextStep':
     case 'passTurn':
+    case 'flipTable':
     case 'coin':
     case 'planarRoll':
     case 'planeswalk':

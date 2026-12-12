@@ -135,7 +135,7 @@ export function Die({ sides, value, color, size }: { sides: number; value: numbe
   );
 }
 
-function Coin({ face, size }: { face: 'heads' | 'tails'; size: number }) {
+export function Coin({ face, size }: { face: 'heads' | 'tails'; size: number }) {
   return (
     <svg viewBox="0 0 100 100" width={size} height={size} className="die-svg">
       <defs>

@@ -89,4 +89,4 @@ export function prepareResume(state: GameState): GameState {
 
 // Log-only actions: they change nothing undo could restore, and skipping them
 // means someone else's chat or dice roll doesn't block your undo.
-const NOT_UNDOABLE = new Set<Action['type']>(['roll', 'coin', 'chat', 'peek', 'reveal', 'revealHand']);
+const NOT_UNDOABLE = new Set<Action['type']>(['roll', 'coin', 'chat', 'peek', 'reveal', 'revealHand', 'flipTable']);

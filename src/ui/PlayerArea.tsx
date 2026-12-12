@@ -1,7 +1,9 @@
 import { memo, useEffect } from 'react';
+import { NetDot, NetLabel } from './NetDot';
 import { useShallow } from 'zustand/react/shallow';
 import { AREA_H, AREA_W, CARD_W, MAT, ZONE_LABEL, type AreaRect, type Rect } from '../game/geometry';
 import { MAX_HAND, STEP_LABELS, turnSteps, type CardId, type GameState, type PlayerId } from '../game/types';
+import { outLabel } from '../game/status';
 import { dispatch, useStore } from '../store';
 import { CardBack, CardImage, counterBadge, ptLabel } from './CardFace';
 import { beginCardPointer, useDrag } from './drag';
@@ -201,7 +203,6 @@ const PLAYER_COUNTERS = [
 
 function LifeZone({ pid, identity }: { pid: PlayerId; identity: string }) {
   const p = useStore((s) => s.game!.players[pid]);
-  const online = useStore((s) => s.online.includes(pid));
   const others = useStore(useShallow((s) => s.game!.order.filter((id) => id !== pid)));
   const players = useStore((s) => s.game!.players);
   const life = (delta: number) => (e: React.MouseEvent) => {
@@ -224,10 +225,11 @@ function LifeZone({ pid, identity }: { pid: PlayerId; identity: string }) {
     <div className="zone life-zone no-pan" style={rectStyle(MAT.life)}>
       <ZoneLabel>Life</ZoneLabel>
       <div className="lz-name">
-        <span className={`presence${online ? ' on' : ''}`} title={online ? 'Connected' : 'Disconnected'} />
+        <NetDot pid={pid} />
         <span className="name">{p.name}</span>
       </div>
-      {p.conceded && <div className="tag lz-conceded">conceded</div>}
+      <NetLabel pid={pid} />
+      {outLabel(p) && <div className="tag lz-conceded">{outLabel(p)}</div>}
       <div className="lz-life">
         <button onClick={life(-1)} title="−1 (shift: −5)">
           −

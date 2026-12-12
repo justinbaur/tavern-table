@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { CardId } from '../game/types';
-import { dispatch, useStore } from '../store';
+import { dispatch, useStore, type ViewerMode } from '../store';
 import { CardBack, CardFace } from './CardFace';
 import { beginCardPointer, useDrag } from './drag';
 import { cardMenu, showMenu } from './menus';
@@ -54,21 +54,14 @@ export function ZoneViewer() {
         ? `${whose} library`
         : `top ${v.n} of ${whose} library`;
   const isLib = v.zone === 'library';
+  const split = isLib && (v.mode === 'scry' || v.mode === 'surveil' || v.mode === 'look');
 
   const quick = (id: CardId): { label: string; run: () => void }[] => {
     if (v.owner !== me) return []; // another player's graveyard or exile: view only
-    const top = { label: '↑ Top', run: () => cardOps.toZone([id], 'library', 'top') };
-    const bottom = { label: '↓ Bottom', run: () => cardOps.toZone([id], 'library', 'bottom') };
     const gy = { label: 'Graveyard', run: () => cardOps.toZone([id], 'graveyard') };
     const hand = { label: 'Hand', run: () => cardOps.toZone([id], 'hand') };
     const field = { label: 'Battlefield', run: () => cardOps.toBattlefield([id]) };
     switch (v.mode) {
-      case 'scry':
-        return [top, bottom];
-      case 'surveil':
-        return [top, gy];
-      case 'look':
-        return [top, bottom, hand];
       case 'search':
         return [hand, field, gy];
       default:
@@ -100,20 +93,93 @@ export function ZoneViewer() {
         )}
         <button onClick={close}>{v.mode === 'view' || v.mode === 'search' ? 'Close' : 'Done'}</button>
       </header>
-      {(v.mode === 'scry' || v.mode === 'surveil') && (
-        <p className="hint">Left is the top of your library. "↑ Top" puts a card on top, so click them in reverse order to arrange.</p>
+      {split ? (
+        <SplitLibrary owner={v.owner} ids={ids} mine={v.owner === me} mode={v.mode} />
+      ) : (
+        <div className="viewer-cards">
+          {shown.map((id) => (
+            <ViewerCard key={id} id={id} hidden={!isLib && !canSee(useStore.getState().game!, id, me)} actions={quick(id)} />
+          ))}
+          {shown.length === 0 && <div className="muted pad">No cards</div>}
+        </div>
       )}
-      <div className="viewer-cards">
-        {shown.map((id) => (
-          <ViewerCard key={id} id={id} hidden={!isLib && !canSee(useStore.getState().game!, id, me)} actions={quick(id)} />
-        ))}
-        {shown.length === 0 && <div className="muted pad">No cards</div>}
-      </div>
     </div>
   );
 }
 
-function ViewerCard({ id, hidden, actions }: { id: CardId; hidden: boolean; actions: { label: string; run: () => void }[] }) {
+/**
+ * Scry / surveil / look: the viewed cards split by where they now sit in the library.
+ * Cards still in an unbroken run from the top are "on top" (in draw order); the rest have
+ * been sent to the bottom. Cards sent to the graveyard or hand drop out of the library.
+ */
+function SplitLibrary({ owner, ids, mine, mode }: { owner: string; ids: CardId[]; mine: boolean; mode: ViewerMode }) {
+  const library = useStore(useShallow((s) => s.game!.players[owner]?.zones.library ?? []));
+  const viewed = new Set(ids);
+  let run = 0;
+  while (run < library.length && viewed.has(library[run])) run++;
+  const top = library.slice(0, run);
+  const bottom = ids.filter((id) => !top.includes(id));
+  // with nothing else in the library, top and bottom are the same pile
+  const wholeLibrary = run === library.length;
+
+  const toBottom = { label: '↓ Bottom', run: (id: CardId) => cardOps.toZone([id], 'library', 'bottom') };
+  const toGy = { label: 'Graveyard', run: (id: CardId) => cardOps.toZone([id], 'graveyard') };
+  const toHand = { label: 'Hand', run: (id: CardId) => cardOps.toZone([id], 'hand') };
+  const away = mode === 'surveil' ? toGy : toBottom;
+
+  const topActions = (id: CardId, i: number) => {
+    if (!mine) return [];
+    const acts: ViewerAction[] = [];
+    if (i > 0) acts.push({ label: '◀', title: 'Draw this one sooner', run: () => cardOps.toZone([id], 'library', i - 1) });
+    if (i < top.length - 1) acts.push({ label: '▶', title: 'Draw this one later', run: () => cardOps.toZone([id], 'library', i + 1) });
+    acts.push({ label: away.label, run: () => away.run(id) });
+    if (mode === 'look') acts.push({ label: toHand.label, run: () => toHand.run(id) });
+    return acts;
+  };
+  const bottomActions = (id: CardId) => {
+    if (!mine) return [];
+    const acts: ViewerAction[] = [{ label: '↑ Back on top', run: () => cardOps.toZone([id], 'library', 'top') }];
+    if (mode === 'look') acts.push({ label: toHand.label, run: () => toHand.run(id) });
+    return acts;
+  };
+
+  return (
+    <div className="viewer-split">
+      <section className="lib-group lib-top">
+        <h4>
+          Top of library <span className="muted">· leftmost is drawn next</span>
+        </h4>
+        <div className="viewer-cards">
+          {top.map((id, i) => (
+            <ViewerCard key={id} id={id} hidden={false} badge={`${i + 1}`} actions={topActions(id, i)} />
+          ))}
+          {top.length === 0 && <div className="muted pad">Nothing left on top</div>}
+        </div>
+      </section>
+      {mode !== 'surveil' && (
+        <section className="lib-group lib-bottom">
+          <h4>
+            Bottom of library <span className="muted">· rightmost is the very bottom</span>
+          </h4>
+          <div className="viewer-cards">
+            {bottom.map((id) => (
+              <ViewerCard key={id} id={id} hidden={false} actions={bottomActions(id)} />
+            ))}
+            {bottom.length === 0 && (
+              <div className="muted pad">
+                {wholeLibrary && top.length > 1 ? 'These are the only cards in the library.' : 'Nothing sent to the bottom yet'}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+
+type ViewerAction = { label: string; title?: string; run: () => void };
+
+function ViewerCard({ id, hidden, actions, badge }: { id: CardId; hidden: boolean; actions: ViewerAction[]; badge?: string }) {
   const c = useStore((s) => s.game!.cards[id]);
   const dragging = useDrag((s) => !!s.drag?.cards.includes(id));
   useClearHoverOnUnmount(id);
@@ -128,10 +194,11 @@ function ViewerCard({ id, hidden, actions }: { id: CardId; hidden: boolean; acti
         onContextMenu={(e) => showMenu(e, cardMenu(id))}
       >
         {hidden ? <CardBack /> : <CardFace defId={c.defId} />}
+        {badge && <span className="viewer-badge">{badge}</span>}
       </div>
       <div className="viewer-actions">
         {actions.map((a) => (
-          <button key={a.label} onClick={a.run}>
+          <button key={a.label} title={a.title} onClick={a.run}>
             {a.label}
           </button>
         ))}
@@ -141,6 +208,13 @@ function ViewerCard({ id, hidden, actions }: { id: CardId; hidden: boolean; acti
 }
 
 // ------------------------------------------------------------------ log
+
+const TIME_FMT = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
+
+/** When a log line happened, in the viewer's own clock format (times come from the host's clock). */
+function logTime(t: number): string {
+  return TIME_FMT.format(new Date(t));
+}
 
 export function LogPanel() {
   const show = useStore((s) => s.showLog);
@@ -179,6 +253,9 @@ export function LogPanel() {
           const actor = l.actor ? players[l.actor] : undefined;
           return (
             <div key={`${l.seq}-${i}`} className={`log-entry ${l.kind ?? 'action'}`} style={{ ['--pc' as string]: actor?.color ?? '#777' }}>
+              <time className="log-time" dateTime={new Date(l.t).toISOString()} title={new Date(l.t).toLocaleString()}>
+                {logTime(l.t)}
+              </time>
               {l.kind === 'chat' && <b>{actor?.name ?? '?'}: </b>}
               {l.text}
               {l.cards && l.cards.length > 0 && (

@@ -5,8 +5,10 @@ import { useEffect, useState } from 'react';
 import type { Settings } from '../game/types';
 import { loadPrefs, savePrefs } from '../storage';
 import { dispatch, useStore } from '../store';
+import { playTurnSound, TURN_SOUNDS, type TurnSound } from './sound';
 
 const LIFE_TOTALS = [20, 25, 30, 40];
+const FLIP_HINT = 'Adds a ┻━┻ button for when someone gets mad. Just for show: the board stays put.';
 
 export function SettingsPanel() {
   const show = useStore((s) => s.showSettings);
@@ -40,10 +42,26 @@ export function SettingsPanel() {
   );
 }
 
+const SOUND_LABELS: Record<TurnSound, string> = {
+  wood: 'Wood on wood',
+  pewter: 'Pewter clatter',
+  bung: 'Bung & spigot',
+  call: 'Barkeep',
+  knock: 'Knocks',
+};
+
+/** Play one turn sound as if it were your turn (a random one if none given). */
+function preview(sound?: TurnSound) {
+  const s = useStore.getState();
+  const name = (s.me && s.game?.players[s.me]?.name) || loadPrefs().name || 'friend';
+  playTurnSound(sound ?? TURN_SOUNDS[Math.floor(Math.random() * TURN_SOUNDS.length)], { mine: true, name });
+}
+
 function TablePrefs() {
   const acrossTable = useStore((s) => s.acrossTable);
   const snap = useStore((s) => s.snap);
   const showLog = useStore((s) => s.showLog);
+  const sounds = useStore((s) => s.sounds);
   const set = useStore((s) => s.set);
   return (
     <section>
@@ -56,6 +74,24 @@ function TablePrefs() {
       />
       <Toggle checked={snap} onChange={(v) => set({ snap: v })} label="Snap cards to the grid" />
       <Toggle checked={showLog} onChange={(v) => set({ showLog: v })} label="Show the game log" />
+      <Toggle
+        checked={sounds}
+        onChange={(v) => {
+          set({ sounds: v });
+          if (v) preview(); // so you know what to listen for
+        }}
+        label="Sound effects"
+        hint="A tavern sound when the turn passes: a slammed tankard, clanking pewter, a tapped cask, the barkeep's call or a knock on the bar. Louder when it's your turn."
+      />
+      {sounds && (
+        <div className="sound-previews">
+          {TURN_SOUNDS.map((snd) => (
+            <button key={snd} className="small" onClick={() => preview(snd)}>
+              ▶ {SOUND_LABELS[snd]}
+            </button>
+          ))}
+        </div>
+      )}
     </section>
   );
 }
@@ -64,6 +100,7 @@ function TablePrefs() {
 function LiveTable() {
   const phase = useStore((s) => s.game?.phase);
   const upkeep = useStore((s) => s.game?.settings.upkeep ?? false);
+  const tableFlip = useStore((s) => s.game?.settings.tableFlip ?? false);
   const isHost = useStore((s) => !!s.game && s.me === s.game.hostId);
   if (!phase || phase === 'lobby') return null;
   return (
@@ -75,6 +112,13 @@ function LiveTable() {
         onChange={(v) => dispatch({ type: 'settings', settings: { upkeep: v } })}
         label="Stop in the upkeep step"
         hint={isHost ? 'Applies from the next step on, for everyone.' : 'Only the host can change this.'}
+      />
+      <Toggle
+        checked={tableFlip}
+        disabled={!isHost}
+        onChange={(v) => dispatch({ type: 'settings', settings: { tableFlip: v } })}
+        label="Allow table flips (╯°□°)╯︵ ┻━┻"
+        hint={FLIP_HINT}
       />
     </section>
   );
@@ -102,7 +146,8 @@ function GameDefaults() {
         </select>
       </label>
       <Toggle checked={d.upkeep} onChange={(v) => update({ upkeep: v })} label="Stop in the upkeep step" />
-      <Toggle checked={d.autoDraw} onChange={(v) => update({ autoDraw: v })} label="Draw automatically in the draw step" />
+      <Toggle checked={d.tableFlip} onChange={(v) => update({ tableFlip: v })} label="Allow table flips (╯°□°)╯︵ ┻━┻" hint={FLIP_HINT} />
+      <Toggle checked={d.autoDraw} onChange={(v) => update({ autoDraw: v })} label="Draw automatically after the upkeep step" hint="With the upkeep step off, each turn waits in the draw step: draw from your library, or press Next to skip." />
       <Toggle checked={d.freeMulligan} onChange={(v) => update({ freeMulligan: v })} label="First mulligan is free" />
     </section>
   );

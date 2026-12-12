@@ -6,6 +6,7 @@ import Peer, { type DataConnection } from 'peerjs';
 import { ActionError, type Action, type ActionEnvelope } from '../game/actions';
 import type { HostEngine, HostResult } from '../game/host';
 import type { GameState, PlayerId } from '../game/types';
+import { HOST_SILENT_MS, LinkTracker, PING_INTERVAL_MS, readRoute, sanitizeLinks, type NetLink } from './latency';
 import { HOST_RX_LIMITS, isClientId, PEER_PREFIX, Receiver, seatKeyOf, send, type ClientMsg, type HostMsg } from './protocol';
 
 export type NetStatus = 'connecting' | 'connected' | 'reconnecting' | 'closed';
@@ -27,7 +28,11 @@ interface ConnInfo {
   tokens: number;
   refilled: number;
   warned: boolean;
+  link: LinkTracker;
 }
+
+/** Re-read each connection's route (direct or relayed) every this many pings. */
+const ROUTE_EVERY = 5;
 
 // ---------------------------------------------------------------- host
 
@@ -35,6 +40,7 @@ export interface HostCallbacks {
   onState(state: GameState): void;
   onStatus(status: NetStatus, message?: string): void;
   onPresence(online: PlayerId[]): void;
+  onNet(links: Record<PlayerId, NetLink>): void;
   onError(message: string): void;
 }
 
@@ -43,6 +49,8 @@ export class NetHost {
   private conns = new Map<DataConnection, ConnInfo>();
   private closed = false;
   private retries = 0;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private pingSeq = 0;
 
   constructor(
     readonly code: string,
@@ -77,10 +85,13 @@ export class NetHost {
       if (type === 'peer-unavailable') return;
       this.cb.onStatus(peer.open ? 'connected' : 'reconnecting', String(err.message ?? err));
     });
+    if (!this.pingTimer) this.pingTimer = setInterval(() => this.pingAll(), PING_INTERVAL_MS);
   }
 
   close() {
     this.closed = true;
+    if (this.pingTimer) clearInterval(this.pingTimer);
+    this.pingTimer = null;
     this.peer?.destroy();
     this.cb.onStatus('closed');
   }
@@ -104,7 +115,7 @@ export class NetHost {
       });
       return;
     }
-    this.conns.set(conn, { player: null, greeted: false, tokens: RATE_BURST, refilled: Date.now(), warned: false });
+    this.conns.set(conn, { player: null, greeted: false, tokens: RATE_BURST, refilled: Date.now(), warned: false, link: new LinkTracker() });
     const rx = new Receiver<ClientMsg>((msg) => this.onMessage(conn, msg), HOST_RX_LIMITS);
     conn.on('data', (data) => rx.push(data));
     setTimeout(() => {
@@ -138,7 +149,13 @@ export class NetHost {
 
   private onMessage(conn: DataConnection, msg: ClientMsg) {
     const info = this.conns.get(conn);
-    if (!info || !this.allow(info, conn)) return;
+    if (!info) return;
+    // echoes skip the rate limit (a busy guest shouldn't look laggy); unknown ids are ignored
+    if (msg.t === 'pong') {
+      info.link.pong((msg as { id?: unknown }).id, performance.now());
+      return;
+    }
+    if (!this.allow(info, conn)) return;
     switch (msg.t) {
       case 'hello': {
         if (info.greeted) return;
@@ -225,6 +242,30 @@ export class NetHost {
     const online = this.online();
     this.cb.onPresence(online);
     for (const [c, info] of this.conns) if (info.player) send(c, { t: 'presence', online });
+    this.shareNet();
+  }
+
+  /** One latency round: share what the last round measured, then ping every guest again. */
+  private pingAll() {
+    this.shareNet();
+    const id = ++this.pingSeq;
+    const now = performance.now();
+    for (const [c, info] of this.conns) {
+      if (!info.player) continue;
+      info.link.ping(id, now);
+      send(c, { t: 'ping', id });
+      if (id % ROUTE_EVERY === 1 || info.link.route === null)
+        void readRoute(c.peerConnection).then((r) => {
+          if (r) info.link.route = r;
+        });
+    }
+  }
+
+  private shareNet() {
+    const links: Record<PlayerId, NetLink> = {};
+    for (const info of this.conns.values()) if (info.player) links[info.player] = info.link.snapshot();
+    this.cb.onNet(links);
+    for (const [c, info] of this.conns) if (info.player) send(c, { t: 'net', links });
   }
 }
 
@@ -235,6 +276,9 @@ export interface ClientCallbacks {
   onAction(env: ActionEnvelope): void;
   onSnapshot(state: GameState): void;
   onPresence(online: PlayerId[]): void;
+  onNet(links: Record<PlayerId, NetLink>): void;
+  /** True when nothing has come from the host for a while (a frozen link that hasn't dropped). */
+  onHostSilent(silent: boolean): void;
   onStatus(status: NetStatus, message?: string): void;
   onError(message: string): void;
   /** The host refused us (table full, game in progress, kicked). No retry. */
@@ -246,6 +290,9 @@ export class NetClient {
   private conn: DataConnection | null = null;
   private closed = false;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private watchTimer: ReturnType<typeof setInterval> | null = null;
+  private lastHeard = 0;
+  private silent = false;
 
   constructor(
     readonly code: string,
@@ -257,12 +304,14 @@ export class NetClient {
   start() {
     this.cb.onStatus('connecting');
     this.connect();
+    this.watchTimer = setInterval(() => this.watchHost(), 1000);
   }
 
   close() {
     if (this.closed) return;
     this.closed = true;
     if (this.retryTimer) clearTimeout(this.retryTimer);
+    if (this.watchTimer) clearInterval(this.watchTimer);
     this.peer?.destroy();
     this.cb.onStatus('closed');
   }
@@ -299,6 +348,7 @@ export class NetClient {
   private openConn() {
     if (!this.peer || this.closed) return;
     this.conn?.close();
+    this.lastHeard = 0; // a fresh connection starts the silence clock again on its first message
     const conn = this.peer.connect(PEER_PREFIX + this.code, { reliable: true, serialization: 'raw' });
     this.conn = conn;
     const rx = new Receiver<HostMsg>((msg) => this.onMessage(msg));
@@ -317,8 +367,23 @@ export class NetClient {
     }, 3000);
   }
 
+  /** Only while seated and connected: has the host gone quiet? */
+  private watchHost() {
+    const silent = !!this.conn?.open && this.lastHeard > 0 && performance.now() - this.lastHeard > HOST_SILENT_MS;
+    if (silent !== this.silent) {
+      this.silent = silent;
+      this.cb.onHostSilent(silent);
+    }
+  }
+
   private onMessage(msg: HostMsg) {
+    this.lastHeard = performance.now();
     switch (msg.t) {
+      case 'ping':
+        if (this.conn?.open && typeof msg.id === 'number') send(this.conn, { t: 'pong', id: msg.id });
+        return;
+      case 'net':
+        return this.cb.onNet(sanitizeLinks(msg.links));
       case 'welcome':
         this.cb.onStatus('connected');
         this.cb.onWelcome(msg.you, msg.state, msg.online);
