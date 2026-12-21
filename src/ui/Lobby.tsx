@@ -24,7 +24,7 @@ export function Home() {
     if (last.role === 'host') {
       const save = loadGame(last.code);
       if (save) hostGame(name.trim(), { code: last.code, state: save.state });
-    } else joinGame(last.code, name.trim());
+    } else joinGame(last.code, name.trim(), !!last.spectate);
   };
 
   return (
@@ -54,6 +54,15 @@ export function Home() {
               <button className="big" disabled={!ready || !normalizeCode(code)}>
                 Join
               </button>
+              <button
+                type="button"
+                className="big"
+                disabled={!ready || !normalizeCode(code)}
+                onClick={() => joinGame(normalizeCode(code), name.trim(), true)}
+                title="Watch the game without taking a seat: you see what's on the table, not anyone's hand"
+              >
+                Watch
+              </button>
             </form>
           </div>
           <button className="link" onClick={() => useStore.getState().set({ showSettings: true })}>
@@ -61,7 +70,7 @@ export function Home() {
           </button>
           {last && (last.role === 'client' || loadGame(last.code)) && (
             <button className="link" disabled={!ready} onClick={rejoin}>
-              ↻ Rejoin your last table ({last.code}{last.role === 'host' ? ', as host' : ''})
+              ↻ Rejoin your last table ({last.code}{last.role === 'host' ? ', as host' : last.spectate ? ', watching' : ''})
             </button>
           )}
           {saves.length > 0 && (
@@ -107,6 +116,7 @@ export function Room() {
   const me = useStore((s) => s.me);
   const code = useStore((s) => s.code);
   const leave = useStore((s) => s.leave);
+  const spectating = useStore((s) => s.spectating);
   const isHost = me === game.hostId;
   const [deckId, setDeckId] = useState<string | null>(loadPrefs().deckId);
   const [copied, setCopied] = useState(false);
@@ -119,7 +129,7 @@ export function Room() {
 
   // re-send the remembered deck when entering a room without one
   useEffect(() => {
-    if (!me || game.decks[me]) return;
+    if (!me || spectating || game.decks[me]) return;
     const saved = listDecks().find((d) => d.id === deckId);
     if (saved) dispatch({ type: 'setDeck', deck: saved.deck });
   }, [me]);
@@ -179,6 +189,7 @@ export function Room() {
               );
             })}
           </ul>
+          <Watching />
 
           <h3>Settings</h3>
           <div className="settings">
@@ -244,10 +255,31 @@ export function Room() {
           )}
         </section>
         <section className="panel">
-          <DeckManager onUse={useDeck} activeId={me && game.decks[me] ? deckId : null} />
+          {spectating ? (
+            <div className="watch-note">
+              <h3>👁 You're watching</h3>
+              <p className="muted">
+                You'll see everything on the table as the game goes, but not anyone's hand or library, and you can't move cards
+                or chat. To play instead, leave and join with the room code.
+              </p>
+            </div>
+          ) : (
+            <DeckManager onUse={useDeck} activeId={me && game.decks[me] ? deckId : null} />
+          )}
         </section>
       </div>
     </div>
+  );
+}
+
+/** Who's spectating, for everyone at the table. */
+function Watching() {
+  const watching = useStore((s) => s.watching);
+  if (!watching.length) return null;
+  return (
+    <p className="muted small watching-line">
+      👁 Watching: {watching.join(', ')}
+    </p>
   );
 }
 

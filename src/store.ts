@@ -67,6 +67,10 @@ interface Store {
   me: PlayerId | null;
   game: GameState | null;
   online: PlayerId[];
+  /** Watching without a seat: everything is read-only. */
+  spectating: boolean;
+  /** The names of everyone spectating this table. */
+  watching: string[];
   /** Each guest's link to the host (the host's own seat has none). */
   net: Record<PlayerId, NetLink>;
   /** Client only: nothing heard from the host for a while. */
@@ -96,7 +100,7 @@ interface Store {
   focusRequest: { player: PlayerId | 'all'; n: number } | null;
 
   hostGame(name: string, resume?: { code: string; state: GameState }): void;
-  joinGame(code: string, name: string): void;
+  joinGame(code: string, name: string, spectate?: boolean): void;
   leave(): void;
   dispatch(action: Action): void;
   toast(text: string, kind?: Toast['kind']): void;
@@ -125,6 +129,8 @@ export const useStore = create<Store>((set, get) => {
     me: null,
     game: null,
     online: [],
+    spectating: false,
+    watching: [],
     net: {},
     hostSilent: false,
     toasts: [],
@@ -160,7 +166,7 @@ export const useStore = create<Store>((set, get) => {
           autosave(code, s);
         },
         onStatus: (status, msg) => set({ status, statusMsg: msg ?? null }),
-        onPresence: (online) => set({ online }),
+        onPresence: (online, watching) => set({ online, watching }),
         onNet: (net) => set({ net }),
         onError: (m) => get().toast(m),
       });
@@ -171,12 +177,12 @@ export const useStore = create<Store>((set, get) => {
       get().focus('all');
     },
 
-    joinGame(code, name) {
+    joinGame(code, name, spectate = false) {
       get().leave();
       client = new NetClient(code, clientId(), name, {
-        onWelcome: (you, state, online) => {
+        onWelcome: (you, state, online, watching) => {
           const first = get().game === null;
-          set({ me: you, game: state, online });
+          set({ me: spectate ? null : you, game: state, online, watching });
           if (first) get().focus('all');
         },
         onAction: (env) => {
@@ -194,7 +200,7 @@ export const useStore = create<Store>((set, get) => {
           }
         },
         onSnapshot: (state) => set({ game: state }),
-        onPresence: (online) => set({ online }),
+        onPresence: (online, watching) => set({ online, watching }),
         onNet: (net) => set({ net }),
         onHostSilent: (hostSilent) => set({ hostSilent }),
         onStatus: (status, msg) => set({ status, statusMsg: msg ?? null }),
@@ -203,9 +209,9 @@ export const useStore = create<Store>((set, get) => {
           get().leave();
           get().toast(m);
         },
-      });
-      set({ role: 'client', code, game: null, me: null, selection: [] });
-      savePrefs({ name, lastRoom: { code, role: 'client', clientId: clientId() } });
+      }, spectate);
+      set({ role: 'client', code, game: null, me: null, selection: [], spectating: spectate });
+      savePrefs({ name, lastRoom: { code, role: 'client', clientId: clientId(), ...(spectate ? { spectate: true } : {}) } });
       client.start();
     },
 
@@ -213,10 +219,12 @@ export const useStore = create<Store>((set, get) => {
       host?.close();
       client?.close();
       host = client = null;
-      set({ role: 'none', code: null, game: null, me: null, net: {}, hostSilent: false, status: 'closed', statusMsg: null, viewer: null, menu: null });
+      set({ role: 'none', code: null, game: null, me: null, net: {}, hostSilent: false, spectating: false, watching: [], status: 'closed', statusMsg: null, viewer: null, menu: null });
     },
 
     dispatch(action) {
+      // spectators can't change anything; the UI hides the controls, so stray hotkeys just do nothing
+      if (get().spectating) return;
       if (host) host.dispatch(action);
       else if (client) client.dispatch(action);
     },

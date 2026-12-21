@@ -64,7 +64,7 @@ export interface Prefs {
   name: string;
   snap: boolean;
   deckId: string | null;
-  lastRoom: { code: string; role: 'host' | 'client'; clientId?: string } | null;
+  lastRoom: { code: string; role: 'host' | 'client'; clientId?: string; spectate?: boolean } | null;
   showLog: boolean;
   /** Turn the far row of mats 180° so they face their owners across the table. */
   acrossTable: boolean;

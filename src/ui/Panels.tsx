@@ -221,6 +221,7 @@ export function LogPanel() {
   const log = useStore((s) => s.game!.log);
   const players = useStore((s) => s.game!.players);
   const defs = useStore((s) => s.game!.defs);
+  const spectating = useStore((s) => s.spectating);
   const ref = useRef<HTMLDivElement>(null);
   const [text, setText] = useState('');
   const stick = useRef(true);
@@ -271,9 +272,13 @@ export function LogPanel() {
           );
         })}
       </div>
-      <form onSubmit={send} className="chat">
-        <input placeholder="Chat…" value={text} onChange={(e) => setText(e.target.value)} maxLength={500} />
-      </form>
+      {spectating ? (
+        <div className="chat chat-off muted small">You're watching, so you can't chat.</div>
+      ) : (
+        <form onSubmit={send} className="chat">
+          <input placeholder="Chat…" value={text} onChange={(e) => setText(e.target.value)} maxLength={500} />
+        </form>
+      )}
     </aside>
   );
 }

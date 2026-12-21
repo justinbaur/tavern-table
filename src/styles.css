@@ -2375,3 +2375,33 @@ body.dragging * {
     0 30px 80px rgba(0, 0, 0, 0.7),
     0 0 0 6px rgba(20, 10, 4, 0.6);
 }
+
+/* ---------- spectators ---------- */
+.watchers {
+  font-size: 13px;
+  opacity: 0.8;
+  padding: 0 6px;
+  cursor: default;
+}
+.watch-tag {
+  align-self: center;
+  margin-right: 4px;
+}
+.chat-off {
+  padding: 10px 12px;
+  font-style: italic;
+}
+.watch-note h3 {
+  margin-top: 0;
+}
+.watching-line {
+  margin: 6px 0 0;
+}
+/* read-only mats: life, counters and commander damage can't be clicked */
+.game.spectating .life-zone button {
+  pointer-events: none;
+}
+.game.spectating .lz-life button,
+.game.spectating .life-zone .chip.ghost {
+  visibility: hidden;
+}

@@ -8,16 +8,19 @@ import type { GameState, PlayerId } from '../game/types';
 import type { NetLink } from './latency';
 
 export type ClientMsg =
-  | { t: 'hello'; clientId: string; name: string }
+  /** `spectate`: watch the table without a seat (read-only). */
+  | { t: 'hello'; clientId: string; name: string; spectate?: boolean }
   | { t: 'intent'; action: Action }
   | { t: 'resync' }
   | { t: 'pong'; id: number };
 
 export type HostMsg =
-  | { t: 'welcome'; you: PlayerId; state: GameState; online: PlayerId[] }
+  /** `you` is null for a spectator. */
+  | { t: 'welcome'; you: PlayerId | null; state: GameState; online: PlayerId[]; watching?: string[] }
   | { t: 'action'; env: ActionEnvelope }
   | { t: 'snapshot'; state: GameState }
-  | { t: 'presence'; online: PlayerId[] }
+  /** `watching`: the names of everyone spectating. */
+  | { t: 'presence'; online: PlayerId[]; watching?: string[] }
   | { t: 'error'; message: string }
   | { t: 'reject'; message: string }
   /** Latency probe: echo the id back as a pong. */
@@ -56,6 +59,18 @@ export function isClientId(v: unknown): v is string {
 export async function seatKeyOf(clientId: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`tavern-table-seat:${clientId}`));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** Most spectators one table accepts. */
+export const MAX_WATCHERS = 6;
+
+/** Spectator names from the host: strings only, short, and not too many. */
+export function sanitizeWatching(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  return v
+    .filter((x): x is string => typeof x === 'string')
+    .slice(0, MAX_WATCHERS)
+    .map((x) => x.trim().slice(0, 24) || 'Someone');
 }
 
 export function normalizeCode(code: string): string {

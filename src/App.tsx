@@ -48,8 +48,9 @@ function Connecting({ status, message }: { status: string; message: string | nul
 function GameScreen() {
   useHotkeys();
   const flipping = useStore((s) => !!s.flipFx);
+  const spectating = useStore((s) => s.spectating);
   return (
-    <div className="game">
+    <div className={`game${spectating ? ' spectating' : ''}`}>
       <TopBar />
       <div className="game-main">
         <div className={`table-wrap${flipping ? ' shaking' : ''}`}>

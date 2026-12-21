@@ -7,14 +7,14 @@ import { ActionError, type Action, type ActionEnvelope } from '../game/actions';
 import type { HostEngine, HostResult } from '../game/host';
 import type { GameState, PlayerId } from '../game/types';
 import { HOST_SILENT_MS, LinkTracker, PING_INTERVAL_MS, readRoute, sanitizeLinks, type NetLink } from './latency';
-import { HOST_RX_LIMITS, isClientId, PEER_PREFIX, Receiver, seatKeyOf, send, type ClientMsg, type HostMsg } from './protocol';
+import { HOST_RX_LIMITS, isClientId, MAX_WATCHERS, PEER_PREFIX, Receiver, sanitizeWatching, seatKeyOf, send, type ClientMsg, type HostMsg } from './protocol';
 
 export type NetStatus = 'connecting' | 'connected' | 'reconnecting' | 'closed';
 
 const PEER_OPTS = { debug: 1 } as const;
 
 /** Open data connections the host accepts at once (seats are capped separately). */
-const MAX_CONNECTIONS = 8;
+const MAX_CONNECTIONS = 12;
 /** A connection must say hello this quickly or it is dropped. */
 const HELLO_TIMEOUT_MS = 10_000;
 /** Per-connection token bucket: bursts of 40 messages, 10/second sustained. */
@@ -23,6 +23,8 @@ const RATE_PER_SEC = 10;
 
 interface ConnInfo {
   player: PlayerId | null;
+  /** A spectator's name: they get every update but can't act. */
+  watcher: string | null;
   /** hello is accepted once per connection. */
   greeted: boolean;
   tokens: number;
@@ -30,6 +32,9 @@ interface ConnInfo {
   warned: boolean;
   link: LinkTracker;
 }
+
+/** Has this connection finished joining, as a player or a spectator? */
+const joined = (info: ConnInfo) => info.player !== null || info.watcher !== null;
 
 /** Re-read each connection's route (direct or relayed) every this many pings. */
 const ROUTE_EVERY = 5;
@@ -39,7 +44,7 @@ const ROUTE_EVERY = 5;
 export interface HostCallbacks {
   onState(state: GameState): void;
   onStatus(status: NetStatus, message?: string): void;
-  onPresence(online: PlayerId[]): void;
+  onPresence(online: PlayerId[], watching: string[]): void;
   onNet(links: Record<PlayerId, NetLink>): void;
   onError(message: string): void;
 }
@@ -65,7 +70,7 @@ export class NetHost {
     peer.on('open', () => {
       this.retries = 0;
       this.cb.onStatus('connected');
-      this.cb.onPresence(this.online());
+      this.cb.onPresence(this.online(), this.watching());
     });
     peer.on('connection', (conn) => this.accept(conn));
     peer.on('disconnected', () => {
@@ -107,6 +112,11 @@ export class NetHost {
     return [...ids];
   }
 
+  /** Spectators' names, in the order they arrived. */
+  watching(): string[] {
+    return [...this.conns.values()].filter((i) => i.watcher !== null).map((i) => i.watcher!);
+  }
+
   private accept(conn: DataConnection) {
     if (this.conns.size >= MAX_CONNECTIONS) {
       conn.on('open', () => {
@@ -115,11 +125,12 @@ export class NetHost {
       });
       return;
     }
-    this.conns.set(conn, { player: null, greeted: false, tokens: RATE_BURST, refilled: Date.now(), warned: false, link: new LinkTracker() });
+    this.conns.set(conn, { player: null, watcher: null, greeted: false, tokens: RATE_BURST, refilled: Date.now(), warned: false, link: new LinkTracker() });
     const rx = new Receiver<ClientMsg>((msg) => this.onMessage(conn, msg), HOST_RX_LIMITS);
     conn.on('data', (data) => rx.push(data));
     setTimeout(() => {
-      if (this.conns.get(conn)?.player) return;
+      const info = this.conns.get(conn);
+      if (!info || joined(info)) return;
       this.conns.delete(conn);
       conn.close();
     }, HELLO_TIMEOUT_MS);
@@ -160,17 +171,19 @@ export class NetHost {
       case 'hello': {
         if (info.greeted) return;
         info.greeted = true;
-        const { clientId, name } = msg as { clientId?: unknown; name?: unknown };
+        const { clientId, name, spectate } = msg as { clientId?: unknown; name?: unknown; spectate?: unknown };
         if (!isClientId(clientId)) return this.reject(conn, 'Could not join');
+        if (spectate === true) return this.watch(conn, typeof name === 'string' ? name : '');
         void this.hello(conn, clientId, typeof name === 'string' ? name : '');
         return;
       }
       case 'intent':
         // the action is untrusted; HostEngine validates it
         if (info.player) this.run(info.player, (msg as { action?: unknown }).action, conn);
+        else if (info.watcher !== null) send(conn, { t: 'error', message: "You're watching this table, so you can't change anything" });
         return;
       case 'resync':
-        if (info.player) send(conn, { t: 'snapshot', state: this.engine.state });
+        if (joined(info)) send(conn, { t: 'snapshot', state: this.engine.state });
         return;
     }
   }
@@ -179,6 +192,16 @@ export class NetHost {
     this.conns.delete(conn);
     send(conn, { t: 'reject', message });
     setTimeout(() => conn.close(), 500);
+    this.presence();
+  }
+
+  /** A spectator: no seat, nothing in the game state, just the updates. */
+  private watch(conn: DataConnection, rawName: string) {
+    const watchers = [...this.conns.values()].filter((i) => i.watcher !== null).length;
+    if (watchers >= MAX_WATCHERS) return this.reject(conn, 'Too many people are already watching this table');
+    const info = this.conns.get(conn)!;
+    info.watcher = rawName.trim().slice(0, 24) || 'Someone';
+    send(conn, { t: 'welcome', you: null, state: this.engine.state, online: this.online(), watching: this.watching() });
     this.presence();
   }
 
@@ -206,7 +229,7 @@ export class NetHost {
       setTimeout(() => c.close(), 500);
     }
     this.conns.get(conn)!.player = player.id;
-    send(conn, { t: 'welcome', you: player.id, state: this.engine.state, online: this.online() });
+    send(conn, { t: 'welcome', you: player.id, state: this.engine.state, online: this.online(), watching: this.watching() });
     this.presence();
   }
 
@@ -235,13 +258,14 @@ export class NetHost {
 
   private broadcast(res: HostResult) {
     const msg: HostMsg = res.kind === 'action' ? { t: 'action', env: res.env } : { t: 'snapshot', state: res.state };
-    for (const [c, info] of this.conns) if (info.player) send(c, msg);
+    for (const [c, info] of this.conns) if (joined(info)) send(c, msg);
   }
 
   private presence() {
     const online = this.online();
-    this.cb.onPresence(online);
-    for (const [c, info] of this.conns) if (info.player) send(c, { t: 'presence', online });
+    const watching = this.watching();
+    this.cb.onPresence(online, watching);
+    for (const [c, info] of this.conns) if (joined(info)) send(c, { t: 'presence', online, watching });
     this.shareNet();
   }
 
@@ -251,7 +275,7 @@ export class NetHost {
     const id = ++this.pingSeq;
     const now = performance.now();
     for (const [c, info] of this.conns) {
-      if (!info.player) continue;
+      if (!joined(info)) continue;
       info.link.ping(id, now);
       send(c, { t: 'ping', id });
       if (id % ROUTE_EVERY === 1 || info.link.route === null)
@@ -265,17 +289,18 @@ export class NetHost {
     const links: Record<PlayerId, NetLink> = {};
     for (const info of this.conns.values()) if (info.player) links[info.player] = info.link.snapshot();
     this.cb.onNet(links);
-    for (const [c, info] of this.conns) if (info.player) send(c, { t: 'net', links });
+    for (const [c, info] of this.conns) if (joined(info)) send(c, { t: 'net', links });
   }
 }
 
 // ---------------------------------------------------------------- client
 
 export interface ClientCallbacks {
-  onWelcome(you: PlayerId, state: GameState, online: PlayerId[]): void;
+  /** `you` is null when spectating. */
+  onWelcome(you: PlayerId | null, state: GameState, online: PlayerId[], watching: string[]): void;
   onAction(env: ActionEnvelope): void;
   onSnapshot(state: GameState): void;
-  onPresence(online: PlayerId[]): void;
+  onPresence(online: PlayerId[], watching: string[]): void;
   onNet(links: Record<PlayerId, NetLink>): void;
   /** True when nothing has come from the host for a while (a frozen link that hasn't dropped). */
   onHostSilent(silent: boolean): void;
@@ -299,6 +324,8 @@ export class NetClient {
     private clientId: string,
     private name: string,
     private cb: ClientCallbacks,
+    /** Watch without a seat. */
+    readonly spectate = false,
   ) {}
 
   start() {
@@ -317,7 +344,8 @@ export class NetClient {
   }
 
   dispatch(action: Action) {
-    if (this.conn?.open) send(this.conn, { t: 'intent', action });
+    if (this.spectate) this.cb.onError("You're watching this table, so you can't change anything");
+    else if (this.conn?.open) send(this.conn, { t: 'intent', action });
     else this.cb.onError('Not connected to the host');
   }
 
@@ -352,7 +380,7 @@ export class NetClient {
     const conn = this.peer.connect(PEER_PREFIX + this.code, { reliable: true, serialization: 'raw' });
     this.conn = conn;
     const rx = new Receiver<HostMsg>((msg) => this.onMessage(msg));
-    conn.on('open', () => send(conn, { t: 'hello', clientId: this.clientId, name: this.name }));
+    conn.on('open', () => send(conn, { t: 'hello', clientId: this.clientId, name: this.name, ...(this.spectate ? { spectate: true } : {}) }));
     conn.on('data', (data) => rx.push(data));
     conn.on('close', () => conn === this.conn && this.retry('Lost connection to the host — reconnecting…'));
     conn.on('error', () => conn === this.conn && this.retry('Connection error — reconnecting…'));
@@ -386,14 +414,14 @@ export class NetClient {
         return this.cb.onNet(sanitizeLinks(msg.links));
       case 'welcome':
         this.cb.onStatus('connected');
-        this.cb.onWelcome(msg.you, msg.state, msg.online);
+        this.cb.onWelcome(typeof msg.you === 'string' ? msg.you : null, msg.state, msg.online, sanitizeWatching(msg.watching));
         return;
       case 'action':
         return this.cb.onAction(msg.env);
       case 'snapshot':
         return this.cb.onSnapshot(msg.state);
       case 'presence':
-        return this.cb.onPresence(msg.online);
+        return this.cb.onPresence(msg.online, sanitizeWatching(msg.watching));
       case 'error':
         return this.cb.onError(msg.message);
       case 'reject':

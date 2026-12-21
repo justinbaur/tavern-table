@@ -9,9 +9,11 @@ import { askNumber, cardOps, libraryOps, openViewer, targets } from './ops';
 
 const S = () => useStore.getState();
 
-export function showMenu(e: { clientX: number; clientY: number; preventDefault(): void }, items: MenuItem[]) {
+/** `forSpectators`: a menu of local things (settings, leave) that spectators can use too. */
+export function showMenu(e: { clientX: number; clientY: number; preventDefault(): void }, items: MenuItem[], forSpectators = false) {
   e.preventDefault();
   if (!items.length) return; // nothing you may do here (e.g. another player's cards)
+  if (S().spectating && !forSpectators) return; // spectators can't change anything
   S().set({ menu: { x: e.clientX, y: e.clientY, items } });
 }
 

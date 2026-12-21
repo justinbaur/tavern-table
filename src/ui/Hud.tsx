@@ -37,6 +37,8 @@ export function TopBar() {
   const set = useStore((s) => s.set);
   const tokensOpen = useStore((s) => !!s.tokenPanel);
   const canFlip = useStore((s) => s.game!.settings.tableFlip && s.game!.phase !== 'lobby');
+  const spectating = useStore((s) => s.spectating);
+  const watching = useStore((s) => s.watching);
   const [copied, setCopied] = useState(false);
 
   const copy = () => {
@@ -79,9 +81,9 @@ export function TopBar() {
       { label: 'Settings…', onClick: () => set({ showSettings: true }) },
       { label: 'Keyboard shortcuts', hint: '?', onClick: () => set({ showHelp: true }) },
       { divider: true, label: '' },
-      { label: 'Concede', onClick: () => confirm('Concede the game?') && dispatch({ type: 'concede' }) },
-      { label: 'Leave table', onClick: () => confirm('Leave this table?') && useStore.getState().leave() },
-    ]);
+      ...(spectating ? [] : [{ label: 'Concede', onClick: () => confirm('Concede the game?') && dispatch({ type: 'concede' }) }]),
+      { label: spectating ? 'Stop watching' : 'Leave table', onClick: () => confirm('Leave this table?') && useStore.getState().leave() },
+    ], true);
 
   const isMyTurn = turn.active === me;
 
@@ -123,34 +125,51 @@ export function TopBar() {
               </span>
             ),
           )}
-          <button className={isMyTurn ? 'primary' : ''} onClick={turnOps.next} title="Next step (N)">
-            Next ›
-          </button>
-          <button className={isMyTurn ? 'primary' : ''} onClick={turnOps.pass} title="Pass turn (Shift+N)">
-            Pass turn »
-          </button>
+          {!spectating && (
+            <>
+              <button className={isMyTurn ? 'primary' : ''} onClick={turnOps.next} title="Next step (N)">
+                Next ›
+              </button>
+              <button className={isMyTurn ? 'primary' : ''} onClick={turnOps.pass} title="Pass turn (Shift+N)">
+                Pass turn »
+              </button>
+            </>
+          )}
         </div>
       )}
       {phase === 'mulligan' && <div className="steps"><span className="step on">Mulligans</span></div>}
       <div className="spacer" />
-      <button onClick={() => dispatch({ type: 'undo' })} title="Undo your last action (Ctrl+Z)">
-        ↶ Undo
-      </button>
-      <button
-        className={tokensOpen ? 'on' : ''}
-        onClick={() => set({ tokenPanel: tokensOpen ? null : me ? { controller: me } : null })}
-        title="Tokens and dice to put on the table"
-      >
-        Tokens &amp; dice
-      </button>
-      {canFlip && (
-        <button className="flip-btn" onClick={() => dispatch({ type: 'flipTable' })} title="Flip the table (╯°□°)╯︵ ┻━┻">
-          ┻━┻
-        </button>
+      {watching.length > 0 && (
+        <span className="watchers" title={`Watching: ${watching.join(', ')}`}>
+          👁 {watching.length}
+        </span>
       )}
-      <button onClick={diceMenu} title="Dice, coin, planar die">
-        🎲
-      </button>
+      {spectating ? (
+        <span className="tag watch-tag" title="You're watching: you see the table, not anyone's hand, and can't change anything">
+          Watching
+        </span>
+      ) : (
+        <>
+          <button onClick={() => dispatch({ type: 'undo' })} title="Undo your last action (Ctrl+Z)">
+            ↶ Undo
+          </button>
+          <button
+            className={tokensOpen ? 'on' : ''}
+            onClick={() => set({ tokenPanel: tokensOpen ? null : me ? { controller: me } : null })}
+            title="Tokens and dice to put on the table"
+          >
+            Tokens &amp; dice
+          </button>
+          {canFlip && (
+            <button className="flip-btn" onClick={() => dispatch({ type: 'flipTable' })} title="Flip the table (╯°□°)╯︵ ┻━┻">
+              ┻━┻
+            </button>
+          )}
+          <button onClick={diceMenu} title="Dice, coin, planar die">
+            🎲
+          </button>
+        </>
+      )}
       <button onClick={moreMenu} title="More">
         ☰
       </button>
