@@ -104,6 +104,16 @@ export interface Player {
   /** Cards still owed to the library bottom after a London mulligan. */
   toBottom: number;
   conceded: boolean;
+  /**
+   * An AI player: its seat can't be claimed over the network, and only the host
+   * acts for it (src/bot/driver.ts). Absent for people.
+   */
+  bot?: boolean;
+  /**
+   * Where the bot's model runs, for the notice every player sees: a provider
+   * label such as "Anthropic (Claude API)", or "the host's computer".
+   */
+  botVia?: string;
 }
 
 export const STEPS = ['untap', 'upkeep', 'draw', 'main1', 'combat', 'main2', 'end'] as const;

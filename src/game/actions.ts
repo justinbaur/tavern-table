@@ -16,6 +16,8 @@ export type Action =
   | { type: 'setDeck'; deck: Deck | null }
   | { type: 'settings'; settings: Partial<Settings> }
   | { type: 'kick'; player: PlayerId }
+  /** Host only: seat an AI player (removed again with kick). */
+  | { type: 'addBot'; name: string; via: string }
   | { type: 'start'; perms?: Record<PlayerId, number[]>; planarPerm?: number[]; firstRolls?: FirstRollRound[] }
   // ---- mulligan ----
   | { type: 'mulligan'; order?: CardId[] }

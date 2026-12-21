@@ -11,6 +11,10 @@ import { newRoomCode } from './net/protocol';
 import type { NetLink } from './net/latency';
 import type { TableTheme } from './game/geometry';
 import { adoptSeat, clientId, hostToken, loadActive, loadGame, loadPrefs, saveActive, saveGame, savePrefs, seatId } from './storage';
+import { BotDriver } from './bot/driver';
+import { loadBotSettings, makeProvider } from './bot/providers';
+import { findToken, toCardDef } from './deck/scryfall';
+import type { Deck } from './game/types';
 
 export type ViewerMode = 'view' | 'scry' | 'surveil' | 'search' | 'look';
 
@@ -97,6 +101,10 @@ interface Store {
   /** The rules glossary: null when closed, otherwise the search it opened with. */
   glossary: string | null;
   showSettings: boolean;
+  /** Host only: what each AI player is doing right now ("thinking…"). */
+  botStatus: Record<PlayerId, string>;
+  /** Host only: AI players hold off until resumed. */
+  botsPaused: boolean;
   /** A table flip playing right now (see ui/TableFlip.tsx). */
   flipFx: { by: PlayerId | null; id: number } | null;
   focusRequest: { player: PlayerId | 'all'; n: number } | null;
@@ -117,6 +125,38 @@ interface Store {
 
 let host: NetHost | null = null;
 let client: NetClient | null = null;
+let bots: BotDriver | null = null;
+
+/**
+ * Host only: run an action as one of this table's AI players. Returns null on
+ * success or the reason it was refused (for the bot to read).
+ */
+export function actAsBot(botId: PlayerId, action: Action): string | null {
+  return host ? host.runAs(botId, action) : 'Only the host can run AI players';
+}
+
+/** Where the configured model runs, for the notice every player sees. */
+export function botVia(): string {
+  const p = makeProvider(loadBotSettings());
+  if (typeof p === 'string') return 'an AI model';
+  return p.local ? "the host's computer" : p.label;
+}
+
+/** Host only: seat an AI player, optionally with a deck. Returns an error or null. */
+export function addBot(name: string, deck: Deck | null): string | null {
+  const s = useStore.getState();
+  if (!host || !s.game) return 'Only the host can add AI players';
+  const before = new Set(s.game.order);
+  s.dispatch({ type: 'addBot', name, via: botVia() });
+  const id = useStore.getState().game?.order.find((p) => !before.has(p));
+  if (!id) return 'The AI player could not join';
+  return deck ? actAsBot(id, { type: 'setDeck', deck }) : null;
+}
+
+/** Re-check what the AI players owe (after resuming or changing AI settings). */
+export function pokeBots() {
+  bots?.poke();
+}
 let toastId = 0;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingSave: (() => void) | null = null;
@@ -173,6 +213,8 @@ export const useStore = create<Store>((set, get) => {
     showSettings: false,
     flipFx: null,
     focusRequest: null,
+    botStatus: {},
+    botsPaused: false,
 
     hostGame(name, resume) {
       get().leave();
@@ -200,6 +242,28 @@ export const useStore = create<Store>((set, get) => {
       saveActive({ code, role: 'host' });
       saveGame(code, fixed);
       host.start();
+      bots = new BotDriver({
+        getState: () => get().game,
+        subscribe: (fn) => useStore.subscribe((s, prev) => s.game !== prev.game && fn()),
+        act: (bot, action) => actAsBot(bot, action),
+        provider: () => makeProvider(loadBotSettings()),
+        reactions: () => loadBotSettings().reactions,
+        findToken: async (name) => {
+          const c = await findToken(name);
+          return c ? toCardDef(c) : null;
+        },
+        paused: () => get().botsPaused,
+        onStatus: (bot, status) =>
+          set((s) => {
+            const botStatus = { ...s.botStatus };
+            if (status) botStatus[bot] = status;
+            else delete botStatus[bot];
+            return { botStatus };
+          }),
+        onError: (m) => get().toast(m),
+        trace: (bot, line) => console.info(`[AI ${bot}] ${line}`),
+      });
+      bots.start();
       get().focus('all');
     },
 
@@ -261,11 +325,13 @@ export const useStore = create<Store>((set, get) => {
     },
 
     leave() {
+      bots?.stop();
+      bots = null;
       host?.close();
       client?.close();
       host = client = null;
       saveActive(null);
-      set({ role: 'none', code: null, game: null, me: null, net: {}, hostSilent: false, spectating: false, watching: [], status: 'closed', statusMsg: null, viewer: null, menu: null });
+      set({ role: 'none', code: null, game: null, me: null, net: {}, hostSilent: false, spectating: false, watching: [], botStatus: {}, botsPaused: false, status: 'closed', statusMsg: null, viewer: null, menu: null });
     },
 
     dispatch(action) {
@@ -283,6 +349,7 @@ export const useStore = create<Store>((set, get) => {
 
     set(partial) {
       set(partial);
+      if (partial.botsPaused === false) pokeBots();
       if ('snap' in partial || 'showLog' in partial || 'acrossTable' in partial || 'sounds' in partial || 'tableTheme' in partial) {
         const { snap, showLog, acrossTable, sounds, tableTheme } = get();
         savePrefs({ snap, showLog, acrossTable, sounds, tableTheme });

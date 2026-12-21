@@ -509,6 +509,24 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
       log(d, null, t, `${p.name} joined the table`, { kind: 'system' });
       return;
     }
+    case 'addBot': {
+      hostOnly();
+      inLobby();
+      if (d.order.length >= MAX_PLAYERS) fail('The table is full');
+      const used = new Set(Object.values(d.players).map((p) => p.color));
+      const color = PLAYER_COLORS.find((c) => !used.has(c)) ?? PLAYER_COLORS[0];
+      const id = `p${d.nextId++}`;
+      // "bot:" keys are never a SHA-256 hex digest, so no connection can claim the seat
+      const p = newPlayer(id, `bot:${id}`, a.name, color);
+      p.bot = true;
+      p.botVia = a.via.trim().slice(0, 60) || 'an AI model';
+      p.life = d.settings.startingLife;
+      d.players[p.id] = p;
+      d.order.push(p.id);
+      d.decks[p.id] = null;
+      log(d, null, t, `🤖 ${p.name} (an AI player run by ${pname(d, d.hostId)}) joined the table`, { kind: 'system' });
+      return;
+    }
     case 'setName': {
       const p = me();
       const name = a.name.trim().slice(0, 24);

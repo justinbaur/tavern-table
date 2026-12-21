@@ -229,6 +229,8 @@ export function validateIntent(raw: unknown, actor: string | null): Action {
       return { type: 'settings', settings: settings(a.settings) };
     case 'kick':
       return { type: 'kick', player: playerId(a.player) };
+    case 'addBot':
+      return { type: 'addBot', name: str(a.name, 100, 'name'), via: str(a.via, 100, 'via') };
     case 'start':
     case 'mulligan':
     case 'keep':

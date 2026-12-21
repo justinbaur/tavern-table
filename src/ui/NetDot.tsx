@@ -12,7 +12,16 @@ function useNetInfo(pid: PlayerId) {
   const link = useStore((s) => s.net[pid]);
   // only a guest can notice the host going quiet
   const hostSilent = useStore((s) => s.role === 'client' && s.hostSilent);
+  const bot = useStore((s) => !!s.game?.players[pid]?.bot);
   const q = netQuality({ online, isHost, link, hostSilent });
+  // an AI player lives in the host's browser: it's as connected as the host
+  if (bot) {
+    return {
+      q: !online ? q : hostSilent ? ('bad' as const) : ('good' as const),
+      title: 'An AI player, run from the host\'s browser',
+      label: 'AI',
+    };
+  }
 
   let title: string;
   let label: string | null = null;

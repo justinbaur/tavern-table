@@ -44,6 +44,40 @@ A P2P Magic: The Gathering tabletop. Static React app, no backend.
     - Client side, `spectating` in the store makes `dispatch` a no-op, `me` stays null (so `canSee` hides hands, libraries and face-down cards), and the UI hides the controls. Card and area menus are off; the ☰ menu passes `forSpectators`.
     - Like everything else, hidden cards are still in the replicated state, so watching is not secrecy against someone reading the raw data.
 - `src/deck/`: `parse.ts` handles text lists and ManaBox CSV. Section headings can be plain, `//`- or `#`-prefixed, colon- or count-suffixed, or `[BRACKETED]` as in ManaBox's default export. Card-type groups (Creatures, Lands…) and unknown bracketed headings count as main deck. `scryfall.ts` does a batch lookup through `/cards/collection` (75 per request), then falls back to a name-only lookup, then a fuzzy one.
+- `src/bot/`: AI players. They run only in the host's browser.
+  - **Seats.** The `addBot` action (host only, lobby only) seats a `Player` with `bot: true`, a `bot:<id>` seat key that no connection can claim, and `botVia`, which says where its model runs for the notice every player sees (`ui/BotUi.tsx` `BotNotice`). Remove a bot with `kick`.
+  - **Acting.** The host acts for a bot through `NetHost.runAs` (store `actAsBot`), so its actions get the usual validation, hands-off rules, log and undo. Bots count as online.
+  - `view.ts` builds the text briefing the model reads, from structured state; nothing is read visually.
+    - It shows only what the bot's seat may see: no other hands, no libraries, no face-down cards it doesn't control. Tests check this.
+    - Cards get handles like `H3` / `B3`. The number stays the same for a whole run (`HandleBook`); the letter is the card's current zone.
+  - `tools.ts` holds provider-neutral tool schemas plus `runTool`, which maps each call onto existing actions.
+    - Errors come back as text for the model.
+    - Combat is chat only: `attack` taps the attackers and announces it, and defenders handle blocks and damage.
+    - Instants and sorceries go to the graveyard.
+    - **The tools enforce the basics for the bot only**, because small models can't keep the rules in their heads. Each turn's `TurnMemo` (`options.ts`, shared by every run in that turn) tracks the land drop and new arrivals. The checks:
+      - one land per turn, in its own main step;
+      - creatures and sorceries only in its main steps, and only instant-speed cards off-turn;
+      - `play_card` pays by tapping lands (`mana.ts` `payWith`: lands only, X = 0) and refuses what it can't afford, unless `already_paid`;
+      - creatures that arrived this turn can't attack unless they have haste;
+      - `draw` needs a `because` card whose text says "draw", since the turn's draw is done in code;
+      - `move_card` won't put cards onto the battlefield.
+      None of this applies to people, so the rule against enforcing summoning sickness on the board still stands.
+    - `optionsText` ("What you can do now": land first, affordable spells, ready attackers) ends the briefing and every successful play.
+    - The first `pass_turn` of a turn is turned back once if `movesLeft` finds something still playable: a land, an affordable spell or commander, or a ready attacker. A second `pass_turn` goes through.
+    - The driver traces every step to the host's console (`[AI <name>] …`).
+    - Each job gets only its tools (`toolsFor`). The system prompt opens with a short MTG primer and a turn checklist.
+    - Local models keep only the opening briefing plus the last `LOCAL_HISTORY` tool rounds (`trimHistory`). Ollama's default context window is small, and when it overflows Ollama drops the start of the prompt (the rules) without warning.
+  - `driver.ts` (`BotDriver`) has three triggers: the bot's turn, a person's chat line that names it, and the chance to respond on others' combat/end steps.
+    - Responses also need open mana plus an instant, flash card or activated ability (`canRespond`), and depend on the reaction setting.
+    - Mulligans (keep 2–5 lands, otherwise mulligan once) and the turn's draw are done in code.
+    - One model loop runs at a time, with caps (`LIMITS`). If the model leaves its turn hanging, the driver passes it.
+    - Host pause: ☰ → Pause AI players.
+  - **Providers** (`providers/`):
+    - `anthropic.ts` uses the official `@anthropic-ai/sdk`, loaded with a dynamic import so it's its own chunk. The default model is `claude-haiku-5-5`. It sends no thinking/effort params so any model works, and adds `fallbacks: 'default'` only for models that accept it.
+    - `openaiCompat.ts` POSTs `{baseUrl}/v1/chat/completions` for Ollama, LM Studio and llama.cpp.
+    - The settings, including the API key, live in their own localStorage key `tt:bot`: never in prefs, saves, game state or the network.
+  - **Ollama** needs the site's origin allowed: `OLLAMA_ORIGINS=<site origin> ollama serve`.
+  - **CSP.** The production CSP allows `https://api.anthropic.com` plus `http://localhost:*` and `http://127.0.0.1:*`. A model server on another LAN machine would need its own `connect-src` entry.
 - `src/rules/glossary.ts`: the rules glossary (`ui/Glossary.tsx`, opened from ☰, Shift+G, the help overlay or Home).
   - The definitions are **our own short summaries, never Wizards' text**, because the Comprehensive Rules are copyrighted. Each cites its CR section and the panel links to the official rules.
   - The section numbers are from the CR effective `RULES_DATE`. Wizards renumbers keyword sections as new ones are added, so re-check them against the current CR when updating, and bump `RULES_DATE`.

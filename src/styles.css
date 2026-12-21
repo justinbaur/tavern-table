@@ -2496,3 +2496,64 @@ body.dragging * {
   opacity: 0.8;
   font-weight: 400;
 }
+
+/* ---------- AI players ---------- */
+.bot-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 10px 0;
+  padding: 8px 12px;
+  border: 1px solid rgba(224, 163, 58, 0.45);
+  border-radius: 8px;
+  background: rgba(224, 163, 58, 0.1);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.bot-notice.compact {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+  max-width: min(640px, 80%);
+  margin: 0;
+  background: rgba(30, 22, 14, 0.92);
+  pointer-events: auto;
+}
+.bot-notice .link {
+  padding: 0 2px;
+}
+.seat .bot-status {
+  color: #e0a33a;
+  font-style: italic;
+}
+.bot-test {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+.bot-test .ok {
+  color: #7ccf8a;
+}
+.bot-test .warn {
+  color: #e07a5a;
+}
+.settings-body code {
+  font-size: 12px;
+  background: rgba(255, 255, 255, 0.08);
+  padding: 1px 4px;
+  border-radius: 3px;
+  user-select: all;
+}
+.room .players select.small {
+  max-width: 220px;
+}
+.room .add-bot {
+  width: auto;
+  align-self: flex-start;
+  margin: 2px 0 4px;
+  padding: 4px 12px;
+}

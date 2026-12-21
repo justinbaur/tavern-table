@@ -6,6 +6,7 @@ import { normalizeCode } from '../net/protocol';
 import { deleteSave, listDecks, listSaves, loadGame, loadPrefs, savePrefs, type SavedDeck } from '../storage';
 import { dispatch, useStore } from '../store';
 import { DeckManager, deckSummary } from './DeckManager';
+import { AddBotButton, BotDeckPicker, BotNotice } from './BotUi';
 import { NetDot, NetLabel } from './NetDot';
 
 export function Home() {
@@ -171,12 +172,16 @@ export function Room() {
                 <li key={pid} style={{ ['--pc' as string]: p.color }}>
                   <NetDot pid={pid} />
                   <span className="pname">
-                    {pid === me ? <NameEdit name={p.name} /> : p.name}
+                    {pid === me ? <NameEdit name={p.name} /> : p.bot ? `🤖 ${p.name}` : p.name}
                     {pid === game.hostId ? <span className="tag">host</span> : <NetLabel pid={pid} />}
                   </span>
-                  <span className={`muted${deck ? '' : ' warn'}`}>
-                    {deck ? `${deck.name}${sum?.commanders.length ? ` — ${sum.commanders.join(' & ')}` : ''}` : 'choosing a deck…'}
-                  </span>
+                  {p.bot && isHost ? (
+                    <BotDeckPicker pid={pid} />
+                  ) : (
+                    <span className={`muted${deck ? '' : ' warn'}`}>
+                      {deck ? `${deck.name}${sum?.commanders.length ? ` — ${sum.commanders.join(' & ')}` : ''}` : p.bot ? 'no deck yet' : 'choosing a deck…'}
+                    </span>
+                  )}
                   {isHost && pid !== me && (
                     <button className="danger small" onClick={() => dispatch({ type: 'kick', player: pid })}>
                       Remove
@@ -186,6 +191,8 @@ export function Room() {
               );
             })}
           </ul>
+          {isHost && <AddBotButton />}
+          <BotNotice />
           <Watching />
 
           <h3>Settings</h3>

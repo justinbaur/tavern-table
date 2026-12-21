@@ -10,6 +10,7 @@ import { SettingsPanel } from './ui/Settings';
 import { Glossary } from './ui/Glossary';
 import { TableFlipBanner, TableFlipWatcher, TurnSoundWatcher } from './ui/TableFlip';
 import { useHotkeys } from './ui/hotkeys';
+import { BotNotice } from './ui/BotUi';
 
 export function App() {
   const role = useStore((s) => s.role);
@@ -65,6 +66,7 @@ function GameScreen() {
           <DiceOverlay />
           <DieGhost />
           <TableFlipBanner />
+          <BotNotice compact />
           <Preview />
         </div>
         <TokenPanel />

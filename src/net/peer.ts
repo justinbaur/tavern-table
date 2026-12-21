@@ -152,8 +152,27 @@ export class NetHost {
     this.run(this.engine.state.hostId, action, null);
   }
 
+  /**
+   * Act for one of this table's AI players. Only the host's own code calls this;
+   * a connection's actions always run as the seat it claimed. Returns an error
+   * message instead of throwing, for the bot to read.
+   */
+  runAs(botId: PlayerId, action: Action): string | null {
+    if (!this.engine.state.players[botId]?.bot) return 'Not an AI player';
+    try {
+      this.broadcast(this.engine.apply(botId, action));
+      this.cb.onState(this.engine.state);
+      return null;
+    } catch (e) {
+      if (!(e instanceof ActionError)) console.error(e);
+      return e instanceof ActionError ? e.message : 'Something went wrong';
+    }
+  }
+
   online(): PlayerId[] {
     const ids = new Set<PlayerId>([this.engine.state.hostId]);
+    // AI players live in the host's tab, so they're here whenever the host is
+    for (const p of Object.values(this.engine.state.players)) if (p.bot) ids.add(p.id);
     for (const info of this.conns.values()) if (info.player) ids.add(info.player);
     return [...ids];
   }
@@ -294,6 +313,7 @@ export class NetHost {
       this.broadcast(res);
       this.cb.onState(this.engine.state);
       const done = res.kind === 'action' ? res.env.action : null;
+      if (done?.type === 'addBot') this.presence();
       if (done?.type === 'kick') {
         for (const [c, info] of this.conns) {
           if (info.player !== done.player) continue;

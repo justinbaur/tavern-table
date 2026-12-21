@@ -3,8 +3,9 @@ import react from '@vitejs/plugin-react';
 
 // Content Security Policy for the production build. It limits what a hostile
 // peer could make the page load even if a bug let bad data through:
-// images only from Scryfall, network only to Scryfall's API and the PeerJS
-// broker, and no third-party or inline scripts. (WebRTC data channels are not
+// images only from Scryfall, network only to Scryfall's API, the PeerJS
+// broker and (for the host's AI players) the Claude API or a model server on
+// localhost, and no third-party or inline scripts. (WebRTC data channels are not
 // covered by CSP, so peer traffic is unaffected.) Dev is left alone because
 // Vite's HMR client needs inline scripts and its own websocket.
 const CSP = [
@@ -14,7 +15,8 @@ const CSP = [
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   'font-src https://fonts.gstatic.com',
   "img-src 'self' data: https://*.scryfall.io",
-  'connect-src https://api.scryfall.com https://0.peerjs.com wss://0.peerjs.com',
+  // the AI player's model: the Claude API, or a model server on the host's own computer
+  'connect-src https://api.scryfall.com https://0.peerjs.com wss://0.peerjs.com https://api.anthropic.com http://localhost:* http://127.0.0.1:*',
   "object-src 'none'",
   "base-uri 'none'",
   "form-action 'none'",

@@ -257,7 +257,7 @@ export function LogPanel() {
               <time className="log-time" dateTime={new Date(l.t).toISOString()} title={new Date(l.t).toLocaleString()}>
                 {logTime(l.t)}
               </time>
-              {l.kind === 'chat' && <b>{actor?.name ?? '?'}: </b>}
+              {l.kind === 'chat' && <b>{actor?.bot ? '🤖 ' : ''}{actor?.name ?? '?'}: </b>}
               {l.text}
               {l.cards && l.cards.length > 0 && (
                 <span className="log-cards">
