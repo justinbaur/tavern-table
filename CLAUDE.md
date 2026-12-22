@@ -37,6 +37,10 @@ A P2P Magic: The Gathering tabletop. Static React app, no backend.
     - Client side, `spectating` in the store makes `dispatch` a no-op, `me` stays null (so `canSee` hides hands, libraries and face-down cards), and the UI hides the controls. Card and area menus are off; the ☰ menu passes `forSpectators`.
     - Like everything else, hidden cards are still in the replicated state, so watching is not secrecy against someone reading the raw data.
 - `src/deck/`: `parse.ts` handles text lists and ManaBox CSV. Section headings can be plain, `//`- or `#`-prefixed, colon- or count-suffixed, or `[BRACKETED]` as in ManaBox's default export. Card-type groups (Creatures, Lands…) and unknown bracketed headings count as main deck. `scryfall.ts` does a batch lookup through `/cards/collection` (75 per request), then falls back to a name-only lookup, then a fuzzy one.
+- `src/rules/glossary.ts`: the rules glossary (`ui/Glossary.tsx`, opened from ☰, Shift+G, the help overlay or Home).
+  - The definitions are **our own short summaries, never Wizards' text**, because the Comprehensive Rules are copyrighted. Each cites its CR section and the panel links to the official rules.
+  - The section numbers are from the CR effective `RULES_DATE`. Wizards renumbers keyword sections as new ones are added, so re-check them against the current CR when updating, and bump `RULES_DATE`.
+  - Every entry in `ABILITY_MARKERS` must have an entry (a test checks this), because the card preview shows each marker's definition.
 - `src/store.ts`: the Zustand store, holding the network session, replicated `game`, and local UI state.
 - `src/storage.ts`: localStorage for decks, prefs (including `gameDefaults`, the settings new hosted tables start with) and host autosaves. The per-tab `clientId` lives in sessionStorage and is used to rejoin your seat.
 - `src/ui/`:

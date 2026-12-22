@@ -68,6 +68,9 @@ export function Home() {
           <button className="link" onClick={() => useStore.getState().set({ showSettings: true })}>
             ⚙ Settings
           </button>
+          <button className="link" onClick={() => useStore.getState().set({ glossary: '' })}>
+            📖 Rules glossary
+          </button>
           {last && (last.role === 'client' || loadGame(last.code)) && (
             <button className="link" disabled={!ready} onClick={rejoin}>
               ↻ Rejoin your last table ({last.code}{last.role === 'host' ? ', as host' : last.spectate ? ', watching' : ''})

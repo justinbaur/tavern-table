@@ -349,6 +349,7 @@ const SHORTCUTS: [string, string][] = [
   ['Ctrl+Z', 'Undo your last action'],
   ['1–4 / 0', 'Jump to a player (1 = you) / whole table'],
   ['L', 'Toggle log'],
+  ['Shift+G', 'Rules glossary'],
   ['Esc', 'Close panels, clear selection'],
   ['Mouse', ''],
   ['Wheel', 'Zoom (trackpad: pan, pinch: zoom)'],
@@ -369,6 +370,7 @@ export function HelpOverlay() {
         <header>
           <strong>Keyboard & mouse</strong>
           <div className="spacer" />
+          <button onClick={() => set({ showHelp: false, glossary: '' })}>📖 Rules glossary</button>
           <button onClick={() => set({ showHelp: false })}>✕</button>
         </header>
         <dl>

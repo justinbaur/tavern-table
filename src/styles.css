@@ -2405,3 +2405,90 @@ body.dragging * {
 .game.spectating .life-zone .chip.ghost {
   visibility: hidden;
 }
+
+/* ---------- rules glossary ---------- */
+.glossary {
+  width: min(720px, 94vw);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+}
+.glossary-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 16px 6px;
+}
+.glossary-tools input {
+  width: 100%;
+}
+.glossary-cats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.glossary-cats button {
+  font-size: 12px;
+  padding: 2px 9px;
+}
+.glossary-cats button.on {
+  background: #e0a33a;
+  color: #1c140c;
+  border-color: #e0a33a;
+}
+.glossary-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0;
+  padding: 4px 16px 12px;
+}
+.glossary-entry {
+  padding: 8px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+.glossary-entry dt {
+  font-weight: 600;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.glossary-rule {
+  font-weight: 400;
+  font-size: 11px;
+  opacity: 0.6;
+  font-variant-numeric: tabular-nums;
+}
+.glossary-entry dd {
+  margin: 3px 0 0;
+  line-height: 1.45;
+  font-size: 14px;
+}
+.glossary-see {
+  opacity: 0.85;
+  font-size: 13px;
+}
+.glossary-see .link {
+  padding: 0;
+  font-size: inherit;
+}
+.glossary-foot {
+  padding: 8px 16px 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+.glossary-foot a {
+  color: #e0a33a;
+}
+/* ability markers in the card preview carry their definition */
+.preview-abilities .ability:has(.ability-def) {
+  display: flex;
+  flex-direction: column;
+  flex-basis: 100%;
+  padding: 3px 9px;
+}
+.preview-abilities .ability-def {
+  font-size: 11px;
+  line-height: 1.35;
+  opacity: 0.8;
+  font-weight: 400;
+}

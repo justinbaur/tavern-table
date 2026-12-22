@@ -26,10 +26,10 @@ export function useHotkeys() {
       if ((e.target as Element).closest('input, textarea, select')) return;
 
       if (e.key === 'Escape') {
-        s.set({ menu: null, prompt: null, viewer: null, showHelp: false, showSettings: false, selection: [] });
+        s.set({ menu: null, prompt: null, viewer: null, showHelp: false, showSettings: false, glossary: null, selection: [] });
         return;
       }
-      if (s.prompt || s.showSettings) return;
+      if (s.prompt || s.showSettings || s.glossary !== null) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         dispatch({ type: 'undo' });
@@ -130,6 +130,9 @@ export function useHotkeys() {
           break;
         case '?':
           s.set({ showHelp: !s.showHelp });
+          break;
+        case 'G':
+          s.set({ glossary: '', showHelp: false });
           break;
         case '0':
           s.focus('all');

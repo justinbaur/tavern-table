@@ -31,6 +31,7 @@ function counterMenu(ids: CardId[]): MenuItem[] {
         { label: 'Add 1', hint: kind === '+1/+1' ? '+' : undefined, onClick: () => cardOps.counter(ids, kind, 1) },
         { label: 'Remove 1', hint: kind === '+1/+1' ? '−' : undefined, onClick: () => cardOps.counter(ids, kind, -1) },
         { label: 'Add N…', onClick: () => askNumber(`Add how many ${kind} counters?`, undefined, (n) => cardOps.counter(ids, kind, n)) },
+        { label: 'Remove N…', onClick: () => askNumber(`Remove how many ${kind} counters?`, undefined, (n) => cardOps.counter(ids, kind, -n)) },
       ],
     })),
     { divider: true, label: '' },

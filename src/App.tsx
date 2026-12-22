@@ -7,6 +7,7 @@ import { Table } from './ui/Table';
 import { DiceOverlay, RollWatcher } from './ui/Dice';
 import { DieGhost } from './ui/BoardDice';
 import { SettingsPanel } from './ui/Settings';
+import { Glossary } from './ui/Glossary';
 import { TableFlipBanner, TableFlipWatcher, TurnSoundWatcher } from './ui/TableFlip';
 import { useHotkeys } from './ui/hotkeys';
 
@@ -29,6 +30,7 @@ export function App() {
       <ContextMenu />
       <NumberPromptDialog />
       <SettingsPanel />
+      <Glossary />
       <Toasts />
     </>
   );

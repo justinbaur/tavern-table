@@ -15,6 +15,7 @@ import { askNumber, canSee, cardOps, libraryOps, turnOps } from './ops';
 
 const DICE = [4, 6, 8, 10, 12, 20];
 import { NetDot, NetLabel } from './NetDot';
+import { findTerm, ruleLabel } from '../rules/glossary';
 import { hoverCard, useClearHoverOnUnmount } from './PlayerArea';
 
 // ------------------------------------------------------------------ top bar
@@ -80,6 +81,7 @@ export function TopBar() {
       { label: `${sounds ? '✓ ' : ''}Sound effects`, onClick: () => set({ sounds: !sounds }) },
       { label: 'Settings…', onClick: () => set({ showSettings: true }) },
       { label: 'Keyboard shortcuts', hint: '?', onClick: () => set({ showHelp: true }) },
+      { label: 'Rules glossary', hint: '⇧G', onClick: () => set({ glossary: '' }) },
       { divider: true, label: '' },
       ...(spectating ? [] : [{ label: 'Concede', onClick: () => confirm('Concede the game?') && dispatch({ type: 'concede' }) }]),
       { label: spectating ? 'Stop watching' : 'Leave table', onClick: () => confirm('Leave this table?') && useStore.getState().leave() },
@@ -322,11 +324,15 @@ export function Preview() {
       {preview.faceDown && <div className="preview-note">Face down — hidden from others</div>}
       {abilities.length > 0 && (
         <div className="preview-abilities">
-          {abilities.map((a) => (
-            <span key={a} className="ability">
-              {a}
-            </span>
-          ))}
+          {abilities.map((a) => {
+            const term = findTerm(a);
+            return (
+              <span key={a} className="ability" title={term ? `${term.text} (${ruleLabel(term)})` : undefined}>
+                {a}
+                {term && <small className="ability-def">{term.text}</small>}
+              </span>
+            );
+          })}
         </div>
       )}
     </div>

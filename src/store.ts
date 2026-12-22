@@ -94,6 +94,8 @@ interface Store {
   tableTheme: TableTheme;
   sounds: boolean;
   showHelp: boolean;
+  /** The rules glossary: null when closed, otherwise the search it opened with. */
+  glossary: string | null;
   showSettings: boolean;
   /** A table flip playing right now (see ui/TableFlip.tsx). */
   flipFx: { by: PlayerId | null; id: number } | null;
@@ -150,6 +152,7 @@ export const useStore = create<Store>((set, get) => {
     tableTheme: prefs.tableTheme,
     sounds: prefs.sounds,
     showHelp: false,
+    glossary: null,
     showSettings: false,
     flipFx: null,
     focusRequest: null,

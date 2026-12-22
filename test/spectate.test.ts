@@ -91,7 +91,8 @@ describe('spectators', () => {
     t.engine.load({ ...t.engine.state, phase: 'playing' });
     const late = t.connect();
     late.say({ t: 'hello', clientId: clientId(), name: 'Late' });
-    await settle();
+    // joining hashes the client id first, which can take a few ticks
+    for (let i = 0; i < 200 && !late.last('reject'); i++) await new Promise((r) => realTimeout(r, 5));
     expect(late.last('reject')).to.not.equal(undefined);
     const watcher = t.connect();
     watcher.say({ t: 'hello', clientId: clientId(), name: 'Eve', spectate: true });
