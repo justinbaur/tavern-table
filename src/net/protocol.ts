@@ -8,8 +8,13 @@ import type { GameState, PlayerId } from '../game/types';
 import type { NetLink } from './latency';
 
 export type ClientMsg =
-  /** `spectate`: watch the table without a seat (read-only). */
-  | { t: 'hello'; clientId: string; name: string; spectate?: boolean }
+  /**
+   * `spectate`: watch the table without a seat (read-only).
+   * `session` + `attempt`: a random id per client session and a count of the
+   * connections it has opened, so the host can tell a late hello from an old
+   * attempt (ignored) from a reconnect or another tab (replaces the old link).
+   */
+  | { t: 'hello'; clientId: string; name: string; spectate?: boolean; attempt?: number; session?: string }
   | { t: 'intent'; action: Action }
   | { t: 'resync' }
   | { t: 'pong'; id: number };
@@ -22,7 +27,8 @@ export type HostMsg =
   /** `watching`: the names of everyone spectating. */
   | { t: 'presence'; online: PlayerId[]; watching?: string[] }
   | { t: 'error'; message: string }
-  | { t: 'reject'; message: string }
+  /** `retry`: a temporary refusal (busy, or a stale attempt). The guest keeps trying instead of leaving. */
+  | { t: 'reject'; message: string; retry?: boolean }
   /** Latency probe: echo the id back as a pong. */
   | { t: 'ping'; id: number }
   /** Every guest's link to the host, keyed by player. */
@@ -71,6 +77,16 @@ export function sanitizeWatching(v: unknown): string[] {
     .filter((x): x is string => typeof x === 'string')
     .slice(0, MAX_WATCHERS)
     .map((x) => x.trim().slice(0, 24) || 'Someone');
+}
+
+/** A hello's attempt number: a non-negative safe integer, or 0 when missing or malformed. */
+export function attemptOf(v: unknown): number {
+  return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : 0;
+}
+
+/** Retry delay for the nth failure in a row (n from 0): doubles from `base`, capped at `max`. */
+export function backoff(n: number, base: number, max: number): number {
+  return Math.min(max, base * 2 ** Math.max(0, Math.min(n, 16)));
 }
 
 export function normalizeCode(code: string): string {

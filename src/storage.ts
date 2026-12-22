@@ -9,6 +9,9 @@ const K = {
   prefs: 'tt:prefs',
   save: (room: string) => `tt:save:${room}`,
   clientId: 'tt:clientId',
+  seats: 'tt:seats',
+  hostToken: (room: string) => `tt:hostToken:${room}`,
+  active: 'tt:active',
 };
 
 function read<T>(store: Storage | undefined, key: string, fallback: T): T {
@@ -113,9 +116,92 @@ export function clientId(): string {
   return id;
 }
 
-/** Adopt a previous identity (e.g. rejoining after the browser was closed). */
-export function setClientId(id: string) {
-  write(session, K.clientId, id);
+/** Most rooms whose seat identity is remembered; the oldest are forgotten first. */
+const MAX_SEATS = 20;
+
+interface SeatEntry {
+  id: string;
+  at: number;
+}
+
+/** Testing two seats in one browser: `?newseat` gives this tab its own identity. */
+function wantsNewSeat(): boolean {
+  try {
+    return typeof location !== 'undefined' && new URLSearchParams(location.search).has('newseat');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The identity to join `room` with. It is remembered per room in localStorage,
+ * so the same browser reclaims its seat from a new tab or after a restart.
+ * With `?newseat` in the URL, the tab uses its own per-tab id and leaves the map alone.
+ */
+export function seatId(room: string): string {
+  if (wantsNewSeat()) {
+    const key = `${K.clientId}:new`;
+    let id = read<string | null>(session, key, null);
+    if (!id) {
+      id = crypto.randomUUID();
+      write(session, key, id);
+    }
+    return id;
+  }
+  const seats = read<Record<string, SeatEntry>>(local, K.seats, {});
+  const id = typeof seats[room]?.id === 'string' ? seats[room].id : clientId();
+  // the room just used goes first, then the rest newest first
+  const others = Object.entries(seats)
+    .filter(([k, v]) => k !== room && typeof v?.id === 'string')
+    .sort((a, b) => b[1].at - a[1].at);
+  const keep = [[room, { id, at: Date.now() }] as const, ...others].slice(0, MAX_SEATS);
+  write(local, K.seats, Object.fromEntries(keep));
+  return id;
+}
+
+/** Remember `id` as this browser's identity for `room`, unless one is already remembered. */
+export function adoptSeat(room: string, id: string) {
+  const seats = read<Record<string, SeatEntry>>(local, K.seats, {});
+  if (typeof seats[room]?.id === 'string') return;
+  write(local, K.seats, { ...seats, [room]: { id, at: Date.now() } });
+}
+
+/**
+ * The PeerJS token this browser hosts `room` with. The signaling server lets a
+ * matching token take over the room's id straight away, so a reloaded host
+ * isn't locked out while the server still holds its old, dead registration.
+ */
+export function hostToken(room: string): string {
+  let token = read<string | null>(local, K.hostToken(room), null);
+  if (typeof token !== 'string' || !/^[a-z0-9]{8,32}$/.test(token)) {
+    token = crypto.randomUUID().replace(/-/g, '').slice(0, 24);
+    write(local, K.hostToken(room), token);
+  }
+  return token;
+}
+
+// ---------------------------------------------------------------- active session
+
+/** The room this tab is in, so a reload goes straight back to it. */
+export interface ActiveRoom {
+  code: string;
+  role: 'host' | 'client';
+  spectate?: boolean;
+}
+
+export function loadActive(): ActiveRoom | null {
+  const a = read<ActiveRoom | null>(session, K.active, null);
+  return a && typeof a.code === 'string' && (a.role === 'host' || a.role === 'client') ? a : null;
+}
+
+export function saveActive(a: ActiveRoom | null) {
+  if (a) write(session, K.active, a);
+  else
+    try {
+      session?.removeItem(K.active);
+    } catch {
+      /* ignore */
+    }
 }
 
 // ---------------------------------------------------------------- host autosave
@@ -153,6 +239,7 @@ export function listSaves(): HostSave[] {
 export function deleteSave(room: string) {
   try {
     local?.removeItem(K.save(room));
+    local?.removeItem(K.hostToken(room));
   } catch {
     /* ignore */
   }

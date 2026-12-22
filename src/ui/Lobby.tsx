@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { MAX_PLAYERS } from '../game/types';
 import { normalizeCode } from '../net/protocol';
-import { deleteSave, listDecks, listSaves, loadGame, loadPrefs, savePrefs, setClientId, type SavedDeck } from '../storage';
+import { deleteSave, listDecks, listSaves, loadGame, loadPrefs, savePrefs, type SavedDeck } from '../storage';
 import { dispatch, useStore } from '../store';
 import { DeckManager, deckSummary } from './DeckManager';
 import { NetDot, NetLabel } from './NetDot';
@@ -15,17 +15,11 @@ export function Home() {
   const [saves, setSaves] = useState(listSaves);
   const hostGame = useStore((s) => s.hostGame);
   const joinGame = useStore((s) => s.joinGame);
+  const rejoinGame = useStore((s) => s.rejoin);
   const ready = name.trim().length > 0;
   const last = prefs.lastRoom;
 
-  const rejoin = () => {
-    if (!last) return;
-    if (last.clientId) setClientId(last.clientId);
-    if (last.role === 'host') {
-      const save = loadGame(last.code);
-      if (save) hostGame(name.trim(), { code: last.code, state: save.state });
-    } else joinGame(last.code, name.trim(), !!last.spectate);
-  };
+  const rejoin = () => rejoinGame('last', name.trim());
 
   return (
     <div className="home">

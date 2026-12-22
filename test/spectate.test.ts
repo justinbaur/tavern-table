@@ -1,69 +1,9 @@
 import { expect } from 'chai';
-import type { DataConnection } from 'peerjs';
-import { HostEngine } from '../src/game/host';
-import { createInitialState } from '../src/game/reducer';
-import { NetHost } from '../src/net/peer';
-import { MAX_WATCHERS, sanitizeWatching, type HostMsg } from '../src/net/protocol';
-
-/** A stand-in data channel: records what the host sends, and lets a test send messages to it. */
-class FakeConn {
-  open = true;
-  sent: HostMsg[] = [];
-  closed = false;
-  private handlers = new Map<string, ((d?: unknown) => void)[]>();
-  on(ev: string, fn: (d?: unknown) => void) {
-    this.handlers.set(ev, [...(this.handlers.get(ev) ?? []), fn]);
-    return this;
-  }
-  send(raw: string) {
-    // the host only sends small messages here, so no chunks
-    if (raw[0] === 'M') this.sent.push(JSON.parse(raw.slice(1)));
-  }
-  close() {
-    this.closed = true;
-  }
-  /** Deliver a client message to the host. */
-  say(msg: unknown) {
-    for (const fn of this.handlers.get('data') ?? []) fn('M' + JSON.stringify(msg));
-  }
-  last<T extends HostMsg['t']>(t: T): Extract<HostMsg, { t: T }> | undefined {
-    return [...this.sent].reverse().find((m) => m.t === t) as Extract<HostMsg, { t: T }> | undefined;
-  }
-}
-
-const settle = async () => {
-  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
-};
-let ids = 0;
-const clientId = () => `00000000-0000-4000-8000-${String(++ids).padStart(12, '0')}`;
-
-function hostTable() {
-  const engine = new HostEngine(createInitialState('Alice'), Math.random);
-  const presence: { online: string[]; watching: string[] }[] = [];
-  const host = new NetHost('ABCDEF', engine, {
-    onState: () => {},
-    onStatus: () => {},
-    onPresence: (online, watching) => presence.push({ online, watching }),
-    onNet: () => {},
-    onError: () => {},
-  });
-  const connect = () => {
-    const c = new FakeConn();
-    (host as unknown as { accept(c: DataConnection): void }).accept(c as unknown as DataConnection);
-    return c;
-  };
-  return { engine, host, presence, connect };
-}
+import { MAX_WATCHERS, sanitizeWatching } from '../src/net/protocol';
+import { hostTable, newClientId as clientId, settle, skipLongTimers, until } from './helpers/fake-net';
 
 describe('spectators', () => {
-  // the host drops connections that never say hello after 10s; don't keep mocha waiting for that timer
-  const realTimeout = globalThis.setTimeout;
-  before(() => {
-    globalThis.setTimeout = ((fn: () => void, ms?: number) => (ms && ms >= 1000 ? 0 : realTimeout(fn, ms))) as typeof setTimeout;
-  });
-  after(() => {
-    globalThis.setTimeout = realTimeout;
-  });
+  skipLongTimers();
 
   it('watch without taking a seat, and get every update', async () => {
     const t = hostTable();
@@ -92,7 +32,7 @@ describe('spectators', () => {
     const late = t.connect();
     late.say({ t: 'hello', clientId: clientId(), name: 'Late' });
     // joining hashes the client id first, which can take a few ticks
-    for (let i = 0; i < 200 && !late.last('reject'); i++) await new Promise((r) => realTimeout(r, 5));
+    await until(() => late.last('reject'));
     expect(late.last('reject')).to.not.equal(undefined);
     const watcher = t.connect();
     watcher.say({ t: 'hello', clientId: clientId(), name: 'Eve', spectate: true });

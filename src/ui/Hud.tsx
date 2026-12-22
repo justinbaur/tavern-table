@@ -179,11 +179,40 @@ export function TopBar() {
   );
 }
 
+/** Seconds since the link stopped being connected, ticking; null while connected (or closed). */
+export function useOutageSeconds(): number | null {
+  const down = useStore((s) => s.status !== 'connected' && s.status !== 'closed');
+  const [since, setSince] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!down) {
+      setSince(null);
+      return;
+    }
+    setSince(Date.now());
+    setNow(Date.now());
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [down]);
+  return down && since !== null ? Math.max(0, Math.floor((now - since) / 1000)) : null;
+}
+
+/** "45s" or "2m 05s". */
+export function formatOutage(sec: number): string {
+  return sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m ${String(sec % 60).padStart(2, '0')}s`;
+}
+
 export function ConnectionBanner() {
   const status = useStore((s) => s.status);
   const msg = useStore((s) => s.statusMsg);
+  const outage = useOutageSeconds();
   if (status === 'connected' || status === 'closed') return null;
-  return <div className="banner">{msg ?? (status === 'connecting' ? 'Connecting…' : 'Reconnecting…')}</div>;
+  return (
+    <div className="banner" role="status">
+      {msg ?? (status === 'connecting' ? 'Connecting…' : 'Reconnecting…')}
+      {outage !== null && outage >= 3 && <span className="banner-time"> · still trying ({formatOutage(outage)})</span>}
+    </div>
+  );
 }
 
 // ------------------------------------------------------------------ hand

@@ -11,6 +11,14 @@ export const PING_INTERVAL_MS = 3000;
 const SAMPLES = 10;
 /** A guest that hears nothing from the host for this long treats the host as stalled. */
 export const HOST_SILENT_MS = PING_INTERVAL_MS * 3;
+/**
+ * Silence this long means the link is dead, even if WebRTC hasn't noticed yet
+ * (that can take 30 s or more). The guest drops it and reconnects; the host
+ * drops a guest that has missed this many pings' worth.
+ */
+export const HOST_DEAD_MS = PING_INTERVAL_MS * 5;
+/** Pings in a row a guest may miss before the host drops its connection. */
+export const DEAD_MISSES = HOST_DEAD_MS / PING_INTERVAL_MS;
 
 export type Route = 'direct' | 'relay';
 

@@ -1,5 +1,5 @@
 import { useStore } from './store';
-import { ContextMenu, ConnectionBanner, DragLayer, HandBar, NumberPromptDialog, Preview, Toasts, TopBar } from './ui/Hud';
+import { ContextMenu, ConnectionBanner, DragLayer, formatOutage, HandBar, NumberPromptDialog, Preview, Toasts, TopBar, useOutageSeconds } from './ui/Hud';
 import { Home, Room } from './ui/Lobby';
 import { HelpOverlay, LogPanel, PlanarPanel, ZoneViewer } from './ui/Panels';
 import { TokenPanel } from './ui/TokenPanel';
@@ -38,10 +38,12 @@ export function App() {
 
 function Connecting({ status, message }: { status: string; message: string | null }) {
   const leave = useStore((s) => s.leave);
+  const outage = useOutageSeconds();
   return (
     <div className="connecting">
       <div className="spinner" />
       <p>{message ?? (status === 'reconnecting' ? 'Reconnecting…' : 'Connecting to the table…')}</p>
+      {outage !== null && outage >= 5 && <p className="muted small">Still trying… {formatOutage(outage)}</p>}
       <button onClick={leave}>Cancel</button>
     </div>
   );

@@ -10,7 +10,7 @@ import { NetClient, NetHost, type NetStatus } from './net/peer';
 import { newRoomCode } from './net/protocol';
 import type { NetLink } from './net/latency';
 import type { TableTheme } from './game/geometry';
-import { clientId, loadPrefs, saveGame, savePrefs } from './storage';
+import { adoptSeat, clientId, hostToken, loadActive, loadGame, loadPrefs, saveActive, saveGame, savePrefs, seatId } from './storage';
 
 export type ViewerMode = 'view' | 'scry' | 'surveil' | 'search' | 'look';
 
@@ -103,6 +103,11 @@ interface Store {
 
   hostGame(name: string, resume?: { code: string; state: GameState }): void;
   joinGame(code: string, name: string, spectate?: boolean): void;
+  /**
+   * Go back to a table: the one this tab was in before a reload (`'reload'`),
+   * or the last one from Home (`'last'`). Returns false when there's nothing to rejoin.
+   */
+  rejoin(which: 'reload' | 'last', name?: string): boolean;
   leave(): void;
   dispatch(action: Action): void;
   toast(text: string, kind?: Toast['kind']): void;
@@ -114,13 +119,25 @@ let host: NetHost | null = null;
 let client: NetClient | null = null;
 let toastId = 0;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingSave: (() => void) | null = null;
+
+/** Write a waiting autosave now (the page is going away, e.g. a reload). */
+export function flushSave() {
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = null;
+  pendingSave?.();
+  pendingSave = null;
+}
+
+if (typeof window !== 'undefined') window.addEventListener('pagehide', flushSave);
 
 const prefs = loadPrefs();
 
 export const useStore = create<Store>((set, get) => {
   const autosave = (code: string, state: GameState) => {
     if (saveTimer) clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => saveGame(code, state), 500);
+    pendingSave = () => saveGame(code, state);
+    saveTimer = setTimeout(flushSave, 500);
   };
 
   return {
@@ -163,7 +180,10 @@ export const useStore = create<Store>((set, get) => {
       // resuming (maybe in another tab): the host seat is local, so just re-key the save
       const fixed: GameState = resume ? prepareResume(resume.state) : createInitialState(name, loadPrefs().gameDefaults);
       const engine = new HostEngine(fixed, cryptoRng);
-      host = new NetHost(code, engine, {
+      host = new NetHost(
+        code,
+        engine,
+        {
         onState: (s) => {
           set({ game: s });
           autosave(code, s);
@@ -172,9 +192,12 @@ export const useStore = create<Store>((set, get) => {
         onPresence: (online, watching) => set({ online, watching }),
         onNet: (net) => set({ net }),
         onError: (m) => get().toast(m),
-      });
+        },
+        hostToken(code),
+      );
       set({ role: 'host', code, me: fixed.hostId, game: fixed, online: [fixed.hostId], selection: [] });
       savePrefs({ name, lastRoom: { code, role: 'host', clientId: clientId() } });
+      saveActive({ code, role: 'host' });
       saveGame(code, fixed);
       host.start();
       get().focus('all');
@@ -182,7 +205,9 @@ export const useStore = create<Store>((set, get) => {
 
     joinGame(code, name, spectate = false) {
       get().leave();
-      client = new NetClient(code, clientId(), name, {
+      // the same identity for this room from any tab, so the seat can be reclaimed
+      const id = seatId(code);
+      client = new NetClient(code, id, name, {
         onWelcome: (you, state, online, watching) => {
           const first = get().game === null;
           set({ me: spectate ? null : you, game: state, online, watching });
@@ -209,19 +234,37 @@ export const useStore = create<Store>((set, get) => {
         onStatus: (status, msg) => set({ status, statusMsg: msg ?? null }),
         onError: (m) => get().toast(m),
         onRejected: (m) => {
-          get().leave();
+          get().leave(); // also forgets the active room, so a reload doesn't knock again
           get().toast(m);
         },
       }, spectate);
       set({ role: 'client', code, game: null, me: null, selection: [], spectating: spectate });
-      savePrefs({ name, lastRoom: { code, role: 'client', clientId: clientId(), ...(spectate ? { spectate: true } : {}) } });
+      savePrefs({ name, lastRoom: { code, role: 'client', clientId: id, ...(spectate ? { spectate: true } : {}) } });
+      saveActive({ code, role: 'client', ...(spectate ? { spectate: true } : {}) });
       client.start();
+    },
+
+    rejoin(which, name = loadPrefs().name) {
+      const room = which === 'reload' ? loadActive() : loadPrefs().lastRoom;
+      if (!room || !name.trim()) return false;
+      if (room.role === 'host') {
+        const save = loadGame(room.code);
+        if (!save) return false;
+        get().hostGame(name.trim(), { code: room.code, state: save.state });
+      } else {
+        // saves from before per-room seats kept the identity only in lastRoom
+        const legacy = (room as { clientId?: unknown }).clientId;
+        if (typeof legacy === 'string' && legacy) adoptSeat(room.code, legacy);
+        get().joinGame(room.code, name.trim(), !!room.spectate);
+      }
+      return true;
     },
 
     leave() {
       host?.close();
       client?.close();
       host = client = null;
+      saveActive(null);
       set({ role: 'none', code: null, game: null, me: null, net: {}, hostSilent: false, spectating: false, watching: [], status: 'closed', statusMsg: null, viewer: null, menu: null });
     },
 

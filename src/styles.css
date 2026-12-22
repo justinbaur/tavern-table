@@ -577,6 +577,10 @@ input.inline {
   margin-left: 4px;
 }
 
+.banner-time {
+  opacity: 0.75;
+  font-variant-numeric: tabular-nums;
+}
 .banner {
   position: fixed;
   top: 54px;

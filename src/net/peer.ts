@@ -6,8 +6,8 @@ import Peer, { type DataConnection } from 'peerjs';
 import { ActionError, type Action, type ActionEnvelope } from '../game/actions';
 import type { HostEngine, HostResult } from '../game/host';
 import type { GameState, PlayerId } from '../game/types';
-import { HOST_SILENT_MS, LinkTracker, PING_INTERVAL_MS, readRoute, sanitizeLinks, type NetLink } from './latency';
-import { HOST_RX_LIMITS, isClientId, MAX_WATCHERS, PEER_PREFIX, Receiver, sanitizeWatching, seatKeyOf, send, type ClientMsg, type HostMsg } from './protocol';
+import { DEAD_MISSES, HOST_DEAD_MS, HOST_SILENT_MS, LinkTracker, PING_INTERVAL_MS, readRoute, sanitizeLinks, type NetLink } from './latency';
+import { attemptOf, backoff, HOST_RX_LIMITS, isClientId, MAX_WATCHERS, PEER_PREFIX, Receiver, sanitizeWatching, seatKeyOf, send, type ClientMsg, type HostMsg } from './protocol';
 
 export type NetStatus = 'connecting' | 'connected' | 'reconnecting' | 'closed';
 
@@ -17,6 +17,18 @@ const PEER_OPTS = { debug: 1 } as const;
 const MAX_CONNECTIONS = 12;
 /** A connection must say hello this quickly or it is dropped. */
 const HELLO_TIMEOUT_MS = 10_000;
+/** Host retries for the signaling server: 2 s, 4 s, 8 s, then every 10 s, forever. */
+const HOST_RETRY_BASE_MS = 2000;
+const HOST_RETRY_MAX_MS = 10_000;
+/** Guest retries: 1 s, 2 s, 4 s, then every 5 s, forever. */
+const CLIENT_RETRY_BASE_MS = 1000;
+const CLIENT_RETRY_MAX_MS = 5000;
+/** A connection attempt that hasn't been welcomed this quickly is abandoned and retried. */
+export const CONNECT_TIMEOUT_MS = 8000;
+/** PeerJS errors about the signaling server, not about a connection to another peer. */
+const SIGNALING_ERRORS = new Set(['network', 'disconnected', 'server-error', 'socket-error', 'socket-closed']);
+/** Most characters in a hello's session id. */
+const MAX_SESSION = 40;
 /** Per-connection token bucket: bursts of 40 messages, 10/second sustained. */
 const RATE_BURST = 40;
 const RATE_PER_SEC = 10;
@@ -27,6 +39,9 @@ interface ConnInfo {
   watcher: string | null;
   /** hello is accepted once per connection. */
   greeted: boolean;
+  /** The client session that opened this connection, and which of its attempts this is. */
+  session: string;
+  attempt: number;
   tokens: number;
   refilled: number;
   warned: boolean;
@@ -53,7 +68,9 @@ export class NetHost {
   private peer: Peer | null = null;
   private conns = new Map<DataConnection, ConnInfo>();
   private closed = false;
-  private retries = 0;
+  /** Signaling failures in a row, for the backoff. */
+  private failures = 0;
+  private restartTimer: ReturnType<typeof setTimeout> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private pingSeq = 0;
 
@@ -61,42 +78,71 @@ export class NetHost {
     readonly code: string,
     readonly engine: HostEngine,
     private cb: HostCallbacks,
+    /**
+     * The PeerJS token this browser always hosts this room with. The signaling
+     * server hands a taken id to a socket with the matching token, so a reload
+     * gets the room code back at once instead of waiting for the old one to expire.
+     */
+    private token?: string,
   ) {}
 
   start() {
     this.cb.onStatus('connecting');
-    const peer = new Peer(PEER_PREFIX + this.code, PEER_OPTS);
+    this.openPeer();
+    if (!this.pingTimer) this.pingTimer = setInterval(() => this.pingAll(), PING_INTERVAL_MS);
+  }
+
+  private openPeer() {
+    if (this.closed) return;
+    const peer = new Peer(PEER_PREFIX + this.code, this.token ? { ...PEER_OPTS, token: this.token } : PEER_OPTS);
     this.peer = peer;
     peer.on('open', () => {
-      this.retries = 0;
+      if (peer !== this.peer) return;
+      this.failures = 0;
       this.cb.onStatus('connected');
       this.cb.onPresence(this.online(), this.watching());
     });
-    peer.on('connection', (conn) => this.accept(conn));
-    peer.on('disconnected', () => {
-      // lost the signaling server; existing data channels keep working
-      if (!this.closed && !peer.destroyed) setTimeout(() => !peer.destroyed && peer.reconnect(), 2000);
-    });
+    peer.on('connection', (conn) => peer === this.peer && this.accept(conn));
+    // lost the signaling server; existing data channels keep working while we get it back
+    peer.on('disconnected', () => peer === this.peer && this.scheduleRestart());
     peer.on('error', (err) => {
+      if (peer !== this.peer) return;
       const type = (err as { type?: string }).type;
-      if (type === 'unavailable-id' && !this.closed && this.retries < 15) {
-        // our previous session (e.g. before a refresh) may still hold the id briefly
-        this.retries++;
-        this.cb.onStatus('connecting', 'Reclaiming room code…');
-        peer.destroy();
-        setTimeout(() => !this.closed && this.start(), 2000);
+      if (type === 'peer-unavailable') return;
+      if (peer.open) {
+        this.cb.onStatus('connected', String(err.message ?? err));
         return;
       }
-      if (type === 'peer-unavailable') return;
-      this.cb.onStatus(peer.open ? 'connected' : 'reconnecting', String(err.message ?? err));
+      // our previous session (e.g. before a refresh) may still hold the id for a while
+      const msg = type === 'unavailable-id' ? 'Reclaiming room code…' : type === 'network' ? 'Offline — retrying…' : `${String(err.message ?? err)} — retrying…`;
+      this.cb.onStatus('reconnecting', msg);
+      this.scheduleRestart();
     });
-    if (!this.pingTimer) this.pingTimer = setInterval(() => this.pingAll(), PING_INTERVAL_MS);
+  }
+
+  /**
+   * Get the signaling server back, however long it takes. A peer that opened
+   * before is only disconnected and reconnects with its id (keeping its data
+   * channels); one that never opened was destroyed by PeerJS and is made anew.
+   */
+  private scheduleRestart() {
+    if (this.closed || this.restartTimer) return;
+    const delay = backoff(this.failures++, HOST_RETRY_BASE_MS, HOST_RETRY_MAX_MS);
+    this.restartTimer = setTimeout(() => {
+      this.restartTimer = null;
+      const peer = this.peer;
+      if (this.closed || !peer) return;
+      if (peer.destroyed) this.openPeer();
+      else if (peer.disconnected) peer.reconnect();
+      // otherwise it is open, or still connecting and will report back
+    }, delay);
   }
 
   close() {
     this.closed = true;
     if (this.pingTimer) clearInterval(this.pingTimer);
-    this.pingTimer = null;
+    if (this.restartTimer) clearTimeout(this.restartTimer);
+    this.pingTimer = this.restartTimer = null;
     this.peer?.destroy();
     this.cb.onStatus('closed');
   }
@@ -118,14 +164,15 @@ export class NetHost {
   }
 
   private accept(conn: DataConnection) {
+    if (this.conns.size >= MAX_CONNECTIONS) this.pruneDead();
     if (this.conns.size >= MAX_CONNECTIONS) {
       conn.on('open', () => {
-        send(conn, { t: 'reject', message: 'The table is busy — try again shortly' });
+        send(conn, { t: 'reject', message: 'The table is busy — trying again…', retry: true });
         setTimeout(() => conn.close(), 500);
       });
       return;
     }
-    this.conns.set(conn, { player: null, watcher: null, greeted: false, tokens: RATE_BURST, refilled: Date.now(), warned: false, link: new LinkTracker() });
+    this.conns.set(conn, { player: null, watcher: null, greeted: false, session: '', attempt: 0, tokens: RATE_BURST, refilled: Date.now(), warned: false, link: new LinkTracker() });
     const rx = new Receiver<ClientMsg>((msg) => this.onMessage(conn, msg), HOST_RX_LIMITS);
     conn.on('data', (data) => rx.push(data));
     setTimeout(() => {
@@ -171,8 +218,10 @@ export class NetHost {
       case 'hello': {
         if (info.greeted) return;
         info.greeted = true;
-        const { clientId, name, spectate } = msg as { clientId?: unknown; name?: unknown; spectate?: unknown };
+        const { clientId, name, spectate, session, attempt } = msg as { clientId?: unknown; name?: unknown; spectate?: unknown; session?: unknown; attempt?: unknown };
         if (!isClientId(clientId)) return this.reject(conn, 'Could not join');
+        info.session = typeof session === 'string' ? session.slice(0, MAX_SESSION) : '';
+        info.attempt = attemptOf(attempt);
         if (spectate === true) return this.watch(conn, typeof name === 'string' ? name : '');
         void this.hello(conn, clientId, typeof name === 'string' ? name : '');
         return;
@@ -188,9 +237,9 @@ export class NetHost {
     }
   }
 
-  private reject(conn: DataConnection, message: string) {
+  private reject(conn: DataConnection, message: string, retry = false) {
     this.conns.delete(conn);
-    send(conn, { t: 'reject', message });
+    send(conn, { t: 'reject', message, ...(retry ? { retry: true } : {}) });
     setTimeout(() => conn.close(), 500);
     this.presence();
   }
@@ -221,14 +270,20 @@ export class NetHost {
     }
     // the host's seat is only ever driven locally (it has no claimable key, but be explicit)
     if (player.id === this.engine.state.hostId) return this.reject(conn, 'Could not join');
-    // a second tab with the same identity replaces the first
+    const mine = this.conns.get(conn)!;
+    const sameSession = (other: ConnInfo) => mine.session !== '' && other.session === mine.session;
+    // a late hello from an older attempt of the same session must not unseat the newer one
+    for (const [c, other] of this.conns)
+      if (c !== conn && other.player === player.id && sameSession(other) && other.attempt > mine.attempt)
+        return this.reject(conn, 'Replaced by a newer connection', true);
+    // otherwise the newest arrival wins: a reconnect replaces its old link, a second tab replaces the first
     for (const [c, other] of this.conns) {
       if (other.player !== player.id || c === conn) continue;
       this.conns.delete(c);
-      send(c, { t: 'reject', message: 'You joined this table from another tab' });
+      send(c, sameSession(other) ? { t: 'reject', message: 'Replaced by a newer connection', retry: true } : { t: 'reject', message: 'You joined this table from another tab' });
       setTimeout(() => c.close(), 500);
     }
-    this.conns.get(conn)!.player = player.id;
+    mine.player = player.id;
     send(conn, { t: 'welcome', you: player.id, state: this.engine.state, online: this.online(), watching: this.watching() });
     this.presence();
   }
@@ -283,6 +338,23 @@ export class NetHost {
           if (r) info.link.route = r;
         });
     }
+    this.pruneDead();
+  }
+
+  /**
+   * Drop guests that have stopped answering pings. A link that died with the
+   * network can take a long time to close by itself, and until it does it holds
+   * a connection slot and shows the player as online.
+   */
+  private pruneDead() {
+    let dropped = false;
+    for (const [c, info] of this.conns) {
+      if (!joined(info) || info.link.missed < DEAD_MISSES) continue;
+      this.conns.delete(c);
+      c.close();
+      dropped = true;
+    }
+    if (dropped) this.presence();
   }
 
   private shareNet() {
@@ -315,9 +387,19 @@ export class NetClient {
   private conn: DataConnection | null = null;
   private closed = false;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private connectTimer: ReturnType<typeof setTimeout> | null = null;
+  private signalTimer: ReturnType<typeof setTimeout> | null = null;
   private watchTimer: ReturnType<typeof setInterval> | null = null;
   private lastHeard = 0;
   private silent = false;
+  /** Failures in a row since the last welcome, for the backoff. */
+  private failures = 0;
+  private signalFailures = 0;
+  /** The current connection has been welcomed by the host. */
+  private welcomed = false;
+  /** Counts the connections this session opens; sent in hello so the host can order them. */
+  private attempt = 0;
+  private readonly session = crypto.randomUUID();
 
   constructor(
     readonly code: string,
@@ -338,7 +420,9 @@ export class NetClient {
     if (this.closed) return;
     this.closed = true;
     if (this.retryTimer) clearTimeout(this.retryTimer);
+    if (this.signalTimer) clearTimeout(this.signalTimer);
     if (this.watchTimer) clearInterval(this.watchTimer);
+    this.clearConnectTimer();
     this.peer?.destroy();
     this.cb.onStatus('closed');
   }
@@ -356,16 +440,25 @@ export class NetClient {
   private connect() {
     if (this.closed) return;
     if (!this.peer || this.peer.destroyed) {
-      this.peer = new Peer(PEER_OPTS);
-      this.peer.on('open', () => this.openConn());
-      this.peer.on('error', (err) => {
+      const peer = new Peer(PEER_OPTS);
+      this.peer = peer;
+      peer.on('open', () => {
+        if (peer !== this.peer) return;
+        this.signalFailures = 0;
+        // getting the signaling server back doesn't touch a working link to the host
+        if (!this.linked()) this.openConn();
+      });
+      peer.on('error', (err) => {
+        if (peer !== this.peer) return;
         const type = (err as { type?: string }).type;
-        const msg = type === 'peer-unavailable' ? 'Host not reachable — waiting for them…' : String(err.message ?? err);
+        // the signaling server only matters for making a new connection
+        if (this.linked() && type && SIGNALING_ERRORS.has(type)) return this.reconnectSignaling();
+        const msg =
+          type === 'peer-unavailable' ? 'Host not reachable — waiting for them…' : type === 'network' ? 'Offline — retrying…' : String(err.message ?? err);
         this.retry(msg);
       });
-      this.peer.on('disconnected', () => {
-        if (!this.closed && this.peer && !this.peer.destroyed) this.peer.reconnect();
-      });
+      // reconnect through a backoff, so an offline guest doesn't spin
+      peer.on('disconnected', () => peer === this.peer && this.reconnectSignaling());
     } else if (this.peer.open) {
       this.openConn();
     } else if (this.peer.disconnected) {
@@ -373,35 +466,94 @@ export class NetClient {
     }
   }
 
+  /** Connected to the host and welcomed. */
+  private linked(): boolean {
+    return this.welcomed && !!this.conn?.open;
+  }
+
+  /** Get the signaling server back without touching the data connection. */
+  private reconnectSignaling() {
+    if (this.closed || this.signalTimer) return;
+    this.signalTimer = setTimeout(() => {
+      this.signalTimer = null;
+      const peer = this.peer;
+      if (this.closed || !peer) return;
+      if (peer.destroyed) {
+        if (!this.linked()) this.connect();
+      } else if (peer.disconnected) peer.reconnect();
+    }, backoff(this.signalFailures++, CLIENT_RETRY_BASE_MS, CLIENT_RETRY_MAX_MS));
+  }
+
+  /** Forget the current connection, then close it, so its close event doesn't count as a new failure. */
+  private dropConn() {
+    this.clearConnectTimer();
+    this.welcomed = false;
+    const old = this.conn;
+    this.conn = null;
+    old?.close();
+  }
+
+  private clearConnectTimer() {
+    if (this.connectTimer) clearTimeout(this.connectTimer);
+    this.connectTimer = null;
+  }
+
   private openConn() {
     if (!this.peer || this.closed) return;
-    this.conn?.close();
+    this.dropConn();
     this.lastHeard = 0; // a fresh connection starts the silence clock again on its first message
+    const attempt = ++this.attempt;
     const conn = this.peer.connect(PEER_PREFIX + this.code, { reliable: true, serialization: 'raw' });
     this.conn = conn;
-    const rx = new Receiver<HostMsg>((msg) => this.onMessage(msg));
-    conn.on('open', () => send(conn, { t: 'hello', clientId: this.clientId, name: this.name, ...(this.spectate ? { spectate: true } : {}) }));
-    conn.on('data', (data) => rx.push(data));
+    // an abandoned connection may still deliver something (even a reject); only the current one counts
+    const rx = new Receiver<HostMsg>((msg) => conn === this.conn && this.onMessage(msg));
+    conn.on('open', () =>
+      send(conn, { t: 'hello', clientId: this.clientId, name: this.name, attempt, session: this.session, ...(this.spectate ? { spectate: true } : {}) }),
+    );
+    conn.on('data', (data) => {
+      // still waiting for the welcome, but the host is answering (a big snapshot can take a while)
+      if (conn === this.conn && this.connectTimer) this.armConnectTimer(conn);
+      rx.push(data);
+    });
     conn.on('close', () => conn === this.conn && this.retry('Lost connection to the host — reconnecting…'));
     conn.on('error', () => conn === this.conn && this.retry('Connection error — reconnecting…'));
+    this.armConnectTimer(conn);
+  }
+
+  /**
+   * Give up on a connection the host hasn't welcomed in time. The signaling
+   * server can pass our offer to a host socket that is already dead, and then
+   * nothing ever answers or fails.
+   */
+  private armConnectTimer(conn: DataConnection) {
+    this.clearConnectTimer();
+    this.connectTimer = setTimeout(() => {
+      this.connectTimer = null;
+      if (conn === this.conn) this.retry('The host isn’t answering — retrying…');
+    }, CONNECT_TIMEOUT_MS);
   }
 
   private retry(message: string) {
-    if (this.closed || this.retryTimer) return;
+    if (this.closed) return;
+    this.dropConn();
     this.cb.onStatus('reconnecting', message);
+    if (this.retryTimer) return;
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
       this.connect();
-    }, 3000);
+    }, backoff(this.failures++, CLIENT_RETRY_BASE_MS, CLIENT_RETRY_MAX_MS));
   }
 
-  /** Only while seated and connected: has the host gone quiet? */
+  /** Only while seated and connected: has the host gone quiet, or gone for good? */
   private watchHost() {
-    const silent = !!this.conn?.open && this.lastHeard > 0 && performance.now() - this.lastHeard > HOST_SILENT_MS;
+    const quiet = this.conn?.open && this.lastHeard > 0 ? performance.now() - this.lastHeard : 0;
+    const silent = quiet > HOST_SILENT_MS;
     if (silent !== this.silent) {
       this.silent = silent;
       this.cb.onHostSilent(silent);
     }
+    // don't wait for WebRTC to notice a dead link (it can take 30 s or more)
+    if (quiet > HOST_DEAD_MS) this.retry('The host stopped answering — reconnecting…');
   }
 
   private onMessage(msg: HostMsg) {
@@ -413,6 +565,9 @@ export class NetClient {
       case 'net':
         return this.cb.onNet(sanitizeLinks(msg.links));
       case 'welcome':
+        this.clearConnectTimer();
+        this.welcomed = true;
+        this.failures = 0;
         this.cb.onStatus('connected');
         this.cb.onWelcome(typeof msg.you === 'string' ? msg.you : null, msg.state, msg.online, sanitizeWatching(msg.watching));
         return;
@@ -425,6 +580,7 @@ export class NetClient {
       case 'error':
         return this.cb.onError(msg.message);
       case 'reject':
+        if (msg.retry === true) return this.retry(typeof msg.message === 'string' ? msg.message : 'Trying again…');
         this.close();
         this.cb.onRejected(msg.message);
         return;
