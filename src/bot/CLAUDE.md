@@ -78,3 +78,9 @@ Command line only, never imported by the site. They run the bot's own code, so t
   - Win rates need a few hundred games. Trust the printed range, not the percentage.
   - Games without a model take a fraction of a second. With qwen3.5:2b (2026-12-23, on the GPU) a question takes about 0.6 s but a card text the code can't read (`hardCard`) 7–8 s, so a game takes a minute or more and a win rate for a model is an overnight run; use `--trace --rounds 1` to look at its answers.
   - Measured 2026-12-23 on the sample decks: `first` against `random` came out even (142 to 138 of 288 games). So on those decks the guided questions, as asked now, hardly affect who wins. Teaching the code more card text matters more than a better model.
+- `npm run ai:survey -- [--cards 5000] [--top n] [--sample n] [--json file]`: the most-played Commander cards (by EDHREC rank) instead of a deck, in about 15 seconds. Cards come from Scryfall's bulk file, downloaded once (`tools/ai/bulk.ts`; `--refresh` gets a new one).
+  - It ranks the wordings that hold cards back (`tools/ai/patterns.ts`). "Would finish" counts cards for which that wording is the only thing in the way. Go by that number: many common wordings finish few cards.
+  - `tools/ai/tryout.ts` has the bot really play each card on a prepared board: cast it, play another turn, then the card dies. There is no model, so text left to the model shows up as "I didn't do anything".
+  - `tools/ai/facts.ts` reads the text a second time to check the result. Never import the bot's own readers there, or both make the same mistake.
+  - A finding is a hint, not proof: look at the card. No finding isn't proof either.
+  - Measured 2026-12-23 on 5000 cards: coverage marks 19% as `code` or `announces`, but reading 120 of those by hand found 45 played wrongly, and the checks catch 28 of the 45. So treat those two labels as "tries to", not "gets right", and read a `--sample` after teaching the bot something.

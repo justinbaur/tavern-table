@@ -4,7 +4,10 @@ import type { Action } from '../src/game/actions';
 import { createInitialState } from '../src/game/reducer';
 import type { CardDef, Deck, GameState, PlayerId } from '../src/game/types';
 import { cardReport, deckReport } from '../tools/ai/coverage';
+import { expected, wanted } from '../tools/ai/facts';
+import { rankGroups, rankPatterns, template } from '../tools/ai/patterns';
 import { judge, madeUpToken, playGame, winRange, type Policy } from '../tools/ai/sim';
+import { tryCard } from '../tools/ai/tryout';
 
 const card = (name: string, typeLine: string, manaCost: string | undefined, oracleText = '', extra: Partial<CardDef> = {}): CardDef => ({
   id: name.replace(/\W/g, ''), name, layout: 'normal', typeLine, cmc: 2, colorIdentity: [], images: [], faces: [{ name, typeLine, manaCost, oracleText, power: '2', toughness: '2' }], ...extra,
@@ -156,5 +159,52 @@ describe('AI tools: the simulator', () => {
     const [lo, hi] = winRange(50, 100);
     expect(lo).to.be.closeTo(0.404, 0.005);
     expect(hi).to.be.closeTo(0.596, 0.005);
+  });
+});
+
+describe('AI tools: the survey', () => {
+  it('reads what a text does for its own player', () => {
+    const facts = (line: string) => Object.fromEntries(Object.entries(expected(line).facts).filter(([, v]) => v));
+    expect(facts('You draw two cards and lose 2 life.')).to.deep.equal({ draw: 2, life: -2 });
+    expect(facts('Each player discards their hand, then draws seven cards.')).to.deep.equal({ discard: 1, draw: 7 });
+    expect(facts('Each opponent loses 3 life and you gain 3 life.')).to.deep.equal({ life: 3 });
+    expect(facts('Destroy target creature. Its controller creates a 3/3 green Ape creature token.')).to.deep.equal({});
+    expect(facts('Search your library for up to three creature cards, put them into your graveyard, then shuffle.')).to.deep.equal({ found: 3 });
+    expect(expected('Draw a card for each Elf you control.').depends.has('draw')).to.equal(true);
+    expect(expected('You may draw a card.').optional.has('draw')).to.equal(true);
+  });
+
+  it('knows a legal target', () => {
+    const colossus = { type: 'Legendary Artifact Creature — Golem', colors: ['B'], power: 6, toughness: 4, manaValue: 8, keywords: [], tapped: false, mine: false, commander: false };
+    const wrong = (line: string) => wanted(line)!.wrong(colossus);
+    expect(wrong('Destroy target creature.')).to.deep.equal([]);
+    expect(wrong('Destroy target nonblack creature.')).to.deep.equal(['nonblack']);
+    expect(wrong('Destroy target artifact or enchantment.')).to.deep.equal([]);
+    expect(wrong('Destroy target nonland permanent with mana value 3 or less.')).to.deep.equal(['mana value 3 or less']);
+    expect(wrong('Exile target creature you own, then return it.')).to.deep.equal(['its own']);
+    expect(wrong('Destroy target creature with toughness 4 or greater.')).to.deep.equal([]);
+    expect(wanted('Return target creature card from your graveyard to your hand.')).to.equal(null);
+  });
+
+  it('groups wordings and counts the cards each would finish', () => {
+    const defs = [
+      card('Elf Caller', 'Creature — Elf', '{G}', 'Whenever you cast an Elf spell, draw a card.'),
+      card('Goblin Caller', 'Creature — Goblin', '{R}', 'Whenever you cast a Goblin spell, create a Treasure token.'),
+      card('Both', 'Creature — Elf', '{G}', 'Whenever you cast an Elf spell, draw a card.\nWard {2}'),
+    ];
+    expect(template(defs[0], '{2}{G}: Elf Caller gets +2/+2.', new Set(['Elf']))).to.equal('{M}: ~ gets +N/+N.');
+    const ranked = rankPatterns(defs.map((def) => ({ def, report: cardReport(def) })), (l) => l.how);
+    expect(ranked[0]).to.deep.include({ key: 'whenever you cast an type spell, …', cards: ['Elf Caller', 'Both'], finishes: ['Elf Caller'] });
+    expect(rankGroups(ranked)[0]).to.deep.include({ key: 'trigger: it casts a spell', finishes: ['Elf Caller', 'Goblin Caller'] });
+  });
+
+  it('plays a card and compares what happened with its text', async () => {
+    const good = await tryCard(card('Visionary', 'Creature — Elf', '{1}{G}', 'When this creature enters, draw a card.\nWhen this creature dies, you gain 2 life.'));
+    expect(good.did).to.deep.equal([{ phase: 'cast', text: 'draws 1' }, { phase: 'dies', text: 'its life +2' }]);
+    expect(good.findings).to.deep.equal([]);
+    const held = await tryCard(card('No', 'Instant', '{U}{U}', 'Counter target spell.'));
+    expect(held.findings.map((f) => f.problem)).to.deep.equal(['never played']);
+    const vague = await tryCard(card('Escort', 'Creature — Bird', '{1}{U}', 'When this creature enters, target creature you control gains hexproof until end of turn.'));
+    expect(vague.findings.map((f) => f.detail)).to.deep.equal(['names no target']);
   });
 });
