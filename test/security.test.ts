@@ -6,9 +6,11 @@ import type { DataConnection } from 'peerjs';
 import { ActionError } from '../src/game/actions';
 import { HostEngine, prepareResume } from '../src/game/host';
 import { createInitialState } from '../src/game/reducer';
-import type { CardDef, Deck, GameState } from '../src/game/types';
+import { MAX_COUNTER_KINDS, MAX_TOKEN_KINDS, MAX_TOKENS, TOKEN_DEFS_KEPT, type CardDef, type Deck, type GameState } from '../src/game/types';
 import { isSafeImageUrl, safeImage, validateIntent } from '../src/game/validate';
-import { CODE_LENGTH, HOST_RX_LIMITS, newRoomCode, Receiver, seatKeyOf, send } from '../src/net/protocol';
+import { NetClient, type ClientCallbacks } from '../src/net/peer';
+import { CODE_LENGTH, HOST_RX_LIMITS, looksLikeEnvelope, looksLikeState, messageCost, newRoomCode, Receiver, seatKeyOf, send } from '../src/net/protocol';
+import { hostTable, newClientId, skipLongTimers, until } from './helpers/fake-net';
 
 const IMG = 'https://cards.scryfall.io/normal/front/a/b/x.jpg';
 const seat = (n: number) => n.toString(16).padStart(64, '0');
@@ -231,5 +233,163 @@ describe('security: resource limits (M2)', () => {
 describe('security: room codes', () => {
   it('generates 6-character codes from the unambiguous alphabet', () => {
     for (let i = 0; i < 200; i++) expect(newRoomCode()).to.match(new RegExp(`^[ABCDEFGHJKMNPQRSTUVWXYZ2-9]{${CODE_LENGTH}}$`));
+  });
+});
+
+const tok = (id: string, name = id) => def(id, { name, typeLine: 'Token Creature — Goblin', isToken: true });
+
+describe('security: a guest cannot grow the table without end', () => {
+  it('caps the tokens a player has out, however they were made', () => {
+    const { engine, host, guest } = playing();
+    const make = (count: number) => engine.apply(guest, { type: 'createToken', controller: guest, count, def: tok('t') });
+    for (let i = 0; i < MAX_TOKENS / 20; i++) make(20);
+    expect(() => make(1)).to.throw(ActionError, /at most/);
+    const mine = Object.values(engine.state.cards).filter((c) => c.isToken);
+    expect(() => engine.apply(guest, { type: 'cloneCard', card: mine[0].id })).to.throw(ActionError, /at most/);
+    // giving them away doesn't make room
+    engine.apply(guest, { type: 'move', cards: mine.slice(0, 50).map((c) => c.id), to: { zone: 'battlefield', controller: host } });
+    expect(() => make(1)).to.throw(ActionError, /at most/);
+    // and nobody else is held back by it
+    engine.apply(host, { type: 'createToken', controller: host, count: 20, def: tok('t') });
+  });
+
+  it('caps different tokens, and forgets definitions nobody uses', () => {
+    const { engine, guest } = playing();
+    const make = (id: string) => engine.apply(guest, { type: 'createToken', controller: guest, count: 1, def: tok(id) });
+    for (let i = 0; i < MAX_TOKEN_KINDS; i++) make(`k${i}`);
+    expect(() => make('one-more')).to.throw(ActionError, /different tokens/);
+    const dropLast = () => {
+      const last = Object.values(engine.state.cards).filter((c) => c.isToken).at(-1)!;
+      engine.apply(guest, { type: 'move', cards: [last.id], to: { zone: 'graveyard' } });
+    };
+    // another of a kind that's already out is fine
+    make('k0');
+    dropLast();
+    for (let i = 0; i < TOKEN_DEFS_KEPT * 2; i++) {
+      dropLast();
+      make(`n${i}`);
+    }
+    expect(Object.values(engine.state.defs).filter((d) => d.isToken).length).to.be.at.most(TOKEN_DEFS_KEPT + 1);
+    for (const c of Object.values(engine.state.cards)) expect(engine.state.defs[c.defId], c.defId).to.be.an('object');
+  });
+
+  it('caps kinds of counter on players and cards', () => {
+    const { engine, host, guest } = playing();
+    for (let i = 0; i < MAX_COUNTER_KINDS; i++) engine.apply(guest, { type: 'playerCounter', player: host, kind: `k${i}`, delta: 1 });
+    expect(() => engine.apply(guest, { type: 'playerCounter', player: host, kind: 'more', delta: 1 })).to.throw(ActionError, /kinds of counter/);
+    engine.apply(guest, { type: 'playerCounter', player: host, kind: 'k0', delta: -1 });
+    engine.apply(guest, { type: 'playerCounter', player: host, kind: 'more', delta: 1 });
+    engine.apply(guest, { type: 'createToken', controller: guest, count: 1, def: tok('t') });
+    const cards = [Object.values(engine.state.cards).find((c) => c.isToken)!.id];
+    for (let i = 0; i < MAX_COUNTER_KINDS; i++) engine.apply(guest, { type: 'counter', cards, kind: `k${i}`, delta: 1 });
+    expect(() => engine.apply(guest, { type: 'counter', cards, kind: 'more', delta: 1 })).to.throw(ActionError, /kinds of counter/);
+  });
+});
+
+describe("security: nobody can change what another player's cards are", () => {
+  it('a deck that reuses card ids with other contents gets its own copies', () => {
+    const { engine, host, guest } = lobby();
+    const evil = deck('h');
+    evil.name = 'evil';
+    evil.defs[0] = def('h-a', { name: 'You lose' });
+    evil.entries = evil.entries.map((e, i) => (i === 0 ? { ...e, section: 'commander', qty: 1 } : e));
+    engine.apply(host, { type: 'setDeck', deck: deck('h') });
+    engine.apply(guest, { type: 'setDeck', deck: evil });
+    engine.apply(host, { type: 'start' });
+    const names = (pid: string) => new Set(Object.values(engine.state.cards).filter((c) => c.owner === pid).map((c) => engine.state.defs[c.defId].name));
+    expect([...names(host)].sort()).to.deep.equal(['h-a', 'h-b']);
+    expect([...names(guest)].sort()).to.deep.equal(['You lose', 'h-b']);
+    // the same card in both decks is still stored once, and the commander is still known as one
+    expect(Object.keys(engine.state.defs).sort()).to.deep.equal(['h-a', `h-a.${guest}`, 'h-b']);
+    expect(engine.state.players[guest].commanders).to.deep.equal([`h-a.${guest}`]);
+  });
+
+  it("a token with another player's token id doesn't change theirs", () => {
+    const { engine, host, guest } = playing();
+    engine.apply(host, { type: 'createToken', controller: host, count: 1, def: tok('treasure', 'Treasure') });
+    engine.apply(guest, { type: 'createToken', controller: guest, count: 1, def: tok('treasure', 'Pwned') });
+    engine.apply(guest, { type: 'createToken', controller: guest, count: 1, def: tok('treasure', 'Pwned again') });
+    const name = (pid: string) => Object.values(engine.state.cards).filter((c) => c.isToken && c.owner === pid).map((c) => engine.state.defs[c.defId].name);
+    expect(name(host)).to.deep.equal(['Treasure']);
+    expect(name(guest)).to.deep.equal(['Pwned again', 'Pwned again']);
+  });
+});
+
+describe('security: hostile connections', () => {
+  skipLongTimers();
+  const hello = () => ({ t: 'hello', clientId: newClientId(), name: 'Mallory' });
+
+  it('refuses the PeerJS serializations that buffer without a limit', () => {
+    const t = hostTable();
+    for (const kind of ['binary', 'binary-utf8', 'json', 'default']) expect(t.connect(kind).closed, kind).to.equal(true);
+    expect(t.connect('raw').closed).to.equal(false);
+  });
+
+  it('closes connections beyond the busy ones at once', () => {
+    const t = hostTable();
+    const all = Array.from({ length: 40 }, () => t.connect());
+    expect(all.filter((c) => !c.closed)).to.have.length(12 + 8);
+  });
+
+  it('sends the whole state at most once per gap, and still answers a request that came too soon', async () => {
+    const t = hostTable();
+    const c = t.connect();
+    c.say(hello());
+    await until(() => c.last('welcome'));
+    const snapshots = () => c.sent.filter((m) => m.t === 'snapshot').length;
+    const waits: { fn: () => void; ms?: number }[] = [];
+    const saved = globalThis.setTimeout;
+    globalThis.setTimeout = ((fn: () => void, ms?: number) => waits.push({ fn, ms })) as unknown as typeof setTimeout;
+    try {
+      for (let i = 0; i < 10; i++) c.say({ t: 'resync' });
+    } finally {
+      globalThis.setTimeout = saved;
+    }
+    expect(snapshots()).to.equal(1);
+    expect(waits).to.have.length(1);
+    waits[0].fn();
+    expect(snapshots()).to.equal(2);
+  });
+
+  it('charges more for messages that make the host send a lot', async () => {
+    expect(messageCost({ t: 'intent', action: { type: 'undo' } })).to.be.greaterThan(1);
+    expect(messageCost({ t: 'intent', action: null as never })).to.equal(1);
+    const t = hostTable();
+    const c = t.connect();
+    c.say(hello());
+    await until(() => c.last('welcome'));
+    for (let i = 0; i < 30; i++) c.say({ t: 'intent', action: { type: 'setDeck', deck: deck('g') } });
+    expect(c.sent.filter((m) => m.t === 'action' && m.env.action.type === 'setDeck').length).to.be.within(1, 5);
+    expect(c.last('error')!.message).to.match(/Slow down/);
+  });
+});
+
+describe('security: a hostile host', () => {
+  /** What a guest's page would be told after these messages. */
+  function guestHears(...msgs: unknown[]) {
+    const heard: [string, unknown[]][] = [];
+    const cb = new Proxy({}, { get: (_t, k) => (...a: unknown[]) => void heard.push([String(k), a]) }) as ClientCallbacks;
+    const client = new NetClient('ABCDEF', newClientId(), 'Bob', cb) as unknown as { onMessage(m: unknown): void };
+    for (const m of msgs) client.onMessage(m);
+    return heard.filter(([k]) => k !== 'onStatus');
+  }
+
+  it('is dropped when its state is not a game state', () => {
+    const good = JSON.parse(JSON.stringify(playing().engine.state)) as GameState;
+    expect(looksLikeState(good)).to.equal(true);
+    expect(looksLikeState(JSON.parse(JSON.stringify(createInitialState('Alice'))))).to.equal(true);
+    for (const bad of [null, 1, [], {}, { ...good, seq: 'x' }, { ...good, log: {} }, { ...good, players: null }, { ...good, order: ['p99'] }, { ...good, order: ['__proto__'] }, { ...good, phase: 'x' }]) {
+      expect(looksLikeState(bad)).to.equal(false);
+      expect(guestHears({ t: 'welcome', you: 'p2', state: bad, online: [] }).map(([k]) => k)).to.deep.equal(['onRejected']);
+      expect(guestHears({ t: 'snapshot', state: bad })).to.deep.equal([]);
+    }
+  });
+
+  it("can't send the wrong kind of value anywhere else", () => {
+    expect(looksLikeEnvelope({ seq: 1, action: { type: 'chat' } })).to.equal(true);
+    expect(guestHears({ t: 'action', env: null }, { t: 'action', env: { seq: 1 } })).to.deep.equal([]);
+    expect(guestHears({ t: 'presence', online: { a: 1 }, watching: 3 })).to.deep.equal([['onPresence', [[], []]]]);
+    expect(guestHears({ t: 'error', message: { toString: 1 } })).to.deep.equal([['onError', ['Something went wrong']]]);
+    expect((guestHears({ t: 'reject', message: 'x'.repeat(5000) })[0][1][0] as string).length).to.equal(200);
   });
 });

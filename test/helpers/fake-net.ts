@@ -10,6 +10,8 @@ import type { HostMsg } from '../../src/net/protocol';
 /** A stand-in data channel: records what the host sends, and lets a test send messages to it. */
 export class FakeConn {
   open = true;
+  /** Chosen by the connecting side, so a test can pick a hostile one. */
+  constructor(readonly serialization = 'raw') {}
   sent: HostMsg[] = [];
   closed = false;
   private handlers = new Map<string, ((d?: unknown) => void)[]>();
@@ -62,8 +64,8 @@ export function hostTable() {
     onNet: () => {},
     onError: () => {},
   });
-  const connect = () => {
-    const c = new FakeConn();
+  const connect = (serialization?: string) => {
+    const c = new FakeConn(serialization);
     (host as unknown as { accept(c: DataConnection): void }).accept(c as unknown as DataConnection);
     return c;
   };

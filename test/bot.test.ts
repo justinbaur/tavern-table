@@ -1570,3 +1570,29 @@ describe('AI players: taking back a play', () => {
     d.stop();
   });
 });
+
+describe('AI players: people cannot keep them busy without end', () => {
+  it('answers a limited number of lines per person and minute, and queues only a few', async () => {
+    const t = botTable();
+    while (t.state().turn.active === t.bot) t.engine.apply(t.bot, { type: 'passTurn' });
+    let time = 0;
+    let runs = 0;
+    const p = fakeProvider(() => (runs++, call('done')));
+    const { d } = driverFor(t, p, { now: () => time, reactions: () => 'off' });
+    d.start();
+    for (let i = 0; i < 50; i++) t.act(t.host, { type: 'chat', text: `Grimble, hello ${i}` });
+    await settle();
+    // one running, the rest waiting
+    expect(runs).to.be.within(1, LIMITS.waiting + 1);
+    for (let i = 0; i < 50; i++) {
+      t.act(t.host, { type: 'chat', text: `Grimble, again ${i}` });
+      await settle();
+    }
+    expect(runs).to.equal(LIMITS.chatPerMinute);
+    time += 61_000;
+    t.act(t.host, { type: 'chat', text: 'Grimble, still there?' });
+    await settle();
+    expect(runs).to.equal(LIMITS.chatPerMinute + 1);
+    d.stop();
+  });
+});

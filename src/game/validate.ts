@@ -296,7 +296,7 @@ export function validateIntent(raw: unknown, actor: string | null): Action {
     case 'createToken': {
       const out: Action = {
         type: 'createToken',
-        def: validateDef(a.def),
+        def: { ...validateDef(a.def), isToken: true },
         controller: playerId(a.controller),
         count: int(a.count, 1, 20, 'token count'),
       };

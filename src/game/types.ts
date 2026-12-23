@@ -248,6 +248,13 @@ export const TABLE_FLIP_COOLDOWN_MS = 10_000;
 export const MAX_PLAYERS = 4;
 /** Most ability markers one card can carry. */
 export const MAX_ABILITIES = 12;
+/** Most kinds of counter on one card, or on one player. */
+export const MAX_COUNTER_KINDS = 20;
+/** Most tokens one player can have out, and most different ones among them. */
+export const MAX_TOKENS = 200;
+export const MAX_TOKEN_KINDS = 60;
+/** With this many token definitions stored, the ones nobody uses are dropped. */
+export const TOKEN_DEFS_KEPT = 200;
 /** Ability markers offered in the card menu; any other name can be added as a custom one. */
 export const ABILITY_MARKERS = [
   'Flying',

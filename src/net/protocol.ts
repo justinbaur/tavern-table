@@ -105,6 +105,35 @@ export function send(conn: DataConnection, msg: ClientMsg | HostMsg) {
   for (let i = 0; i < n; i++) conn.send(`C${id}|${i}|${n}|${json.slice(i * CHUNK, (i + 1) * CHUNK)}`);
 }
 
+/**
+ * What a guest's message costs from its rate limit. Most cost 1; the ones the
+ * host answers by sending everybody a lot of data cost more.
+ */
+export function messageCost(msg: ClientMsg): number {
+  if (msg.t !== 'intent') return 1;
+  const type = (msg.action as { type?: unknown } | null | undefined)?.type;
+  return type === 'setDeck' ? 8 : type === 'undo' ? 4 : 1;
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** Is this roughly a game state? Guests check what a host sends before showing it, so a broken or hostile one can't crash the page. */
+export function looksLikeState(v: unknown): v is GameState {
+  if (!isObj(v) || !Number.isSafeInteger(v.seq) || !['lobby', 'mulligan', 'playing'].includes(v.phase as string)) return false;
+  const { players, order, planar, turn } = v;
+  if (![players, v.cards, v.defs, v.decks, v.settings, turn, planar].every(isObj) || ![order, v.battlefield, v.log].every(Array.isArray)) return false;
+  return (order as unknown[]).every((id) => typeof id === 'string' && Object.hasOwn(players as object, id) && isObj((players as Record<string, unknown>)[id]));
+}
+
+/** An action envelope the reducer can be given (it throws on a bad action, which is handled). */
+export const looksLikeEnvelope = (v: unknown): v is ActionEnvelope => isObj(v) && Number.isSafeInteger(v.seq) && isObj(v.action);
+
+/** Player ids from the host. */
+export const sanitizeOnline = (v: unknown): PlayerId[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, 16) : []);
+
+/** A line of text from the other side, to show in a toast. */
+export const messageText = (v: unknown, fallback: string): string => (typeof v === 'string' && v.trim() ? v.slice(0, 200) : fallback);
+
 export interface ReceiverLimits {
   /** Most chunks in one message (× CHUNK chars each). */
   maxChunks: number;

@@ -3,7 +3,7 @@
 // (filled in by the host's resolve step) so every peer computes the same result.
 
 import { hasKeyword, isCreatureCard } from './keywords';
-import { produce, type Draft } from 'immer';
+import { original, produce, type Draft } from 'immer';
 import { CORRECTIONS, ActionError, type Action, type ActionEnvelope, type Dest } from './actions';
 import { normalizeCounterKind } from './counters';
 import { isOut, outLabel } from './status';
@@ -15,14 +15,19 @@ import {
   LOG_LIMIT,
   MAX_ABILITIES,
   MAX_BOARD_DICE,
+  MAX_COUNTER_KINDS,
+  MAX_TOKEN_KINDS,
+  MAX_TOKENS,
   MID_GAME_SETTINGS,
   MAX_DICE,
   MAX_PLAYERS,
   PLAYER_COLORS,
   STEPS,
   TABLE_FLIP_COOLDOWN_MS,
+  TOKEN_DEFS_KEPT,
   turnSteps,
   type BoardDie,
+  type CardDef,
   type CardId,
   type CardInstance,
   type GameState,
@@ -115,6 +120,11 @@ function fail(msg: string): never {
 /** Own-property lookup: ids come from peers, so "__proto__" & co. must miss. */
 export function own<T>(rec: Record<string, T>, key: string | null | undefined): T | undefined {
   return key != null && Object.hasOwn(rec, key) ? rec[key] : undefined;
+}
+
+/** Counter names are free text, so the number of different ones is capped. */
+function checkKinds(counters: Record<string, number>, kind: string, who: string) {
+  if (own(counters, kind) === undefined && Object.keys(counters).length >= MAX_COUNTER_KINDS) fail(`${who} can have at most ${MAX_COUNTER_KINDS} kinds of counter`);
 }
 
 function player(d: D, id: PlayerId | null): Draft<Player> {
@@ -436,6 +446,40 @@ function newInstance(d: D, defId: string, owner: PlayerId, zone: ZoneName, isTok
   return d.cards[id];
 }
 
+/**
+ * Store a card definition a player sent, and return the id it's kept under.
+ * Definitions are shared by id, so one that differs from what's already there
+ * gets an id of the player's own: nobody can change what another player's cards are.
+ */
+function addDef(d: D, def: CardDef, pid: PlayerId): string {
+  const same = (id: string) => JSON.stringify({ ...own(d.defs, id), id: '' }) === JSON.stringify({ ...def, id: '' });
+  if (!own(d.defs, def.id)) d.defs[def.id] = def;
+  if (same(def.id)) return def.id;
+  const id = `${def.id}.${pid}`;
+  const mine = own(d.defs, id);
+  if (mine && same(id)) return id;
+  // never let a token def overwrite a real card's def (it would change cards in play)
+  if (mine && !mine.isToken) fail('That card id is already in use');
+  d.defs[id] = { ...def, id };
+  return id;
+}
+
+/** Tokens a player made that are still out. Reads the state from before this action, which is cheaper than the draft. */
+const tokensOf = (d: D, pid: PlayerId) => Object.values(original(d)!.cards).filter((c) => c.isToken && c.owner === pid);
+
+function checkTokenRoom(d: D, pid: PlayerId, count: number) {
+  if (tokensOf(d, pid).length + count > MAX_TOKENS) fail(`You can have at most ${MAX_TOKENS} tokens out. Put a counter or a die on one to stand for more`);
+}
+
+/** Forget token definitions that no card and no deck's token list uses. */
+function dropUnusedTokenDefs(d: D) {
+  const s = original(d)!;
+  const tokens = Object.values(s.defs).filter((x) => x.isToken);
+  if (tokens.length < TOKEN_DEFS_KEPT) return;
+  const used = new Set([...Object.values(s.cards).map((c) => c.defId), ...Object.values(s.players).flatMap((p) => p.tokens ?? [])]);
+  for (const x of tokens) if (!used.has(x.id)) delete d.defs[x.id];
+}
+
 // ---------------------------------------------------------------- ownership
 
 /** Actions that act on specific cards; the actor must own or control every one. */
@@ -585,7 +629,7 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
       const planarIds: CardId[] = [];
       for (const pid of d.order) {
         const deck = d.decks[pid]!;
-        for (const def of deck.defs) d.defs[def.id] = def;
+        const ids = new Map(deck.defs.map((def) => [def.id, addDef(d, def, pid)]));
         const p = d.players[pid];
         p.life = d.settings.startingLife;
         const main: CardId[] = [];
@@ -593,14 +637,14 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
           for (let i = 0; i < e.qty; i++) {
             if (e.section === 'side' || e.section === 'token') continue;
             const zone: ZoneName = e.section === 'commander' ? 'command' : e.section === 'planar' ? 'planar' : 'library';
-            const c = newInstance(d, e.defId, pid, zone);
+            const c = newInstance(d, ids.get(e.defId)!, pid, zone);
             if (zone === 'command') p.zones.command.push(c.id);
             else if (zone === 'planar') planarIds.push(c.id);
             else main.push(c.id);
           }
         }
-        p.tokens = [...new Set(deck.entries.filter((e) => e.section === 'token').map((e) => e.defId))];
-        p.commanders = [...new Set(deck.entries.filter((e) => e.section === 'commander').map((e) => e.defId))];
+        p.tokens = [...new Set(deck.entries.filter((e) => e.section === 'token').map((e) => ids.get(e.defId)!))];
+        p.commanders = [...new Set(deck.entries.filter((e) => e.section === 'commander').map((e) => ids.get(e.defId)!))];
         const perm = own(a.perms, pid);
         if (!perm || perm.length !== main.length) fail('Unresolved start');
         p.zones.library = perm.map((i) => main[i]);
@@ -879,6 +923,7 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
       const cards = a.cards.map((id) => card(d, id));
       for (const c of cards) {
         const next = Math.max(0, (own(c.counters, kind) ?? 0) + a.delta);
+        if (next > 0) checkKinds(c.counters, kind, 'A card');
         if (next === 0) delete c.counters[kind];
         else c.counters[kind] = next;
       }
@@ -897,22 +942,27 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
       // never let a token def overwrite a real card's def (it would change cards in play)
       const existing = own(d.defs, a.def.id);
       if (existing && !existing.isToken) fail('That card id is already in use');
-      d.defs[a.def.id] = a.def;
       const count = Math.max(1, Math.min(20, a.count));
+      checkTokenRoom(d, a.controller, count);
+      const kinds = new Set(tokensOf(d, a.controller).map((c) => c.defId));
+      if (kinds.size >= MAX_TOKEN_KINDS && !kinds.has(a.def.id) && !kinds.has(`${a.def.id}.${a.controller}`)) fail(`You can have at most ${MAX_TOKEN_KINDS} different tokens out`);
+      dropUnusedTokenDefs(d);
+      const defId = addDef(d, a.def, a.controller);
       const at = a.x !== undefined && a.y !== undefined ? { x: a.x, y: a.y } : null;
       for (let i = 0; i < count; i++) {
-        const c = newInstance(d, a.def.id, a.controller, 'hand', true);
+        const c = newInstance(d, defId, a.controller, 'hand', true);
         // explicit drop point fans out; otherwise each token finds a slot in the token zone
         place(d, c, { zone: 'battlefield', controller: a.controller }, at ? { x: at.x + i * 24, y: at.y + i * 12 } : undefined);
       }
       log(d, actor, t, `${pname(d, actor)} creates ${count === 1 ? 'a' : count} ${a.def.name} token${count === 1 ? '' : 's'}`, {
-        cards: [a.def.id],
+        cards: [defId],
       });
       return;
     }
     case 'cloneCard': {
       const src = card(d, a.card);
       if (src.zone !== 'battlefield') fail('Can only copy cards on the battlefield');
+      checkTokenRoom(d, src.controller, 1);
       // created "in hand" so place() treats it as entering the battlefield
       const c = newInstance(d, src.defId, src.controller, 'hand', true);
       place(d, c, { zone: 'battlefield', controller: src.controller });
@@ -979,6 +1029,7 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
       const p = player(d, a.player);
       const wasOut = isOut(p);
       const next = Math.max(0, (own(p.counters, a.kind) ?? 0) + a.delta);
+      if (next > 0) checkKinds(p.counters, a.kind, 'A player');
       if (next === 0) delete p.counters[a.kind];
       else p.counters[a.kind] = next;
       log(d, actor, t, `${p.name}'s ${a.kind}: ${next}`, { key: `pc:${p.id}:${a.kind}` });

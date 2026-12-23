@@ -123,6 +123,16 @@ A P2P Magic: The Gathering tabletop. Static React app, no backend.
   - `sound.ts`: the tavern turn sounds, synthesised with Web Audio. `soundForTurn` picks from the turn number, so the whole table hears the same sound, and never repeats a sound back to back. The barkeep's call uses `speechSynthesis` with **on-device voices only**, because online voices would send player names to a speech service. Without one it falls back to knocks.
   - `Hud.tsx` and `Panels.tsx`: the overlays. In the zone viewer, scry / surveil / look split the cards by where they now sit (`SplitLibrary`): an unbroken run from the top of the library is "Top" (numbered in draw order, ◀ ▶ reorder by library index), and anything else is "Bottom". It's derived from the library each render, so nothing extra is stored. `TokenPanel.tsx`: the token side panel, opened from the top bar or an area's "Create token…". Click a token to create it in its row, or drag it onto any battlefield to create it there (`tableDropPoint` in `drag.ts`). `Settings.tsx`: the settings page (local view prefs, live table settings, host defaults), opened from Home, the lobby and the ☰ menu.
 
+## Security limits
+Peers are untrusted, in both directions. Each rule below has an attack test in `test/security.test.ts` (the AI player one is in `test/bot.test.ts`).
+- **Connections** (`peer.ts`). The host accepts only `serialization: 'raw'`. The connecting side picks the serialization, and PeerJS's other ones buffer without a limit before `Receiver` sees anything. Media calls are closed. Connections beyond `MAX_CONNECTIONS` are told "busy", and closed even if they never open.
+- **Rate limit.** Messages that make the host send everyone a lot cost more (`messageCost`). `resync` is answered at most once per `RESYNC_GAP_MS`; one that comes too soon is answered late, never dropped, or the guest would stay out of date.
+- **Card definitions are shared by id, and nobody may change another player's.** Always store them through `addDef` in the reducer: one that differs from what's there is kept under `<id>.<player>`. So use the id it returns, not `def.id`.
+- **State can't grow without end.** Anything a player can add needs a cap: `MAX_TOKENS` and `MAX_TOKEN_KINDS` (counted by owner, so giving tokens away makes no room), `MAX_COUNTER_KINDS`, `MAX_ABILITIES`, `MAX_BOARD_DICE`, `LOG_LIMIT`. Unused token definitions are dropped past `TOKEN_DEFS_KEPT`.
+- **AI players.** Each chat line can be a model run, so `LIMITS.waiting` and `LIMITS.chatPerMinute` (per person) cap them.
+- **Guests check the host too.** `looksLikeState`, `looksLikeEnvelope`, `sanitizeOnline` and `messageText` (`protocol.ts`) run before anything reaches the store.
+- **Dependencies.** `.npmrc` sets `min-release-age=7`, so npm skips releases less than a week old. For an urgent fix: `npm update <name> --min-release-age=0`. The deploy build runs without install scripts and with read-only permissions, and stops on a high-severity hole in what ships.
+
 ## Rules of thumb
 - New game features go in this order: `Action` variant, reducer case (plus resolve if it's random), test in `test/game.test.ts`, then UI.
 - Moves into non-battlefield zones always go to the card's **owner**. Tokens that leave the battlefield are deleted.

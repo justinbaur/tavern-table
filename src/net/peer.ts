@@ -7,7 +7,25 @@ import { ActionError, type Action, type ActionEnvelope } from '../game/actions';
 import type { HostEngine, HostResult } from '../game/host';
 import type { GameState, PlayerId } from '../game/types';
 import { DEAD_MISSES, HOST_DEAD_MS, HOST_SILENT_MS, LinkTracker, PING_INTERVAL_MS, readRoute, sanitizeLinks, type NetLink } from './latency';
-import { attemptOf, backoff, HOST_RX_LIMITS, isClientId, MAX_WATCHERS, PEER_PREFIX, Receiver, sanitizeWatching, seatKeyOf, send, type ClientMsg, type HostMsg } from './protocol';
+import {
+  attemptOf,
+  backoff,
+  HOST_RX_LIMITS,
+  isClientId,
+  looksLikeEnvelope,
+  looksLikeState,
+  MAX_WATCHERS,
+  messageCost,
+  messageText,
+  PEER_PREFIX,
+  Receiver,
+  sanitizeOnline,
+  sanitizeWatching,
+  seatKeyOf,
+  send,
+  type ClientMsg,
+  type HostMsg,
+} from './protocol';
 
 export type NetStatus = 'connecting' | 'connected' | 'reconnecting' | 'closed';
 
@@ -32,6 +50,16 @@ const MAX_SESSION = 40;
 /** Per-connection token bucket: bursts of 40 messages, 10/second sustained. */
 const RATE_BURST = 40;
 const RATE_PER_SEC = 10;
+/** A guest that asks for the whole state again waits this long after the last copy. */
+export const RESYNC_GAP_MS = 2000;
+/** Connections being told "busy" at once; any more are closed without a word. */
+const MAX_BUSY = 8;
+/**
+ * The only PeerJS serialization this app uses. The connecting side picks it, and
+ * the others reassemble or parse data inside PeerJS with no size limit, before
+ * our Receiver sees it. So the host refuses anything else.
+ */
+const SERIALIZATION = 'raw';
 
 interface ConnInfo {
   player: PlayerId | null;
@@ -45,6 +73,9 @@ interface ConnInfo {
   tokens: number;
   refilled: number;
   warned: boolean;
+  /** When this guest last got the whole state for asking, and the copy it's waiting for. */
+  synced: number;
+  syncTimer: ReturnType<typeof setTimeout> | null;
   link: LinkTracker;
 }
 
@@ -73,6 +104,8 @@ export class NetHost {
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private pingSeq = 0;
+  /** Connections turned away with "busy" that haven't closed yet. */
+  private busy = 0;
 
   constructor(
     readonly code: string,
@@ -102,7 +135,9 @@ export class NetHost {
       this.cb.onStatus('connected');
       this.cb.onPresence(this.online(), this.watching());
     });
-    peer.on('connection', (conn) => peer === this.peer && this.accept(conn));
+    peer.on('connection', (conn) => (peer === this.peer ? this.accept(conn) : conn.close()));
+    // nobody calls anybody here; PeerJS has already set up a connection for it
+    peer.on('call', (call) => call.close());
     // lost the signaling server; existing data channels keep working while we get it back
     peer.on('disconnected', () => peer === this.peer && this.scheduleRestart());
     peer.on('error', (err) => {
@@ -197,15 +232,10 @@ export class NetHost {
   }
 
   private accept(conn: DataConnection) {
+    if (conn.serialization !== SERIALIZATION) return conn.close();
     if (this.conns.size >= MAX_CONNECTIONS) this.pruneDead();
-    if (this.conns.size >= MAX_CONNECTIONS) {
-      conn.on('open', () => {
-        send(conn, { t: 'reject', message: 'The table is busy — trying again…', retry: true });
-        setTimeout(() => conn.close(), 500);
-      });
-      return;
-    }
-    this.conns.set(conn, { player: null, watcher: null, greeted: false, session: '', attempt: 0, tokens: RATE_BURST, refilled: Date.now(), warned: false, link: new LinkTracker() });
+    if (this.conns.size >= MAX_CONNECTIONS) return this.turnAway(conn);
+    this.conns.set(conn, { player: null, watcher: null, greeted: false, session: '', attempt: 0, tokens: RATE_BURST, refilled: Date.now(), warned: false, synced: -Infinity, syncTimer: null, link: new LinkTracker() });
     const rx = new Receiver<ClientMsg>((msg) => this.onMessage(conn, msg), HOST_RX_LIMITS);
     conn.on('data', (data) => rx.push(data));
     setTimeout(() => {
@@ -223,13 +253,47 @@ export class NetHost {
     conn.on('error', drop);
   }
 
+  /** No room: say so, and close it even if it never opens (an open attempt holds memory too). */
+  private turnAway(conn: DataConnection) {
+    if (this.busy >= MAX_BUSY) return conn.close();
+    this.busy++;
+    let done = false;
+    const end = () => {
+      if (done) return;
+      done = true;
+      this.busy--;
+      conn.close();
+    };
+    conn.on('open', () => {
+      send(conn, { t: 'reject', message: 'The table is busy — trying again…', retry: true });
+      setTimeout(end, 500);
+    });
+    conn.on('close', end);
+    conn.on('error', end);
+    setTimeout(end, HELLO_TIMEOUT_MS);
+  }
+
+  /** Send the whole state to a guest that asked, at most once per RESYNC_GAP_MS. A request that comes too soon is answered late, never dropped. */
+  private resync(conn: DataConnection, info: ConnInfo) {
+    if (info.syncTimer) return;
+    const go = () => {
+      info.syncTimer = null;
+      if (!this.conns.has(conn)) return;
+      info.synced = Date.now();
+      send(conn, { t: 'snapshot', state: this.engine.state });
+    };
+    const wait = info.synced + RESYNC_GAP_MS - Date.now();
+    if (wait <= 0) go();
+    else info.syncTimer = setTimeout(go, wait);
+  }
+
   /** Token bucket per connection; floods are dropped with one warning. */
-  private allow(info: ConnInfo, conn: DataConnection): boolean {
+  private allow(info: ConnInfo, conn: DataConnection, cost: number): boolean {
     const now = Date.now();
     info.tokens = Math.min(RATE_BURST, info.tokens + ((now - info.refilled) / 1000) * RATE_PER_SEC);
     info.refilled = now;
-    if (info.tokens >= 1) {
-      info.tokens -= 1;
+    if (info.tokens >= cost) {
+      info.tokens -= cost;
       info.warned = false;
       return true;
     }
@@ -246,7 +310,7 @@ export class NetHost {
       info.link.pong((msg as { id?: unknown }).id, performance.now());
       return;
     }
-    if (!this.allow(info, conn)) return;
+    if (!this.allow(info, conn, messageCost(msg))) return;
     switch (msg.t) {
       case 'hello': {
         if (info.greeted) return;
@@ -265,7 +329,7 @@ export class NetHost {
         else if (info.watcher !== null) send(conn, { t: 'error', message: "You're watching this table, so you can't change anything" });
         return;
       case 'resync':
-        if (joined(info)) send(conn, { t: 'snapshot', state: this.engine.state });
+        if (joined(info)) this.resync(conn, info);
         return;
     }
   }
@@ -537,7 +601,7 @@ export class NetClient {
     this.dropConn();
     this.lastHeard = 0; // a fresh connection starts the silence clock again on its first message
     const attempt = ++this.attempt;
-    const conn = this.peer.connect(PEER_PREFIX + this.code, { reliable: true, serialization: 'raw' });
+    const conn = this.peer.connect(PEER_PREFIX + this.code, { reliable: true, serialization: SERIALIZATION });
     this.conn = conn;
     // an abandoned connection may still deliver something (even a reject); only the current one counts
     const rx = new Receiver<HostMsg>((msg) => conn === this.conn && this.onMessage(msg));
@@ -599,24 +663,31 @@ export class NetClient {
       case 'net':
         return this.cb.onNet(sanitizeLinks(msg.links));
       case 'welcome':
+        if (!looksLikeState(msg.state)) {
+          this.close();
+          this.cb.onRejected("That table sent something this page can't read");
+          return;
+        }
         this.clearConnectTimer();
         this.welcomed = true;
         this.failures = 0;
         this.cb.onStatus('connected');
-        this.cb.onWelcome(typeof msg.you === 'string' ? msg.you : null, msg.state, msg.online, sanitizeWatching(msg.watching));
+        this.cb.onWelcome(typeof msg.you === 'string' ? msg.you : null, msg.state, sanitizeOnline(msg.online), sanitizeWatching(msg.watching));
         return;
       case 'action':
-        return this.cb.onAction(msg.env);
+        if (looksLikeEnvelope(msg.env)) this.cb.onAction(msg.env);
+        return;
       case 'snapshot':
-        return this.cb.onSnapshot(msg.state);
+        if (looksLikeState(msg.state)) this.cb.onSnapshot(msg.state);
+        return;
       case 'presence':
-        return this.cb.onPresence(msg.online, sanitizeWatching(msg.watching));
+        return this.cb.onPresence(sanitizeOnline(msg.online), sanitizeWatching(msg.watching));
       case 'error':
-        return this.cb.onError(msg.message);
+        return this.cb.onError(messageText(msg.message, 'Something went wrong'));
       case 'reject':
-        if (msg.retry === true) return this.retry(typeof msg.message === 'string' ? msg.message : 'Trying again…');
+        if (msg.retry === true) return this.retry(messageText(msg.message, 'Trying again…'));
         this.close();
-        this.cb.onRejected(msg.message);
+        this.cb.onRejected(messageText(msg.message, 'The host turned us away'));
         return;
     }
   }

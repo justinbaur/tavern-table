@@ -62,6 +62,10 @@ export const LIMITS = {
   combatQuietPolls: 8,
   /** After announcing its blocks: quiet looks before damage, unless someone says "wait". */
   tricksQuietPolls: 10,
+  /** Chat lines and attacks waiting for one bot; more than this are ignored. */
+  waiting: 5,
+  /** Chat lines one person can have answered per minute, since each can be a model run on the host's computer or bill. */
+  chatPerMinute: 10,
   /** Guided play: how long one question may take before the standard play is used. */
   askMs: 20_000,
 };
@@ -159,6 +163,8 @@ export function mentions(text: string, name: string): boolean {
 export class BotDriver {
   private queue: Job[] = [];
   private seen = new Set<string>();
+  /** When each person's recent lines to a bot were taken up. */
+  private talked = new Map<PlayerId, number[]>();
   private running = false;
   private stopped = false;
   private abort: AbortController | null = null;
@@ -257,10 +263,28 @@ export class BotDriver {
     this.queue.push(job);
   }
 
+  /**
+   * Is there room for something a person set off? They can do it as often as
+   * they like, so it's capped. (Each log entry is looked at once, so these
+   * don't go into `seen`, which would grow all game.)
+   */
+  private room(job: Job): boolean {
+    return !this.queue.some((j) => j.key === job.key) && this.queue.filter((j) => j.kind === job.kind && j.bot === job.bot).length < LIMITS.waiting;
+  }
+
+  /** Counts a line this person wants answered; false once they've had their share for the minute. */
+  private mayTalk(from: PlayerId): boolean {
+    const now = this.now();
+    const recent = (this.talked.get(from) ?? []).filter((t) => now - t < 60_000);
+    this.talked.set(from, recent);
+    if (recent.length >= LIMITS.chatPerMinute) return false;
+    recent.push(now);
+    return true;
+  }
+
   /** An attack is answered before anything else that's waiting. */
   private blockFirst(job: Job) {
-    if (this.seen.has(job.key)) return;
-    this.seen.add(job.key);
+    if (!this.room(job)) return;
     const at = this.queue.findIndex((j) => j.kind !== 'block');
     this.queue.splice(at < 0 ? this.queue.length : at, 0, job);
   }
@@ -288,9 +312,10 @@ export class BotDriver {
           const cards = s.turn.active === e.actor && s.phase === 'playing' && (named || foes.length === 1) ? declaredInChat(s, e.actor, e.text) : null;
           if (cards) {
             if (cards.length) this.blockFirst({ key: `block:${e.seq}`, kind: 'block', bot, attack: { attacker: e.actor, cards: cards.map((c) => c.id) } });
-            else this.deps.act(bot, { type: 'chat', text: 'Attack me with what? Right-click your creatures and pick Attack, or name them.' });
+            else if (this.mayTalk(e.actor)) this.deps.act(bot, { type: 'chat', text: 'Attack me with what? Right-click your creatures and pick Attack, or name them.' });
           } else if (named) {
-            this.enqueue({ key: `chat:${bot}:${e.seq}`, kind: 'chat', bot, from: s.players[e.actor].name, text: e.text });
+            const job: Job = { key: `chat:${bot}:${e.seq}`, kind: 'chat', bot, from: s.players[e.actor].name, text: e.text };
+            if (this.room(job) && this.mayTalk(e.actor)) this.queue.push(job);
           }
         }
       }
