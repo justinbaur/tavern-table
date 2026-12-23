@@ -165,6 +165,8 @@ export interface LogEntry {
   attack?: { defender: PlayerId; cards: CardId[] };
   /** On an undo line: the `seq` of the action it took back (that action's own line stays in the log). */
   undoes?: number;
+  /** Where tokens that ceased to exist were headed (a token that died went to the graveyard). */
+  tokensTo?: ZoneName;
   /** Rapid repeated changes (life clicks, counters) coalesce on this key. */
   key?: string;
   base?: number;

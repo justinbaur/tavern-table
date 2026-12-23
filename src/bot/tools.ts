@@ -7,7 +7,7 @@ import type { Action, Dest } from '../game/actions';
 import type { CardDef, CardId, CardInstance, GameState, PlayerId } from '../game/types';
 import { lastSeq } from './combat';
 import { effectCalls, effectHints, entersTapped, searchDest } from './effects';
-import { manaCostOf, manaSources, manaTotal, parseCost, payWith } from './mana';
+import { costNow, manaCostOf, manaSources, manaTotal, payWith, taxOf } from './mana';
 import { briefing, canAttack, castableNow, isCreature, movesLeft, optionsText, type TurnMemo } from './options';
 import { botCanSee, frontFace, isLand, ptLabel, type HandleBook } from './view';
 
@@ -304,26 +304,31 @@ async function run(call: Pick<ToolCall, 'name' | 'input'>, ctx: ToolCtx): Promis
           ? 'Refused: creatures, sorceries and other non-instant spells are cast in a main step.'
           : "Refused: on other players' turns you can only cast instants and cards with flash.";
       }
-      const cost = manaCostOf(def);
+      const tax = c.zone === 'command' ? taxOf(s, c.owner) : 0;
+      const cost = `${manaCostOf(def) ?? (tax ? '' : 'nothing')}${tax ? ` + {${tax}} commander tax` : ''}`;
+      const fromCommand = c.zone === 'command';
       ctx.begin?.(def.name, def.name);
       if (input.already_paid !== true) {
         const sources = manaSources(s, ctx.me, ctx.turn.entered);
-        const pay = payWith(parseCost(cost), sources, ctx.turn.later);
+        const pay = payWith(costNow(s, c), sources, ctx.turn.later);
         if (!pay) {
           const hint =
             myMain && !ctx.turn.landPlayed && s.players[ctx.me].zones.hand.some((id) => isLand(s.defs[s.cards[id].defId]))
               ? ' Play a land first.'
               : ' Pick something cheaper, or pass_turn.';
-          return `Refused: not enough mana. ${def.name} costs ${cost ?? 'nothing'} and you have ${manaTotal(sources)} mana available.${hint}`;
+          return `Refused: not enough mana. ${def.name} costs ${cost} and you have ${manaTotal(sources)} mana available.${hint}`;
         }
         if (pay.length) {
           const err = ctx.act({ type: 'tap', cards: pay, tapped: true });
           if (err) return `Refused: ${err}`;
         }
       }
+      // each cast from the command zone makes the next one cost {2} more
+      const taxed = () => fromCommand && ctx.act({ type: 'playerCounter', player: ctx.me, kind: 'tax', delta: 1 });
       if (isPermanentDef(def)) {
         const err = ctx.act({ type: 'move', cards: [c.id], to: { zone: 'battlefield', controller: ctx.me } });
         if (err) return `Refused: ${err}`;
+        taxed();
         ctx.turn.entered.add(c.id);
         if (entersTapped(def, input.tapped === true)) ctx.act({ type: 'tap', cards: [c.id], tapped: true });
         const s2 = ctx.state();
@@ -331,16 +336,17 @@ async function run(call: Pick<ToolCall, 'name' | 'input'>, ctx: ToolCtx): Promis
         const name = label(s2, s2.cards[c.id], ctx);
         const hints = effectHints(def, s2.cards[c.id], name.split(' ')[0], false);
         ctx.turn.owed.push(...effectCalls(def, s2.cards[c.id], name.split(' ')[0], false));
-        return `${name} is on the battlefield (paid ${cost ?? 'nothing'}).${sick}${hints ? `\n${hints}` : ''}\n\n${optionsText(s2, ctx.me, ctx.book, ctx.turn)}`;
+        return `${name} is on the battlefield (paid ${cost}).${sick}${hints ? `\n${hints}` : ''}\n\n${optionsText(s2, ctx.me, ctx.book, ctx.turn)}`;
       }
       // instants and sorceries: cast, resolve by hand, then the graveyard
       const err = ctx.act({ type: 'move', cards: [c.id], to: { zone: 'graveyard' } });
       if (err) return `Refused: ${err}`;
+      taxed();
       const s3 = ctx.state();
       const handle = label(s3, s3.cards[c.id], ctx).split(' ')[0];
       const hints = effectHints(def, s3.cards[c.id], handle, true);
       ctx.turn.owed.push(...effectCalls(def, s3.cards[c.id], handle, true));
-      return `Cast ${def.name} (paid ${cost ?? 'nothing'}); it's in your graveyard now.${hints ? `\n${hints}` : ' Tell the table in chat what it does.'}`;
+      return `Cast ${def.name} (paid ${cost}); it's in your graveyard now.${hints ? `\n${hints}` : ' Tell the table in chat what it does.'}`;
     }
 
     case 'search_library': {

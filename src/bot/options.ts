@@ -7,7 +7,7 @@ import { ptBonus } from '../game/counters';
 import { hasKeyword } from '../game/keywords';
 import { isOut } from '../game/status';
 import type { CardDef, CardId, CardInstance, GameState, PlayerId } from '../game/types';
-import { costValue, manaCostOf, manaSources, manaTotal, parseCost, payWith } from './mana';
+import { costNow, costValue, manaCostOf, manaSources, manaTotal, payWith, taxOf } from './mana';
 import { buildView, frontFace, isInstantSpeed, isLand, ptLabel, type HandleBook } from './view';
 
 export type MoveKind = 'land' | 'cast' | 'attack';
@@ -164,13 +164,13 @@ export function optionsText(s: GameState, me: PlayerId, book: HandleBook, memo: 
 
   const affordable = hand
     .filter((c) => !isLand(s.defs[c.defId]) && castableNow(s.defs[c.defId], myMain))
-    .filter((c) => payWith(parseCost(manaCostOf(s.defs[c.defId])), sources));
+    .filter((c) => payWith(costNow(s, c), sources));
   const command = p.zones.command
     .map((id) => s.cards[id])
-    .filter((c) => c && s.defs[c.defId] && !memo.banned.has(s.defs[c.defId].name) && castableNow(s.defs[c.defId], myMain) && payWith(parseCost(manaCostOf(s.defs[c.defId])), sources));
+    .filter((c) => c && s.defs[c.defId] && !memo.banned.has(s.defs[c.defId].name) && castableNow(s.defs[c.defId], myMain) && payWith(costNow(s, c), sources));
   const castList = [...affordable.map((c) => [c, 'H'] as const), ...command.map((c) => [c, 'C'] as const)]
-    .sort(([a], [b]) => costValue(parseCost(manaCostOf(s.defs[b.defId]))) - costValue(parseCost(manaCostOf(s.defs[a.defId]))))
-    .map(([c, pre]) => `${ref(s, book, c, pre)} ${manaCostOf(s.defs[c.defId]) ?? ''}`.trim());
+    .sort(([a], [b]) => costValue(costNow(s, b)) - costValue(costNow(s, a)))
+    .map(([c, pre]) => `${ref(s, book, c, pre)} ${manaCostOf(s.defs[c.defId]) ?? ''}${pre === 'C' && taxOf(s, c.owner) ? ` + {${taxOf(s, c.owner)}} commander tax` : ''}`.trim());
   out.push(castList.length ? `You can afford: ${castList.join('; ')} (play_card taps your mana sources for you)` : 'You can afford: nothing right now.');
 
   if (myTurn && (s.turn.step === 'main1' || s.turn.step === 'combat')) {
@@ -206,11 +206,11 @@ export function movesLeft(s: GameState, me: PlayerId, book: HandleBook, memo: Tu
   const land = hand.find((c) => isLand(s.defs[c.defId]));
   if (myMain && !memo.landPlayed && land) out.push({ kind: 'land', text: `play your land ${ref(s, book, land, 'H')}` });
   const spells = hand.filter(
-    (c) => !isLand(s.defs[c.defId]) && castableNow(s.defs[c.defId], myMain) && payWith(parseCost(manaCostOf(s.defs[c.defId])), sources),
+    (c) => !isLand(s.defs[c.defId]) && castableNow(s.defs[c.defId], myMain) && payWith(costNow(s, c), sources),
   );
   const commanders = p.zones.command
     .map((id) => s.cards[id])
-    .filter((c) => c && s.defs[c.defId] && !memo.banned.has(s.defs[c.defId].name) && castableNow(s.defs[c.defId], myMain) && payWith(parseCost(manaCostOf(s.defs[c.defId])), sources));
+    .filter((c) => c && s.defs[c.defId] && !memo.banned.has(s.defs[c.defId].name) && castableNow(s.defs[c.defId], myMain) && payWith(costNow(s, c), sources));
   const castable = [...spells.map((c) => ref(s, book, c, 'H')), ...commanders.map((c) => ref(s, book, c, 'C'))];
   if (castable.length) out.push({ kind: 'cast', text: `cast ${castable.join(' or ')}` });
   if (!memo.attacked && (s.turn.step === 'main1' || s.turn.step === 'combat')) {

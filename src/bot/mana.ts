@@ -148,6 +148,15 @@ export function payWith(cost: Cost, sources: ManaSource[], later: string[][] = [
   return [...used];
 }
 
+/** What this card costs right now: its mana cost, plus the commander tax ({2} for each earlier cast) from the command zone. */
+export function costNow(s: GameState, c: CardInstance): Cost {
+  const cost = parseCost(s.defs[c.defId] && manaCostOf(s.defs[c.defId]));
+  return c.zone === 'command' ? { ...cost, generic: cost.generic + taxOf(s, c.owner) } : cost;
+}
+
+/** The commander tax a player pays now. The table counts casts in the `tax` counter, one count for all their commanders. */
+export const taxOf = (s: GameState, pid: PlayerId) => 2 * Math.max(0, s.players[pid]?.counters.tax ?? 0);
+
 export function manaCostOf(def: CardDef): string | undefined {
   return def.faces[0]?.manaCost;
 }

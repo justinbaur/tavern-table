@@ -122,7 +122,7 @@ function tavernSeat(col: number, row: number): { x: number; y: number } {
   return { x: Math.round(cx - AREA_W / 2), y: Math.round(cy - AREA_H / 2) };
 }
 
-/** What "fit the whole table" frames: the whole painting, or just the mats on plain wood. */
+/** The whole table, which limits how far out you can zoom: the painting, or just the mats on plain wood. */
 export function tableBounds(rects: Record<PlayerId, Rect>, theme: TableTheme): Rect {
   return theme === 'tavern' ? TAVERN_BG : worldBounds(rects);
 }

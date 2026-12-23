@@ -9,8 +9,8 @@
 import { hasKeyword } from '../game/keywords';
 import { isOut } from '../game/status';
 import type { CardDef, CardId, CardInstance, GameState, PlayerId } from '../game/types';
-import { callsFor, entersTapped, fullyCovered, playText } from './effects';
-import { costValue, manaCostOf, manaSources, manaTotal, parseCost, payWith, sourceOf, tapManaAbility, type Cost, type ManaSource } from './mana';
+import { callsFor, entersTapped, forEach, fullyCovered, isIdle, playText, recursion, spellModes, touchesOthers } from './effects';
+import { costNow, costValue, manaCostOf, manaSources, manaTotal, parseCost, payWith, sourceOf, tapManaAbility, type Cost, type ManaSource } from './mana';
 import { attackPlans, castableNow, isCreature, ptNums, type AttackPlan, type TurnMemo } from './options';
 import { frontFace, isInstantSpeed, isLand } from './view';
 
@@ -29,9 +29,10 @@ export const powerOf = (s: GameState, pid: PlayerId) => creaturesOf(s, pid).redu
  * - develop: just cast it (permanents, card draw, tokens, ramp)
  * - removal: wants an opponent's permanent (or a player) as its target
  * - wipe: hits every creature
+ * - modal: "choose one", decided when it's cast (`goodModes`)
  * - hold: pointless in the bot's own main phase (counterspells, pump) or beyond us (X spells)
  */
-export type Role = 'develop' | 'removal' | 'wipe' | 'hold';
+export type Role = 'develop' | 'removal' | 'wipe' | 'modal' | 'hold';
 
 const REMOVAL =
   /\b(destroy|exile|return) (up to one )?(another )?target (?!card|spell|[^.]*\b(you control|cards?)\b)[^.]*\b(creature|permanent|artifact|enchantment|planeswalker)s?\b|\bdeals? \d+ damage to (any target|target (?!player|opponent)[^.]*)|\btarget creature gets -\d+\/-\d+/i;
@@ -43,6 +44,7 @@ export function roleOf(def: CardDef): Role {
   const type = frontFace(def).typeLine;
   const text = textOf(def);
   if (/\{[XYZ]\}/.test(manaCostOf(def) ?? '')) return 'hold';
+  if (spellModes(def)) return 'modal';
   if (/\bAura\b/.test(type)) return BAD_AURA.test(text) ? 'removal' : 'develop';
   if (!/\b(Instant|Sorcery)\b/.test(type)) return 'develop';
   if (WIPE.test(text)) return 'wipe';
@@ -51,6 +53,8 @@ export function roleOf(def: CardDef): Role {
   if (/\btarget creature\b[^.]*\b(gets \+|gains?)\b/i.test(text)) return 'hold';
   return 'develop';
 }
+
+const isPermanent = (def: CardDef) => !/\b(Instant|Sorcery)\b/.test(frontFace(def).typeLine);
 
 const isRamp = (def: CardDef) =>
   !isLand(def) && (!!tapManaAbility(frontFace(def).oracleText) || /\bsearch your library for [^.]*\b(land|forest|plains|island|swamp|mountain)\b[^.]*battlefield/i.test(textOf(def)));
@@ -94,7 +98,7 @@ export function castable(s: GameState, me: PlayerId, memo: TurnMemo, roles: Role
     .filter((c) => {
       const def = c && defOf(s, c);
       if (!def || isLand(def) || !manaCostOf(def) || memo.banned.has(def.name)) return false;
-      return roles.includes(roleOf(def)) && castableNow(def, main) && !!payWith(costOf(def), sources);
+      return roles.includes(roleOf(def)) && castableNow(def, main) && !!payWith(costNow(s, c), sources);
     });
 }
 
@@ -109,6 +113,9 @@ function spellValue(s: GameState, me: PlayerId, c: CardInstance): number {
     n += (Number(f.power) || 0) + (Number(f.toughness) || 0) / 2 + (/\bFlying\b/.test(f.oracleText ?? '') ? 2 : 0);
   } else if (playText(def, c, true).some((l) => callsFor(l, '').length)) n += 4;
   if (c.zone === 'command') n += 5;
+  // "you lose 2 life" at 2 life
+  const life = playText(def, c, !isPermanent(def)).flatMap((l) => callsFor(l, '')).reduce((sum, x) => sum + (x.name === 'change_life' ? Number(x.input.amount) : 0), 0);
+  if (life < 0 && s.players[me].life + life <= 0) n -= 1000;
   // an Aura needs something to sit on
   if (/\bAura\b/.test(def.typeLine) && !creaturesOf(s, me).length) n -= 1000;
   return n;
@@ -120,7 +127,7 @@ function spellValue(s: GameState, me: PlayerId, c: CardInstance): number {
  */
 export function spellLines(s: GameState, me: PlayerId, memo: TurnMemo, sources = manaSources(s, me, memo.entered)): SpellLine[] {
   const cards = castable(s, me, memo, ['develop'], sources)
-    .map((c) => ({ c, cost: costOf(defOf(s, c)!), v: spellValue(s, me, c) }))
+    .map((c) => ({ c, cost: costNow(s, c), v: spellValue(s, me, c) }))
     .filter((x) => x.v > -500)
     .sort((a, b) => costValue(b.cost) * 10 + b.v - (costValue(a.cost) * 10 + a.v))
     .slice(0, 8);
@@ -202,6 +209,109 @@ export function targetsFor(s: GameState, me: PlayerId, text: string, minThreat =
 /** Does this text need an opponent's permanent, or a player, as a target? */
 export const wantsTarget = (text: string) => REMOVAL.test(text) || BAD_AURA.test(text) || FACE.test(text);
 
+/**
+ * How guided play carries out one line of card text:
+ * - skip: nothing to do (an option it doesn't use, a scry)
+ * - code: fully understood
+ * - count: the same, times something it counts ("for each creature you control")
+ * - regrow: brings back a card from its own graveyard
+ * - target: picks an opponent's permanent (or a player) and asks them in chat to do it
+ * - wipe: moves its own creatures and asks everyone else to
+ * - announce: tells the table what should happen
+ * - model: beyond the code, so the model gets a try (`hardCard`)
+ *
+ * The coverage report (tools/ai/coverage.ts) uses this too, so it can't drift from what the bot does.
+ */
+export type LineRoute = 'skip' | 'code' | 'count' | 'regrow' | 'target' | 'wipe' | 'announce' | 'model';
+
+export function lineRoute(line: string): LineRoute {
+  if (isIdle(line)) return 'skip';
+  const calls = callsFor(line, '');
+  if (calls.length && fullyCovered(line)) return 'code';
+  const each = forEach(line);
+  if (each && calls.length === 1 && fullyCovered(each.rest)) return 'count';
+  if (recursion(line)) return 'regrow';
+  if (wantsTarget(line)) return 'target';
+  if (WIPES.test(line)) return 'wipe';
+  return touchesOthers(line) ? 'announce' : 'model';
+}
+
+// ---- wiping the board ----
+
+const WIPES = /\b(destroy|exile) all (creatures|artifacts|enchantments|planeswalkers)(?: with power (\d+) or (less|greater))?(?=[.,]|$)/i;
+
+/** Which of a player's permanents a "destroy all …" line takes ("all creatures with power 4 or greater"), leaving out indestructible ones. */
+export function wiped(s: GameState, pid: PlayerId, line: string): CardInstance[] {
+  const m = WIPES.exec(line);
+  if (!m) return [];
+  const type = m[2].slice(0, -1);
+  const hit = (c: CardInstance) => (type === 'creature' && c.faceDown ? true : new RegExp(`\\b${type}\\b`, 'i').test((!c.faceDown && defOf(s, c) && frontFace(defOf(s, c)!, c.transformed).typeLine) || ''));
+  return controlledBy(s, pid)
+    .filter(hit)
+    .filter((c) => !m[3] || (m[4].toLowerCase() === 'less' ? ptNums(s, c).p <= Number(m[3]) : ptNums(s, c).p >= Number(m[3])))
+    .filter((c) => m[1].toLowerCase() === 'exile' || !hasKeyword(defOf(s, c), c, 'Indestructible'));
+}
+
+// ---- choosing modes ----
+
+export interface GoodMode {
+  /** Its place on the card. */
+  at: number;
+  text: string;
+  value: number;
+  target?: Target;
+}
+
+/** The options of a "choose one" worth taking now, best first. `any`: it must choose, so small targets and text for the model count too. */
+export function goodModes(s: GameState, me: PlayerId, modes: string[], any = false): GoodMode[] {
+  const foes = opponentsOf(s, me);
+  const lost = (id: PlayerId, line: string) => wiped(s, id, line).reduce((n, c) => n + threat(s, c), 0);
+  const rate = (text: string): Pick<GoodMode, 'value' | 'target'> | null => {
+    const calls = callsFor(text, '');
+    switch (lineRoute(text)) {
+      case 'code':
+        return { value: calls.reduce((n, c) => n + (c.name === 'draw' ? 4 * Number(c.input.count) : c.name === 'create_token' ? 3 * Number(c.input.count) : c.name === 'search_library' ? 5 : c.name === 'change_life' ? Number(c.input.amount) / 3 : creaturesOf(s, me).length ? 2 : 0), 0) };
+      case 'count':
+        return { value: 4 };
+      case 'regrow':
+        return regrowable(s, me, recursion(text)!).length ? { value: 5 } : null;
+      case 'target': {
+        const target = targetsFor(s, me, text, any ? 0 : undefined)[0];
+        return target ? { value: 'player' in target ? 1000 : threat(s, target.card) + 3, target } : null;
+      }
+      case 'wipe': {
+        const gain = Math.max(0, ...foes.map((id) => lost(id, text))) - lost(me, text);
+        return gain >= 5 ? { value: gain } : null;
+      }
+      case 'announce':
+        return { value: /\bsacrifices? a creature\b/i.test(text) && !foes.some((id) => creaturesOf(s, id).length) ? 0 : 3 };
+      case 'model':
+        return any ? { value: 0 } : null;
+      default:
+        return null;
+    }
+  };
+  return modes
+    .flatMap((text, at) => {
+      const r = rate(text);
+      return r && (any || r.value > 0) ? [{ at, text, ...r }] : [];
+    })
+    .sort((a, b) => b.value - a.value);
+}
+
+/** Cards in its graveyard that "return target creature card from your graveyard…" could bring back, biggest first. */
+export function regrowable(s: GameState, me: PlayerId, back: { type: string }, not?: CardId): CardInstance[] {
+  const words = back.type.split(/\s+or\s+/).filter((w) => w && w !== 'permanent');
+  return s.players[me].zones.graveyard
+    .map((x) => s.cards[x])
+    .filter((c) => {
+      const type = defOf(s, c)?.typeLine ?? '';
+      if (c.id === not || (back.type === 'permanent' && /\b(Instant|Sorcery)\b/.test(type))) return false;
+      return !words.length || words.some((w) => w.split(' ').every((x) => new RegExp(`\\b${x}\\b`, 'i').test(type)));
+    })
+    .sort((a, b) => defOf(s, b)!.cmc - defOf(s, a)!.cmc);
+}
+
 /** Is a board wipe worth it: do opponents have clearly more power out? */
 export const wipeWorthIt = (s: GameState, me: PlayerId) => Math.max(0, ...opponentsOf(s, me).map((id) => powerOf(s, id))) >= powerOf(s, me) + 5;
 
@@ -263,6 +373,13 @@ export function loyaltyAbilities(s: GameState, c: CardInstance): AbilityUse[] {
   return out.sort((a, b) => b.loyalty! - a.loyalty!);
 }
 
+/** "{2}, {T}: Draw a card.": an ability `spareAbilities` can pay for and carry out in full, or null. */
+export function spareAbility(line: string): { cost: string; text: string; taps: boolean } | null {
+  const m = /^\s*((?:\{[^}]+\}(?:, )?)+): (.+)/.exec(line);
+  if (!m || /\{[XQE]\}/.test(m[1]) || /^Add\b/.test(m[2]) || !fullyCovered(m[2]) || !callsFor(m[2], '').length) return null;
+  return { cost: m[1], text: m[2].trim(), taps: m[1].includes('{T}') };
+}
+
 /** Abilities that cost only mana and/or {T} and that we know how to carry out in full, for mana left at the end of the turn. */
 export function spareAbilities(s: GameState, me: PlayerId, memo: TurnMemo): AbilityUse[] {
   const out: AbilityUse[] = [];
@@ -270,15 +387,15 @@ export function spareAbilities(s: GameState, me: PlayerId, memo: TurnMemo): Abil
     const def = defOf(s, c);
     if (!def || c.faceDown) continue;
     for (const line of textOf(def, c).split('\n')) {
-      const m = /^\s*((?:\{[^}]+\}(?:, )?)+): (.+)/.exec(line);
-      if (!m || /\{[XQE]\}/.test(m[1]) || /^Add\b/.test(m[2]) || !fullyCovered(m[2]) || !callsFor(m[2], '').length) continue;
-      const taps = m[1].includes('{T}');
+      const a = spareAbility(line);
+      if (!a) continue;
+      const { taps } = a;
       if (taps && (c.tapped || (isCreature(def, c) && memo.entered.has(c.id) && !hasKeyword(def, c, 'Haste')))) continue;
       const pay = payWith(
-        parseCost(m[1].replace('{T}', '')),
+        parseCost(a.cost.replace('{T}', '')),
         manaSources(s, me, memo.entered).filter((x: ManaSource) => !taps || x.id !== c.id),
       );
-      if (pay) out.push({ card: c, text: m[2].trim(), loyalty: null, tap: taps ? [...pay, c.id] : pay });
+      if (pay) out.push({ card: c, text: a.text, loyalty: null, tap: taps ? [...pay, c.id] : pay });
     }
   }
   return out;

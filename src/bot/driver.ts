@@ -13,13 +13,14 @@
 
 import type { Action } from '../game/actions';
 import { isOut } from '../game/status';
-import type { CardDef, CardId, GameState, PlayerId } from '../game/types';
+import type { CardDef, CardId, GameState, LogEntry, PlayerId } from '../game/types';
 import { declaredInChat } from './blocks';
 import { calledOff, GuidedPlay, hasResponse, type IncomingAttack } from './guided';
 import type { ChatMsg, Provider, ReactionLevel } from './providers';
 import { ProviderError } from './providers/types';
 import { cloneMemo, newTurnMemo, briefing, optionsText, type PendingAttack, type TurnMemo } from './options';
 import { runTool, toolsFor, unfinished, type ToolCtx } from './tools';
+import { deaths, deathTriggers, type Trigger } from './triggers';
 import { combatFingerprint, describeCombat, lastSeq, saidDone } from './combat';
 import { turnTriggers } from './effects';
 import { manaSources } from './mana';
@@ -66,6 +67,8 @@ export const LIMITS = {
   waiting: 5,
   /** Chat lines one person can have answered per minute, since each can be a model run on the host's computer or bill. */
   chatPerMinute: 10,
+  /** Death triggers waiting to be carried out, for all bots together. */
+  triggers: 40,
   /** Guided play: how long one question may take before the standard play is used. */
   askMs: 20_000,
 };
@@ -78,6 +81,10 @@ type Job = {
   | { key: string; kind: 'chat'; bot: PlayerId; from: string; text: string }
   | { key: string; kind: 'react'; bot: PlayerId; turn: number; step: string }
   | { key: string; kind: 'block'; bot: PlayerId; attack: IncomingAttack }
+  /** Something of its triggered on creatures dying. */
+  | { key: string; kind: 'trigger'; bot: PlayerId }
+  /** It lost on its own turn: pass, or everyone waits for it. */
+  | { key: string; kind: 'out'; bot: PlayerId; turn: number }
   | { key: string; kind: 'mulligan'; bot: PlayerId }
 );
 
@@ -171,6 +178,9 @@ export class BotDriver {
   private unsub: (() => void) | null = null;
   private lastLogSeq = 0;
   private lastStep = '';
+  /** The state `check` saw last, to notice creatures dying. */
+  private prev: GameState | null = null;
+  private triggers: Trigger[] = [];
   /** One line per bot about its last turn, so a fresh run has some memory. */
   private notes = new Map<PlayerId, string>();
   /** Attacks nobody had answered when the bot stopped waiting. */
@@ -193,6 +203,7 @@ export class BotDriver {
     const s = this.deps.getState();
     // old chat isn't a mention
     this.lastLogSeq = s?.log[s.log.length - 1]?.seq ?? 0;
+    this.prev = s;
     this.unsub = this.deps.subscribe(() => this.check());
     this.check();
   }
@@ -282,10 +293,31 @@ export class BotDriver {
     return true;
   }
 
-  /** An attack is answered before anything else that's waiting. */
+  /** Creatures that died since the last look, and what that sets off for the bots. */
+  private watchDeaths(s: GameState, fresh: LogEntry[], bots: PlayerId[]) {
+    const prev = this.prev;
+    this.prev = s;
+    if (!prev || prev === s || s.phase !== 'playing') return;
+    const undone = fresh.flatMap((e) => e.undoes ?? []);
+    if (undone.length) {
+      // going back isn't dying, and what the undone actions set off never happened
+      this.triggers = this.triggers.filter((t) => t.seq < Math.min(...undone));
+      return;
+    }
+    const dead = deaths(prev, s, fresh);
+    for (const bot of bots) this.triggers.push(...deathTriggers(prev, bot, dead, s.seq));
+    this.triggers = this.triggers.filter((t) => bots.includes(t.bot)).slice(0, LIMITS.triggers);
+  }
+
+  private nextTrigger(bot: PlayerId): Trigger | null {
+    const i = this.triggers.findIndex((t) => t.bot === bot);
+    return i < 0 ? null : this.triggers.splice(i, 1)[0];
+  }
+
+  /** Attacks and death triggers are answered before anything else that's waiting. */
   private blockFirst(job: Job) {
     if (!this.room(job)) return;
-    const at = this.queue.findIndex((j) => j.kind !== 'block');
+    const at = this.queue.findIndex((j) => j.kind !== 'block' && j.kind !== 'trigger');
     this.queue.splice(at < 0 ? this.queue.length : at, 0, job);
   }
 
@@ -298,6 +330,8 @@ export class BotDriver {
     // chat mentions (from people only, so two bots can't talk forever)
     const fresh = s.log.filter((e) => e.seq > this.lastLogSeq);
     if (s.log.length) this.lastLogSeq = Math.max(this.lastLogSeq, s.log[s.log.length - 1].seq);
+    this.watchDeaths(s, fresh, bots);
+    for (const bot of new Set(this.triggers.map((t) => t.bot))) this.blockFirst({ key: `trigger:${bot}`, kind: 'trigger', bot });
     if (s.phase !== 'lobby') {
       for (const e of fresh) {
         if (!e.actor || s.players[e.actor]?.bot) continue; // a bot's attack is answered in combatResult
@@ -330,6 +364,9 @@ export class BotDriver {
 
     if (s.phase === 'playing' && s.turn.active) {
       const active = s.turn.active;
+      const gone = s.players[active];
+      // `seq` in the key: tried again if anything changes, but not over and over if it's refused
+      if (gone?.bot && isOut(gone) && s.order.some((id) => !isOut(s.players[id]))) this.enqueue({ key: `out:${active}:${s.seq}`, kind: 'out', bot: active, turn: s.turn.number });
       if (bots.includes(active)) this.enqueue({ key: `turn:${active}:${s.turn.number}`, kind: 'turn', bot: active, turn: s.turn.number });
       const stepKey = `${s.turn.number}:${s.turn.step}`;
       if (stepKey !== this.lastStep) {
@@ -377,6 +414,7 @@ export class BotDriver {
   private stillValid(job: Job, s: GameState): boolean {
     if (job.epoch !== undefined && job.epoch !== this.epoch) return false; // a play was taken back
     const p = s.players[job.bot];
+    if (job.kind === 'out') return !!p?.bot && isOut(p) && s.phase === 'playing' && s.turn.active === job.bot && s.turn.number === job.turn;
     if (!p?.bot || isOut(p)) return false;
     if (job.kind === 'turn') return s.phase === 'playing' && s.turn.active === job.bot && s.turn.number === job.turn;
     if (job.kind === 'react') return s.phase === 'playing' && s.turn.number === job.turn && s.turn.step === job.step && s.turn.active !== job.bot;
@@ -399,6 +437,14 @@ export class BotDriver {
       return;
     }
 
+    if (job.kind === 'out') {
+      // time for the host to put a mistaken life total right
+      await this.sleep(LIMITS.paceMs * 5);
+      s = this.deps.getState();
+      if (s && !this.stopped && this.stillValid(job, s)) this.deps.act(job.bot, { type: 'passTurn' });
+      return;
+    }
+
     if (job.kind === 'turn') {
       // the draw happens in code, so a forgetful model still draws
       for (let i = 0; i < 3; i++) {
@@ -409,7 +455,7 @@ export class BotDriver {
       }
     }
 
-    if (job.kind === 'block') return this.answerAttack(job);
+    if (job.kind === 'block' || job.kind === 'trigger') return this.answerAttack(job);
 
     const provider = this.deps.provider();
     if (typeof provider === 'string') {
@@ -421,7 +467,7 @@ export class BotDriver {
     if (job.kind === 'turn') this.endTurn(job);
   }
 
-  /** Blocks are always worked out in code; only a guided model is asked to choose between good ones. */
+  /** Blocks and death triggers are always worked out in code; only a guided model is asked to choose between good ones. */
   private async answerAttack(job: Job) {
     const provider = this.deps.provider();
     await this.guided(job, typeof provider === 'string' || !provider.guided ? null : provider);
@@ -571,6 +617,7 @@ export class BotDriver {
         this.deps.onStatus(job.bot, 'playing…');
       },
       tricks: (a) => this.trickWindow(job, a),
+      nextTrigger: () => this.nextTrigger(job.bot),
       complete: async (system, messages, tools, opts) => {
         if (!model || !live()) return null;
         const abort = (this.abort = new AbortController());
@@ -595,7 +642,8 @@ export class BotDriver {
       },
     });
     this.deps.onStatus(job.bot, 'playing…');
-    if (job.kind === 'turn') {
+    if (job.kind === 'trigger') await play.triggers();
+    else if (job.kind === 'turn') {
       const late = this.unsettled.get(job.bot);
       this.unsettled.delete(job.bot);
       await play.turn(late);
@@ -612,7 +660,7 @@ export class BotDriver {
     const maxSteps = job.kind === 'turn' ? LIMITS.turnSteps : job.kind === 'chat' ? LIMITS.chatSteps : LIMITS.reactSteps;
     let deadline = this.now() + LIMITS.turnMs;
     const messages: ChatMsg[] = [{ role: 'user', text: `${this.intro(job, s0, book)}\n\n${briefing(s0, job.bot, book, memo)}` }];
-    const tools = toolsFor(job.kind === 'mulligan' || job.kind === 'block' ? 'chat' : job.kind);
+    const tools = toolsFor(job.kind === 'turn' || job.kind === 'react' ? job.kind : 'chat');
     const did: string[] = [];
     let calls = 0;
 

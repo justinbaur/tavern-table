@@ -3,7 +3,7 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { AREA_W, AREA_H, CARD_H, CARD_W, areaRects, areaToWorld, tableBounds, type AreaRect, type Rect } from '../game/geometry';
+import { AREA_W, AREA_H, CARD_H, CARD_W, areaRects, areaToWorld, tableBounds, worldBounds, type AreaRect, type Rect } from '../game/geometry';
 import type { PlayerId } from '../game/types';
 import { useStore } from '../store';
 import { PlayerArea } from './PlayerArea';
@@ -13,6 +13,8 @@ const MIN_ZOOM = 0.05;
 const MAX_ZOOM = 2.5;
 /** Screen space reserved for the hand bar at the bottom. */
 const HAND_RESERVE = 180;
+/** Screen space left around whatever the view is fitted to (both sides together). */
+const FIT_PAD = 24;
 /** Fully zoomed out, the whole table takes up this share of the view, leaving a little room around it. */
 const MAX_OUT_FILL = 0.85;
 
@@ -46,17 +48,20 @@ export function Table() {
       if (!el) return;
       const vw = el.clientWidth;
       const vh = el.clientHeight - HAND_RESERVE;
-      const pad = 60;
-      const zoom = Math.min(MAX_ZOOM, Math.max(minZoomFor(el), Math.min((vw - pad) / r.w, (vh - pad) / r.h)));
+      const zoom = Math.min(MAX_ZOOM, Math.max(minZoomFor(el), Math.min((vw - FIT_PAD) / r.w, (vh - FIT_PAD) / r.h)));
       setCamera({ zoom, x: vw / 2 - (r.x + r.w / 2) * zoom, y: vh / 2 - (r.y + r.h / 2) * zoom });
     },
     [setCamera],
   );
 
+  // frames every mat, not the painting's wooden rim, so the cards open as large as they can
+  const fitAll = useCallback(() => fit(worldBounds(rects)), [fit, rects]);
+
   // focus requests from hotkeys / turn tracker
   useEffect(() => {
     if (!focusRequest) return;
-    const r = focusRequest.player === 'all' ? tableBounds(rects, theme) : rects[focusRequest.player];
+    if (focusRequest.player === 'all') return fitAll();
+    const r = rects[focusRequest.player];
     if (r) fit(r);
   }, [focusRequest]);
 
@@ -65,7 +70,7 @@ export function Table() {
   useEffect(() => {
     if (shownTheme.current === theme) return;
     shownTheme.current = theme;
-    fit(tableBounds(rects, theme));
+    fitAll();
   }, [theme]);
 
   // wheel: mouse wheel zooms around the cursor, trackpad two-finger scroll pans
@@ -226,7 +231,7 @@ export function Table() {
           }}
         />
       )}
-      <ZoomControls onFit={() => fit(tableBounds(rects, theme))} />
+      <ZoomControls onFit={fitAll} />
     </div>
   );
 }
@@ -257,7 +262,7 @@ function ZoomControls({ onFit }: { onFit: () => void }) {
       <button onClick={() => step(1 / 1.25)} title="Zoom out">−</button>
       <span>{Math.round(zoom * 100)}%</span>
       <button onClick={() => step(1.25)} title="Zoom in">+</button>
-      <button onClick={onFit} title="Fit whole table (0)">⤢</button>
+      <button onClick={onFit} title="Fit all mats (0)">⤢</button>
     </div>
   );
 }

@@ -11,8 +11,9 @@ import { effectHints, entersTapped, turnTriggers } from '../src/bot/effects';
 import { attackPlan, newTurnMemo, optionsText } from '../src/bot/options';
 import { blockPlans, declaredInChat, fight, wouldDie, type Block } from '../src/bot/blocks';
 import { cardFates } from '../src/bot/combat';
-import { forEach, fullyCovered, playText, recursion } from '../src/bot/effects';
-import { attackChoices, closeLines, pickLand, roleOf, spareAbilities, spellLines, targetsFor } from '../src/bot/autopilot';
+import { callsFor, forEach, fullyCovered, modesOf, ownHalf, playText, recursion } from '../src/bot/effects';
+import { deathTrigger, deathTriggers } from '../src/bot/triggers';
+import { attackChoices, closeLines, goodModes, lineRoute, pickLand, wiped, roleOf, spareAbilities, spellLines, targetsFor } from '../src/bot/autopilot';
 import { ProviderError, type AskOptions, type ChatMsg, type Completion, type Provider } from '../src/bot/providers';
 import { openAiCompatProvider } from '../src/bot/providers/openaiCompat';
 
@@ -781,6 +782,15 @@ function guidedProvider(answer: (prompt: string, opts: AskOptions | undefined, n
   return { p, asked };
 }
 
+/** Let the bot play out its turn. */
+async function guidedRun(t: ReturnType<typeof guidedTable>, provider: Provider | string = 'none') {
+  const { d } = driverFor(t, null as never, { provider: () => provider });
+  d.start();
+  await settle();
+  d.stop();
+  expect(t.state().turn.active).to.equal(t.host);
+}
+
 const chats = (t: { state: () => ReturnType<ReturnType<typeof botTable>['state']>; bot: PlayerId }) =>
   t.state().log.filter((e) => e.kind === 'chat' && e.actor === t.bot).map((e) => e.text);
 
@@ -803,8 +813,11 @@ describe('AI players: standard plays in code', () => {
       'Create a 1/1 white Spirit creature token with flying.',
       'Search your library for a basic land card, put that card onto the battlefield tapped, then shuffle.',
       'When this creature enters, you gain 4 life.',
+      'You draw two cards and lose 2 life.',
+      'Scry 2, then draw two cards. You lose 2 life.',
+      'Target player draws two cards and loses 2 life.', // it points these at itself
     ];
-    const no = ['Draw two cards, then discard two cards.', 'When this creature enters, if you control a Forest, draw a card.', 'Draw X cards.', 'Create a 0/1 Plant creature token for each land you control.', 'Target player draws two cards.'];
+    const no = ['Draw two cards, then discard two cards.', 'When this creature enters, if you control a Forest, draw a card.', 'Draw X cards.', 'Create a 0/1 Plant creature token for each land you control.'];
     for (const l of yes) expect(fullyCovered(l), l).to.equal(true);
     for (const l of no) expect(fullyCovered(l), l).to.equal(false);
     expect(forEach(no[3])).to.include({ what: 'land', other: false });
@@ -1036,6 +1049,254 @@ describe('AI players: guided turns', () => {
     await run(t, p);
     expect(asked).to.deep.equal([]);
     expect(chats(t).join()).to.match(/I attack Alice with Bear/);
+  });
+});
+
+describe('AI players: its own half of an effect', () => {
+  it('loses life as well as drawing, and leaves other people\'s draws alone', () => {
+    const calls = (l: string) => callsFor(l, 'B1').map((c) => `${c.name} ${c.input.count ?? c.input.amount}`);
+    expect(calls('You draw two cards and lose 2 life.')).to.deep.equal(['draw 2', 'change_life -2']);
+    expect(calls('Target player draws two cards and loses 2 life.')).to.deep.equal(['draw 2', 'change_life -2']);
+    expect(calls('Destroy target creature. Its controller draws a card.')).to.deep.equal([]);
+    expect(calls('Target opponent draws a card.')).to.deep.equal([]);
+    const own = (l: string, foes = 1) => ownHalf(l, 'B1', foes).map((c) => c.input.amount ?? c.input.count);
+    expect(own('Each opponent loses 2 life and you gain 2 life.')).to.deep.equal([2]);
+    expect(own('Each opponent loses 5 life. You gain life equal to the life lost this way.', 3)).to.deep.equal([15]);
+    expect(own('Exile target permanent. You lose 3 life.')).to.deep.equal([-3]);
+    expect(own('Each player loses 1 life.')).to.deep.equal([-1]);
+    expect(own('Exile target creature. Its controller gains life equal to its power.')).to.deep.equal([]);
+    expect(own('Each opponent loses X life and you gain X life.')).to.deep.equal([]);
+  });
+
+  it('draws and pays for Night\'s Whisper, but not when that would kill it', async () => {
+    const whisper = sorcery('Whisper', '{G}', 'You draw two cards and lose 2 life.');
+    const forest = def('forest', 'Forest', 'Basic Land — Forest');
+    const t = guidedTable([forest, whisper], 0); // its land drop is used, so what it draws stays in hand
+    const life = t.state().players[t.bot].life;
+    await guidedRun(t);
+    expect(t.state().players[t.bot].life).to.equal(life - 2);
+    expect(t.state().players[t.bot].zones.hand).to.have.length(2);
+    expect(chats(t)).to.deep.equal([]);
+    const low = guidedTable([forest, whisper], 0);
+    low.act(low.host, { type: 'life', player: low.bot, delta: 2 - life });
+    await guidedRun(low);
+    expect(low.state().players[low.bot].life).to.equal(2);
+  });
+
+  it('gains its half of a drain', async () => {
+    const t = guidedTable([sorcery('Drain', '{G}', 'Target player loses 2 life and you gain 2 life.')], 1);
+    const life = t.state().players[t.bot].life;
+    await guidedRun(t);
+    expect(t.state().players[t.bot].life).to.equal(life + 2);
+    expect(chats(t).join()).to.match(/Drain on Alice: .* Alice, please do that/);
+  });
+});
+
+describe('AI players: choosing modes', () => {
+  const charm = 'Choose one —\n• Destroy target creature.\n• Draw two cards.\n• Creatures you control get +1/+1 until end of turn.';
+
+  it('reads the options and how many it may take', () => {
+    expect(modesOf(charm, 'Choose one —')).to.deep.equal({ pick: 1, modes: ['Destroy target creature.', 'Draw two cards.', 'Creatures you control get +1/+1 until end of turn.'] });
+    expect(modesOf('Choose one or both —\n• A.\n• B.', 'Choose one or both —')!.pick).to.equal(2);
+    expect(modesOf('Escalate {1}\nChoose one or more —\n• A.\n• B.', 'Choose one or more —')!.pick).to.equal(1);
+    expect(modesOf('Choose one. If you control a commander as you cast this spell, you may choose both instead.\n• Beacon — Draw a card.\n• B.', 'Choose one. If you control a commander as you cast this spell, you may choose both instead.')).to.deep.equal({ pick: 1, modes: ['Draw a card.', 'B.'] });
+    expect(modesOf('Choose two target creatures. Tap them.', 'Choose two target creatures. Tap them.')).to.equal(null);
+  });
+
+  it('offers only options worth taking, best first', () => {
+    const t = botTable();
+    const { modes } = modesOf(charm, 'Choose one —')!;
+    const good = () => goodModes(t.state(), t.bot, modes).map((m) => m.at);
+    expect(good()).to.deep.equal([1]); // nothing to destroy, and it doesn't pump
+    put(t, t.host, 'Dragon', 'Creature — Dragon', { power: '6', toughness: '6' });
+    expect(good()).to.deep.equal([0, 1]);
+  });
+
+  it('carries out the one it chose and no other', async () => {
+    const t = guidedTable([sorcery('Charm', '{G}', charm, 'Instant')], 1);
+    const dragon = put(t, t.host, 'Dragon', 'Creature — Dragon', { power: '6', toughness: '6' });
+    const { p, asked } = guidedProvider(() => '{"pick":1}');
+    await guidedRun(t, p);
+    expect(asked).to.have.length(1);
+    expect(asked[0]).to.match(/1\. Destroy target creature\. \(on Alice's Dragon 6\/6\)\n2\. Draw two cards\./);
+    expect(chats(t).join('\n')).to.match(/I choose "Destroy target creature\."/).and.match(/Charm on Alice's Dragon/);
+    expect(t.state().players[t.bot].zones.hand).to.deep.equal([]); // drew nothing
+    expect(t.state().cards[dragon].zone).to.equal('battlefield'); // Alice moves it
+  });
+
+  it('chooses for a creature that enters, too', async () => {
+    const t = guidedTable([def('forest', 'Forest', 'Basic Land — Forest'), beast('Envoy', '{G}', '1', '1', 'When this creature enters, choose one —\n• You gain 3 life.\n• Draw a card.')], 0);
+    const life = t.state().players[t.bot].life;
+    await guidedRun(t);
+    expect(t.state().players[t.bot].zones.hand).to.have.length(1);
+    expect(t.state().players[t.bot].life).to.equal(life);
+  });
+
+  it('spares its small creatures from "all creatures with power 4 or greater"', () => {
+    const t = botTable();
+    const small = put(t, t.bot, 'Cub', 'Creature — Bear', { power: '1', toughness: '1' });
+    const big = put(t, t.bot, 'Giant', 'Creature — Giant', { power: '5', toughness: '5' });
+    const solid = put(t, t.bot, 'Statue', 'Creature — Golem', { power: '5', toughness: '5', oracleText: 'Indestructible' });
+    const ids = (l: string) => wiped(t.state(), t.bot, l).map((c) => c.id);
+    expect(ids('Destroy all creatures with power 4 or greater.')).to.deep.equal([big]);
+    expect(ids('Destroy all creatures.')).to.deep.equal([small, big]);
+    expect(ids('Exile all creatures.')).to.deep.equal([small, big, solid]);
+    expect(ids('Destroy all artifacts.')).to.deep.equal([]);
+    expect(lineRoute('Destroy all creatures that were dealt damage this turn.')).to.equal('announce');
+  });
+});
+
+describe('AI players: commander tax', () => {
+  const boss = def('boss', 'Boss', 'Legendary Creature — Bear', { faces: [{ name: 'Boss', typeLine: 'Legendary Creature — Bear', manaCost: '{1}{G}', power: '2', toughness: '2' }] });
+  const inCommand = (lands: number, tax: number) => {
+    const t = guidedTable([boss], lands);
+    t.engine.apply(t.bot, { type: 'move', cards: [...t.state().players[t.bot].zones.hand], to: { zone: 'command' } });
+    if (tax) t.engine.apply(t.bot, { type: 'playerCounter', player: t.bot, kind: 'tax', delta: tax });
+    return t;
+  };
+
+  it('pays {2} more for each earlier cast, and counts this one', async () => {
+    const t = inCommand(4, 1);
+    await guidedRun(t);
+    expect(t.names()).to.include('Boss');
+    expect(t.mine().filter((c) => c.tapped)).to.have.length(4);
+    expect(t.state().players[t.bot].counters.tax).to.equal(2);
+  });
+
+  it("waits when it can't afford the tax, and says so to a model that tries", async () => {
+    const t = inCommand(3, 1);
+    expect(await runTool({ name: 'play_card', input: { card: 'Boss' } }, ctxFor(t))).to.match(/Refused: not enough mana.*\{1\}\{G\} \+ \{2\} commander tax/);
+    expect(optionsText(t.state(), t.bot, newBook(), newTurnMemo())).to.not.include('Boss');
+    await guidedRun(t);
+    expect(t.names()).to.not.include('Boss');
+  });
+});
+
+describe('AI players: when creatures die', () => {
+  const artist = { power: '0', toughness: '1', oracleText: 'Whenever this creature or another creature dies, target player loses 1 life and you gain 1 life.' };
+  const face = (name: string, l: string) => deathTrigger({ name, typeLine: 'Creature', oracleText: l }, l);
+
+  it('reads who must die, and leaves conditions it cannot check', () => {
+    expect(face('Elenda, the Dusk Rose', 'Whenever another creature dies, put a +1/+1 counter on Elenda.')!.effect).to.equal('put a +1/+1 counter on this creature.');
+    expect(face('Kokusho, the Evening Star', 'When Kokusho dies, each opponent loses 5 life.')!.dying[0].self).to.equal(true);
+    expect(face('Afterlifer', 'Afterlife 2')!.effect).to.match(/^Create 2 1\/1/);
+    expect(face('X', 'Whenever one or more creatures you control die, draw a card. This ability triggers only once each turn.')).to.deep.include({ together: true, once: true, effect: 'draw a card.' });
+    for (const l of ['Whenever equipped creature dies, draw a card.', 'Whenever a creature with power 4 or greater dies, draw a card.', 'Whenever this creature attacks, draw a card.', 'Creatures that would die are exiled instead.']) expect(face('X', l), l).to.equal(null);
+  });
+
+  it('matches the dead to the text', () => {
+    const t = botTable();
+    const texts: Record<string, string> = {
+      any: 'Whenever a creature dies, draw a card.',
+      mine: 'Whenever a creature you control dies, draw a card.',
+      other: 'Whenever another creature you control dies, draw a card.',
+      theirs: 'Whenever a creature an opponent controls dies, draw a card.',
+      notGoat: 'Whenever another non-Goat creature you control dies, draw a card.',
+      elf: 'Whenever another Elf you control dies, draw a card.',
+      planes: 'Whenever another creature or planeswalker you control dies, draw a card.',
+    };
+    for (const [n, oracleText] of Object.entries(texts)) put(t, t.bot, n, 'Enchantment', { oracleText });
+    const goat = put(t, t.bot, 'Billy', 'Creature — Goat', { power: '1', toughness: '1' });
+    const elf = put(t, t.host, 'Legolas', 'Creature — Elf', { power: '1', toughness: '1' });
+    const s = t.state();
+    const set = (...ids: string[]) => deathTriggers(s, t.bot, ids.map((id) => s.cards[id]), 1).map((x) => `${x.name}${x.times}`).sort();
+    expect(set(goat)).to.deep.equal(['any1', 'mine1', 'other1', 'planes1']);
+    expect(set(elf)).to.deep.equal(['any1', 'theirs1']);
+    expect(set(goat, elf)).to.include('any2');
+  });
+
+  const watch = async (t: ReturnType<typeof botTable>, extra: Partial<DriverDeps> = {}) => {
+    while (t.state().turn.active !== t.host) t.engine.apply(t.bot, { type: 'passTurn' });
+    const { d } = driverFor(t, null as never, { provider: () => 'none', ...extra });
+    d.start();
+    await settle();
+    return d;
+  };
+
+  it("carries them out on someone else's turn, once for several deaths", async () => {
+    const t = botTable();
+    put(t, t.bot, 'Artist', 'Creature — Vampire', artist);
+    const dead = [1, 2].map((n) => put(t, t.host, `Rat${n}`, 'Creature — Rat', { power: '1', toughness: '1' }));
+    const d = await watch(t);
+    const life = t.state().players[t.bot].life;
+    t.act(t.host, { type: 'move', cards: dead, to: { zone: 'graveyard' } });
+    await settle();
+    expect(t.state().players[t.bot].life).to.equal(life + 2);
+    expect(chats(t)).to.deep.equal(['Artist (2 times) on Alice: target player loses 1 life and you gain 1 life. Alice, please do that.']);
+    // and it can be taken back as a play of its own
+    expect(d.lastPlay()).to.deep.equal({ bot: t.bot, what: "Artist's ability" });
+    d.takeBack();
+    await settle();
+    expect(t.state().players[t.bot].life).to.equal(life);
+    d.stop();
+  });
+
+  it('knows a dead token from one that was exiled, and a bounce from a death', async () => {
+    const t = botTable();
+    put(t, t.bot, 'Artist', 'Creature — Vampire', artist);
+    const token = def('tok', 'Goblin', 'Token Creature — Goblin', { isToken: true, faces: [{ name: 'Goblin', typeLine: 'Token Creature — Goblin', power: '1', toughness: '1' }] });
+    t.engine.apply(t.host, { type: 'createToken', def: token, controller: t.host, count: 2 });
+    const [a, b] = t.state().battlefield.filter((id) => t.state().cards[id].isToken);
+    const rat = put(t, t.host, 'Rat', 'Creature — Rat', { power: '1', toughness: '1' });
+    const d = await watch(t);
+    const life = t.state().players[t.bot].life;
+    t.act(t.host, { type: 'move', cards: [a], to: { zone: 'exile' } });
+    t.act(t.host, { type: 'move', cards: [rat], to: { zone: 'hand' } });
+    await settle();
+    expect(t.state().players[t.bot].life).to.equal(life);
+    t.act(t.host, { type: 'move', cards: [b], to: { zone: 'graveyard' } });
+    await settle();
+    expect(t.state().players[t.bot].life).to.equal(life + 1);
+    d.stop();
+  });
+
+  it('drops a trigger when the death is undone before it acts', async () => {
+    const t = botTable();
+    put(t, t.bot, 'Artist', 'Creature — Vampire', artist);
+    const rat = put(t, t.host, 'Rat', 'Creature — Rat', { power: '1', toughness: '1' });
+    let paused = false;
+    const d = await watch(t, { paused: () => paused });
+    const life = t.state().players[t.bot].life;
+    paused = true;
+    t.act(t.host, { type: 'move', cards: [rat], to: { zone: 'graveyard' } });
+    t.act(t.host, { type: 'undo' });
+    paused = false;
+    d.poke();
+    await settle();
+    expect(t.state().cards[rat].zone).to.equal('battlefield');
+    expect(t.state().players[t.bot].life).to.equal(life);
+    d.stop();
+  });
+
+  it('passes the turn when it loses on its own turn', async () => {
+    const t = botTable({ start: false });
+    t.engine.apply(t.host, { type: 'addBot', name: 'Tom', via: 'x' });
+    const tom = t.state().order[2];
+    t.engine.apply(tom, { type: 'setDeck', deck: deck('t', 'Tom Bears') });
+    t.engine.apply(t.host, { type: 'start' });
+    for (const id of t.state().order) t.engine.apply(id, { type: 'keep' });
+    put(t, t.bot, 'Arena', 'Enchantment', { oracleText: 'At the beginning of your upkeep, you draw a card and lose 1 life.' });
+    t.engine.apply(t.bot, { type: 'life', player: t.bot, delta: 1 - t.state().players[t.bot].life });
+    while (t.state().turn.active !== t.bot) t.engine.apply(t.host, { type: 'passTurn' });
+    const { d } = driverFor(t, null as never, { provider: () => 'none' });
+    d.start();
+    await settle();
+    d.stop();
+    expect(t.state().players[t.bot].life).to.equal(0);
+    expect(t.state().turn.active).to.equal(t.host); // Tom, next in line, has played his turn too
+  });
+
+  it('triggers for its own creature lost in a fight', async () => {
+    const t = botTable();
+    put(t, t.bot, 'Traveler', 'Creature — Human', { power: '1', toughness: '1', oracleText: 'When this creature dies, draw a card.' });
+    const ogre = put(t, t.host, 'Ogre', 'Creature — Ogre', { power: '1', toughness: '1' });
+    const d = await watch(t);
+    const hand = t.state().players[t.bot].zones.hand.length;
+    t.act(t.host, { type: 'attack', cards: [ogre], player: t.bot });
+    await settle();
+    expect(t.state().battlefield.map((id) => t.state().defs[t.state().cards[id].defId].name)).to.not.include('Traveler');
+    expect(t.state().players[t.bot].zones.hand).to.have.length(hand + 1);
+    d.stop();
   });
 });
 

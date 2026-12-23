@@ -2,126 +2,22 @@
 
 A P2P Magic: The Gathering tabletop. Static React app, no backend.
 
+Each folder below has its own CLAUDE.md with the details and the reasons behind them. Read it before changing that folder, and put new notes there. This file is only for what matters everywhere.
+
 ## Commands
 - `source ~/.nvm/nvm.sh && nvm use` first (Node 24, from `.nvmrc`)
 - `npm run dev` · `npm test` (Mocha + Chai via tsx) · `npm run typecheck` · `npm run build`
+- AI player tools: `npm run ai:coverage` · `npm run ai:sim` (see `src/bot/CLAUDE.md`)
 
-## Layout
-- `src/game/` is pure, framework-free logic that is unit-tested:
-  - `types.ts`: the `GameState` model (plain JSON). A library's index 0 is its top card. In other piles, the last element is the top or most recent card.
-  - `actions.ts`: the `Action` union. It is the only way state changes.
-  - `reducer.ts`: a **deterministic** `reduce(state, envelope)`. It must never call `Math.random` or `Date`.
-  - `resolve.ts`: runs on the host only. It fills in random or derived fields (shuffle orders, die results, tidy positions) before the reducer runs.
-  - `host.ts`: `HostEngine`, which runs resolve, then reduce, and keeps the undo history (undo is a snapshot restore and only works when you made the latest undoable action).
-  - `geometry.ts`: world and area layout. A card's x/y is **local to its controller's area**, so each viewer lays the areas out with themselves at the bottom-left. Each area is a playmat whose printed zones are in `MAT` (command, life, creatures, artifacts & enchantments, lands, library, graveyard, exile, step strip). There is no token zone..
-  - The table artwork is a local view pref (`tableTheme`, default `'tavern'`), set in Settings. `'tavern'` draws the painting (`ui/TableArt.tsx`) at `TAVERN_BG` and seats each mat in one of the painting's four recesses (`tavernSeat`, measured in the original's pixels). Two players sit on the diagonal. `'plain'` is the old planks grid. `areaRects` takes the theme, so every caller passes `s.tableTheme`; "fit whole table" uses `tableBounds`. Layout is per viewer, and card x/y is area-local, so peers can use different themes.
-  - The painting is stored like a web map (`src/assets/table/`): `base.webp` is the whole table at 2× the 1344×756 original, and `4/` and `8/` hold 1344×1512 px tiles named `<col>_<row>.webp`. `ui/tableTiles.ts` picks the tiles for what's in view, going by zoom and screen density, so nobody downloads or decodes the sharp level until they zoom in. The 8× art was made from the original with Real-ESRGAN (`x4plus_anime_6B`, run twice), then its colours were matched back to the original. Plain resizing is what made it blurry before. If the painting changes, redo every level and re-measure `TAVERN_PX`.
-  - With the "opponents sit across the table" pref (`acrossTable`), `areaRects` marks the far row `flipped` and those mats render turned 180°. Card x/y stays in the owner's unrotated frame, so screen↔area conversions (drag drop, box select) must go through `areaToWorld` / `worldToArea`.
-  - The upkeep step is optional (`settings.upkeep`, off by default). `turnSteps(settings)` gives the steps in use. `MID_GAME_SETTINGS` lists the settings the host can change after the game starts; the rest are lobby-only. A new turn never draws for you: without upkeep it opens on the draw step and waits (`beginTurn` passes `autoDraw = false` to `enterStep`). Drawing there, or with the top bar's "Draw ▸" chip, moves on to main 1. `settings.autoDraw` only applies when Next moves you from upkeep into draw.
-  - Who goes first is decided by d20s. On `start`, `resolve` fills `firstRolls` (rounds of rolls, with the tied highest re-rolling). The reducer checks the rounds and works out the winner itself, so it never trusts a `first` field. They are logged as a `roll: { kind: 'first' }` entry, which `Dice.tsx` replays when the game screen mounts during mulligans.
-  - `counters.ts`: P/T counters. Any counter named like `±P/±T` changes power and toughness (`ptBonus`): +1/+1 and -1/-1, but also asymmetric ones such as +1/+0. The reducer stores names in canonical form (`normalizeCounterKind`: "+1/0" becomes "+1/+0"), so the same counter typed two ways stacks.
-  - Ability markers (`CardInstance.abilities`, actions `ability` / `clearAbilities`) are reminders for granted keywords like trample. Like the tilt, nothing reads them. Known names take the spelling in `ABILITY_MARKERS`, custom names are kept as typed, a card can carry at most `MAX_ABILITIES`, and they clear when the card leaves the battlefield.
-  - Table flip (`settings.tableFlip`, off by default, changeable mid-game) adds a ┻━┻ button. The `flipTable` action only writes a log entry with `fx: 'tableFlip'`, and `ui/TableFlip.tsx` plays the animation from the log the same way the dice do. It never changes the board. A cooldown (`TABLE_FLIP_COOLDOWN_MS`) uses the envelope's `t`, so every peer agrees on it.
-  - Dice on the table (`GameState.dice`, a `BoardDie` each, absent in older saves) are mostly counters. Actions: `addDie`, `moveDie`, `rollDie`, `setDie`, `removeDie`. Moving keeps the number; `resolve` fills the value for `rollDie` and `addDie` (a die put on a card starts at 1, a loose one is rolled). Only the owner may touch a die, and it lives in the owner's area. With `on`, a die sits on one of the owner's battlefield cards and its x/y is an offset on the upright card. `dieOnCardToArea` turns it with the card (tapped or sick), and `place` drops it loose where it was when the card leaves the battlefield or changes controller. Plain moves aren't logged. UI: `ui/BoardDice.tsx` (drag, double-click / R to roll, wheel or +/- to turn, menu), plus the dice tray in the side panel.
-  - `status.ts`: who is still in the game. A player is out on conceding, at 0 or less life, at 10 poison, or at 21 commander damage from one source. `nextActive` skips anyone who's out. Life, poison and commander-damage changes log "is out" / "is back in the game" (so fixing a mis-click brings them back), plus a 🏆 line when one player is left.
-  - Attack (`attack` action; card menu "Attack <player>", or A) taps the attackers, except vigilant ones, and writes a log entry with `attack: { defender, cards }`. It's a declaration, not combat rules: people still settle blocks and damage by hand. It exists because a tap alone doesn't say it's an attack, or on whom. AI defenders answer it.
-  - Fixing an AI player's board: `correct` (host only) wraps another action and applies it as the bot. Only the types in `CORRECTIONS` are allowed, only on a `bot` seat, and only on cards everyone can see (not its hand, library or face-down cards). The log says "🔧 Alice corrects: …", and the host's own Undo works on it. UI: `fixMenu` in `menus.ts` (right-click a bot's card, library or mat), with `dispatchFor` / `fixOps` in `ops.ts`.
-  - An undo's log line has `undoes`, the `seq` of the action it took back. The undone action's own line stays in the log, so anything acting on log entries must check for this.
-  - `keywords.ts`: `hasKeyword` reads ability markers and keyword lines only, not mentions inside a sentence. `isCommander` uses `Player.commanders`, filled at `start` because `decks` is cleared then (absent in older saves).
-  - Summoning sickness is a **manual marker, not a rule and not a setting**. `CardInstance.sick` draws the card at 45° and is toggled only by hand (Q or the card menu). Nothing reads it and nothing sets it automatically. It clears when the card changes zones (like counters), and it straightens along with tapped cards when its controller untaps: at the start of their turn (`beginTurn`) or with Untap all. Tapping or untapping a single card leaves it alone. Don't add enforcement or auto-tilting.
-  - Cards that enter without an explicit position go to the row matching their type, and tokens follow the same rule (a Goblin token goes in creatures, a Treasure in artifacts; see `autoSpot` in the reducer). `tidy` uses the same rows and puts tokens after the cards in each row. Drag-and-drop stays free-form.
-- `src/net/`: PeerJS transport.
-  - The host is authoritative. Clients send `intent`s, and the host broadcasts resolved `action` envelopes with a `seq`.
-  - A client that sees a seq gap asks for a `snapshot`.
-  - Messages are framed or chunked as raw strings (`protocol.ts`) because of data-channel size limits.
-  - Peer id = `tavern-table-v1-<ROOMCODE>`.
-  - Reconnecting (`peer.ts`): both sides retry **forever** with a backoff (`backoff()` in `protocol.ts`: host 2 s→10 s, guest 1 s→5 s). Never add a retry cap: a host that gives up kills the room code for everyone.
-    - The host always uses the same PeerJS **token** for a room (`hostToken(code)` in `storage.ts`). The broker gives a taken id to a socket with the matching token, so a reloaded host gets its code back at once. With a fresh token it would get `unavailable-id` until the broker expires the dead registration (about a minute).
-    - A host peer that had opened is only *disconnected* when signaling drops, and `reconnect()` keeps its data channels. One that never opened is destroyed by PeerJS and is made anew (`scheduleRestart`).
-    - Guest: a connection with no `welcome` within `CONNECT_TIMEOUT_MS` is abandoned. The broker can forward an offer to a dead host socket, and then nothing ever answers. The timer is re-armed while data arrives, so a big snapshot isn't cut off. Silence longer than `HOST_DEAD_MS` drops the link without waiting for WebRTC to notice. Signaling errors while linked only reconnect the signaling (`reconnectSignaling`) and never touch the data channel. Messages from any connection but the current one are ignored, and `dropConn()` detaches `this.conn` *before* closing it, because PeerJS emits `close` synchronously.
-    - Host: a guest that misses `DEAD_MISSES` pings in a row is dropped (`pruneDead`), so stale links don't hold seats online or fill `MAX_CONNECTIONS`.
-    - `reject` with `retry: true` is temporary (table busy, superseded attempt), and the guest keeps trying. Every other reject is final and sends them to Home.
-    - `hello` carries `session` (random per `NetClient`) and `attempt` (counts up per connection). For the same session, a lower attempt can't unseat a higher one. Otherwise the newest arrival wins: a reconnect quietly replaces its old link, and a different tab gets "You joined this table from another tab".
-  - Latency (`latency.ts`): the host pings each guest every `PING_INTERVAL_MS`, and guests echo a `pong`. Pongs skip the rate limit, and only the outstanding id counts. `LinkTracker` keeps the median and worst round trip plus missed pings in a row, and reads direct vs relayed from `peerConnection.getStats()`. The host broadcasts every link as a `net` message (guests run it through `sanitizeLinks`). A guest that hears nothing for `HOST_SILENT_MS` flags the host seat (`hostSilent`). `ui/NetDot.tsx` draws the dot and label (`netQuality`: green < 150 ms, amber when slow or after a missed ping, red over 400 ms or after 3 misses) on the mat, the top-bar seats and the lobby. Every number is a guest's delay to the host, since all traffic goes through the host.
-  - Spectators (`hello` with `spectate: true`) get no seat and aren't in the game state.
-    - The host keeps them as connections with a `watcher` name, up to `MAX_WATCHERS`. They can join mid-game, which players can't.
-    - They get every update, ping and presence (`presence.watching` lists their names, shown as 👁 in the top bar and the lobby). Their intents are refused.
-    - Client side, `spectating` in the store makes `dispatch` a no-op, `me` stays null (so `canSee` hides hands, libraries and face-down cards), and the UI hides the controls. Card and area menus are off; the ☰ menu passes `forSpectators`.
-    - Like everything else, hidden cards are still in the replicated state, so watching is not secrecy against someone reading the raw data.
-- `src/deck/`: `parse.ts` handles text lists and ManaBox CSV. Section headings can be plain, `//`- or `#`-prefixed, colon- or count-suffixed, or `[BRACKETED]` as in ManaBox's default export. Card-type groups (Creatures, Lands…) and unknown bracketed headings count as main deck. `scryfall.ts` does a batch lookup through `/cards/collection` (75 per request), then falls back to a name-only lookup, then a fuzzy one.
-- `src/bot/`: AI players. They run only in the host's browser.
-  - **Two ways to play.** A provider with `guided: true` (every local model), or no usable provider at all, gets **guided play**. Any other provider (the Claude API) plays the turn itself through the tools (`BotDriver.loop`).
-  - **Guided play** (`autopilot.ts` + `guided.ts`): code makes the standard plays, and the model gets a short multiple-choice question only when there is a real choice.
-    - `autopilot.ts` is pure: which land, which spells use the mana best (`spellLines`), removal targets, attacks, planeswalker and spare-mana abilities. `guided.ts` (`GuidedPlay`) carries them out through `runTool`, so the tool checks below still apply.
-    - The model is asked about: spell lines that use nearly the same mana, removal targets (or holding), whom to attack with several opponents, planeswalker abilities, and what to say in chat.
-    - **Options must all be reasonable, best first.** Measured on qwen3.5:2b, a tiny model picks option 1 most of the time and gets clear-cut questions wrong about as often as chance. So never list a bad option, and put the standard play first: option 1 is also what happens when the model is down, slow (`LIMITS.askMs`) or answers nonsense.
-    - Card text: `fullyCovered` lines run in code. Lines that need an opponent's card are announced in chat with a target. Anything else goes to `hardCard`, a tool loop of at most 3 steps about that one card. If nothing came of it, the bot says so in chat.
-    - `cardFates` (`combat.ts`) reads "your Bear dies" from chat and moves the card, since only the bot may move its own cards.
-    - **Blocking** (`blocks.ts`, `GuidedPlay.block`): triggered by an `attack` log entry on the bot, or by chat from the active player (`declaredInChat`: "attack Grimble with Bear"; no names means their tapped creatures).
-      - `fight` simulates combat with the usual keywords. `blockPlans` gives at most two plans: with even-or-better trades, then only free blocks. It chump-blocks only to survive. The model is asked only when the two differ.
-      - The bot announces its blocks, leaves time for tricks (`trickWindow`: about 5 s, or until "done" after someone says "wait"), then works the fight out again from the board as it is and applies only its own side: its life, commander damage and dead creatures. It tells the attacker which of theirs die.
-      - A bot attacking a bot is answered inside `combatResult`, because only one job runs at a time.
-      - Every AI player blocks this way. One on the Claude API uses the standard block and is never asked.
-    - Known gaps: it can't see bonuses that aren't on the card (an anthem's +1/+1, unless marked with counters), and never casts counterspells, pump spells or X spells, or uses abilities it can't fully read.
-    - Prompts are around 150 tokens and never include the hand, except for the spells on offer and in `hardCard`.
-  - **Seats.** The `addBot` action (host only, lobby only) seats a `Player` with `bot: true`, a `bot:<id>` seat key that no connection can claim, and `botVia`, which says where its model runs for the notice every player sees (`ui/BotUi.tsx` `BotNotice`). Remove a bot with `kick`.
-  - **Acting.** The host acts for a bot through `NetHost.runAs` (store `actAsBot`), so its actions get the usual validation, hands-off rules, log and undo. Bots count as online.
-  - `view.ts` builds the text briefing the model reads, from structured state; nothing is read visually.
-    - It shows only what the bot's seat may see: no other hands, no libraries, no face-down cards it doesn't control. Tests check this.
-    - Cards get handles like `H3` / `B3`. The number stays the same for a whole run (`HandleBook`); the letter is the card's current zone.
-  - `tools.ts` holds provider-neutral tool schemas plus `runTool`, which maps each call onto existing actions.
-    - Errors come back as text for the model.
-    - Combat is chat only: `attack` taps the attackers and announces it, and defenders handle blocks and damage. The driver then waits for them (`combatResult`): until they say "done", go quiet after acting, or `LIMITS.combatWaitPolls` runs out. `combat.ts` describes the result from the life change, lost attackers and log. An unanswered attack is reported at the start of the bot's next run. Find log entries by `seq`, never by index, because the log is trimmed.
-    - `attackPlan` (`options.ts`) picks the target and sorts attackers into safe and risky (a blocker would kill it and survive). It only knows P/T, flying/reach, deathtouch and defender.
-    - `effects.ts` reads a played card's text and suggests tool calls (tokens, draws, counters, life, library searches). `turnTriggers` lists the bot's own beginning-of-step abilities in the turn intro. Where a searched card goes and whether a card enters tapped come from its text, never from the model.
-    - Instants and sorceries go to the graveyard.
-    - **The tools enforce the basics for the bot only**, because small models can't keep the rules in their heads. Each turn's `TurnMemo` (`options.ts`, shared by every run in that turn) tracks the land drop and new arrivals. The checks:
-      - one land per turn, in its own main step;
-      - creatures and sorceries only in its main steps, and only instant-speed cards off-turn;
-      - `play_card` pays by tapping lands and permanents with a plain `{T}: Add …` ability (`mana.ts` `manaSources` / `payWith`; X = 0, creatures that just arrived are left out) and refuses what it can't afford, unless `already_paid`;
-      - creatures that arrived this turn can't attack unless they have haste, and there is one attack per turn;
-      - `draw` and `search_library` need a `because` card whose text says to do that (the turn's draw is done in code);
-      - `move_card` won't put cards onto the battlefield.
-      None of this applies to people, so the rule against enforcing summoning sickness on the board still stands.
-    - `optionsText` ("What you can do now": land first, affordable spells, ready attackers) ends the briefing and every successful play.
-    - `pass_turn` is turned back once per kind of move that `movesLeft` still finds (land, affordable spell or commander, safe attack; `TurnMemo.nudged`), and once for card effects it skipped (`TurnMemo.owed`). `next_step` out of combat is turned back the same way for an unused attack. Asking again goes through. A reply with no tool call on its own turn gets the same nudge from the driver (`unfinished`).
-    - The driver traces every step to the host's console (`[AI <name>] …`).
-    - Each job gets only its tools (`toolsFor`). The system prompt opens with a short MTG primer and a turn checklist.
-  - **Taking back a play** (host's top bar, "↶ Grimble's play"; `BotDriver.takeBack`, `HostEngine.takeBack`).
-    - A play is everything from one `ctx.begin(what, ban)` to the next: paying, casting, and the card's effects. Its actions share a play id in the undo history. Every new kind of bot play must call `begin`, or it becomes part of the play before it.
-    - It only works while an AI play is the last thing in the history. Actions with no play id (the turn's draw, next step, passing) go back along with the play before them, so it still works after the bot passed.
-    - It restores the game and the `TurnMemo`s from before the play, and re-queues the bot's turn. `epoch` goes up, which makes every run from before stale: their actions are refused and late model answers ignored.
-    - `TurnMemo.banned` keeps the play from being made again that turn. It is shared between memo copies on purpose, so going back further doesn't forget it.
-    - Blocks that are taken back aren't redone; people settle that combat by hand.
-  - `driver.ts` (`BotDriver`) has four triggers: the bot's turn, an attack on it (answered before anything else queued), a person's chat line that names it, and the chance to respond on others' combat/end steps.
-    - Responses also depend on the reaction setting, and are queued only if there's something to do: `hasResponse` for guided play (a castable instant with a worthwhile target, or spare mana at the end step), `canRespond` otherwise.
-    - Mulligans (keep 2–5 lands, otherwise mulligan once) and the turn's draw are done in code.
-    - One model loop runs at a time, with caps (`LIMITS`). If the model leaves its turn hanging, the driver passes it.
-    - Host pause: ☰ → Pause AI players.
-  - **Providers** (`providers/`):
-    - `anthropic.ts` uses the official `@anthropic-ai/sdk`, loaded with a dynamic import so it's its own chunk. The default model is `claude-haiku-5-5`. It sends no thinking/effort params so any model works, and adds `fallbacks: 'default'` only for models that accept it.
-    - `openaiCompat.ts` POSTs `{baseUrl}/v1/chat/completions` for Ollama, LM Studio and llama.cpp. It always sends `reasoning_effort: 'none'` and a `max_tokens` cap: with thinking on and no cap, qwen3.5:2b once ran for over 5 minutes on one turn. Answers are held to a JSON schema. A server that refuses one of these fields gets the request again without it.
-    - The settings, including the API key, live in their own localStorage key `tt:bot`: never in prefs, saves, game state or the network.
-  - **Ollama** needs the site's origin allowed: `OLLAMA_ORIGINS=<site origin> ollama serve`. Guided prompts fit the default 4096-token context.
-  - **CSP.** The production CSP allows `https://api.anthropic.com` plus `http://localhost:*` and `http://127.0.0.1:*`. A model server on another LAN machine would need its own `connect-src` entry.
-- `src/rules/glossary.ts`: the rules glossary (`ui/Glossary.tsx`, opened from ☰, Shift+G, the help overlay or Home).
-  - The definitions are **our own short summaries, never Wizards' text**, because the Comprehensive Rules are copyrighted. Each cites its CR section and the panel links to the official rules.
-  - The section numbers are from the CR effective `RULES_DATE`. Wizards renumbers keyword sections as new ones are added, so re-check them against the current CR when updating, and bump `RULES_DATE`.
-  - Every entry in `ABILITY_MARKERS` must have an entry (a test checks this), because the card preview shows each marker's definition.
-- `src/store.ts`: the Zustand store, holding the network session, replicated `game`, and local UI state.
-- `src/storage.ts`: localStorage for decks, prefs (including `gameDefaults`, the settings new hosted tables start with), host autosaves and host tokens.
-  - Seat identity is **per room in localStorage** (`seatId(code)`, map `tt:seats`, newest 20 rooms). The same browser reclaims its seat from any tab or after a restart by joining the same code. A room it hasn't seen starts from the per-tab `clientId` (sessionStorage). `adoptSeat` brings over the identity older versions kept only in `lastRoom.clientId`.
-  - To test two seats in one browser, add `?newseat` to the URL: that tab gets its own identity and leaves the map alone. A private window also works.
-  - `tt:active` (sessionStorage) is the room this tab is in. `main.tsx` calls `rejoin('reload')` on start, so a reload goes straight back to the table. `leave()` clears it, and so does a final reject. Home's Rejoin button uses `rejoin('last')`.
-  - The host autosave is debounced, and `flushSave()` writes it on `pagehide`, so a reloaded host resumes the latest state.
-- **Logo and menu look.** `src/assets/logo.webp` (512 px, the full shield) is on Home, the lobby and the connecting screen. `logo-mark.webp` and the icons in `public/` are a close-up of just the lantern on darkened wood, because the full shield is unreadable at tab size. The palette is the variables at the top of `styles.css`, sampled from the logo: walnut boards and brass. `.panel` and `.dialog` share the riveted brass frame; headings there use Cinzel.
-- `src/ui/`:
-  - `Table.tsx`: pan and zoom. Zoom-out stops where the whole table (`tableBounds`) fills `MAX_OUT_FILL` (85%) of the view, so the floor depends on the window size and the table theme.
-  - `PlayerArea.tsx`: header, piles, battlefield cards.
-  - `drag.ts`: drag and drop, with drop targets marked by `data-drop`.
-  - `menus.ts`, `ops.ts` and `hotkeys.ts`: card actions.
-  - `sound.ts`: the tavern turn sounds, synthesised with Web Audio. `soundForTurn` picks from the turn number, so the whole table hears the same sound, and never repeats a sound back to back. The barkeep's call uses `speechSynthesis` with **on-device voices only**, because online voices would send player names to a speech service. Without one it falls back to knocks.
-  - `Hud.tsx` and `Panels.tsx`: the overlays. In the zone viewer, scry / surveil / look split the cards by where they now sit (`SplitLibrary`): an unbroken run from the top of the library is "Top" (numbered in draw order, ◀ ▶ reorder by library index), and anything else is "Bottom". It's derived from the library each render, so nothing extra is stored. `TokenPanel.tsx`: the token side panel, opened from the top bar or an area's "Create token…". Click a token to create it in its row, or drag it onto any battlefield to create it there (`tableDropPoint` in `drag.ts`). `Settings.tsx`: the settings page (local view prefs, live table settings, host defaults), opened from Home, the lobby and the ☰ menu.
+## Map
+- `src/game/`: the game state and the only code that changes it (`Action` → `resolve` on the host → `reduce`). Pure and deterministic.
+- `src/net/`: PeerJS transport. The host is authoritative; guests send intents. Its notes also cover `src/store.ts` and `src/storage.ts` (seats, saves, reloads).
+- `src/bot/`: AI players, run in the host's browser. Code makes the standard plays and a small local model answers short questions.
+- `src/ui/`: React UI, camera, drag and drop, sounds and artwork.
+- `src/deck/`: decklist parsing and Scryfall lookups.
+- `src/rules/`: the rules glossary.
+- `tools/`: command-line tools for developing the AI players. Not part of the site.
+- `test/`: Mocha tests, one file per area.
 
 ## Security limits
 Peers are untrusted, in both directions. Each rule below has an attack test in `test/security.test.ts` (the AI player one is in `test/bot.test.ts`).
@@ -138,4 +34,3 @@ Peers are untrusted, in both directions. Each rule below has an attack test in `
 - Moves into non-battlefield zones always go to the card's **owner**. Tokens that leave the battlefield are deleted.
 - **Hands off other players' boards.** `assertOwnBoard` in the reducer means you may only act on cards you control (battlefield) or own (other zones), tidy your own side, create tokens under your own control, and look at only your own library or hand. The one exception is the host's `correct` on an AI player's board. Life, player counters and commander damage stay open to anyone, and you may still give one of your own cards to another player. The UI mirrors this (`isMine`), but the reducer is what enforces it. Card identities are still in the replicated state, so this is not secrecy against someone reading the raw data.
 - The log is append-only, and hidden-zone moves must not leak card names (see `move` in the reducer).
-- ManaBox share URLs are not supported, because they have no CORS headers. The deck is embedded as Astro island props in the HTML, so a v2 fix needs a proxy such as a Cloudflare Worker.

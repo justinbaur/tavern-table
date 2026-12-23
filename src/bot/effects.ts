@@ -70,6 +70,21 @@ const TOKENS = /\bcreates? (a|an|one|two|three|four|five|six|seven|x|\d+) (tappe
 const DRAW = /\bdraws? (a|an|one|two|three|four|five|x|\d+) cards?\b/i;
 const COUNTERS = /\bput (a|an|one|two|three|four|five|x|\d+) ([+-]\d+\/[+-]\d+|[a-z]+) counters? on ([^.]*)/i;
 const GAIN = /\byou gain (\d+|x|one|two|three|four|five) life\b/i;
+/** Its own life loss: "you lose 2 life", "you draw two cards and lose 2 life". */
+const LOSE = /\byou (?:draw[^.,]* and )?lose (\d+|x|one|two|three|four|five) life\b/i;
+/** Someone else is the one drawing. */
+const NOT_ME = /\b(its (controller|owner)|that (player|opponent)|(target|each|an) opponents?|they) (may )?draws?\b/i;
+
+/** "Target player draws two cards and loses 2 life": the bot points it at itself. */
+const forMe = (line: string) =>
+  line.replace(/\btarget player draws\b([^.]*)/i, (_, rest: string) => `you draw${rest.replace(/\bloses\b/i, 'lose').replace(/\bgains\b/i, 'gain')}`);
+
+/**
+ * Lines that do nothing for the bot when the card is played: costs and options
+ * it never uses (flashback, kicker), and notes about casting it.
+ */
+const IDLE =
+  /^(flashback|(multi)?kicker|\w*cycling|split second|convoke|delve|improvise|affinity for|undaunted|entwine|escalate|buyback|overload|retrace|jump-start|foretell|madness|miracle|suspend|spectacle|surge|if this spell was kicked,)(?![^.]*\binstead\b)|^(strive — )?this spell (can't be countered|costs)\b/i;
 const SEARCH = /\bsearch your library for ([^.,]*)/i;
 
 /**
@@ -79,22 +94,73 @@ const SEARCH = /\bsearch your library for ([^.,]*)/i;
  */
 export function fullyCovered(line: string): boolean {
   if (/\bx\b/i.test(line)) return false;
-  const rest = line
+  const rest = forMe(line)
     .replace(/\([^)]*\)/g, '')
     .replace(/^when(ever)? [^,]*\benters( the battlefield)?,/i, '')
     .replace(/^at the beginning of [^,]*,/i, '')
     .replace(TOKENS, '')
     .replace(/\bwith (flying|haste|trample|vigilance|lifelink|deathtouch|reach|menace|first strike|defender)((,| and) (flying|haste|trample|vigilance|lifelink|deathtouch|reach|menace|first strike|defender))*/gi, '')
     .replace(COUNTERS, '')
+    .replace(LOSE, (m) => (/\bdraw/i.test(m) ? m.replace(/ and lose .*/i, '') : ''))
     .replace(DRAW, '')
     .replace(GAIN, '')
     .replace(SEARCH, '')
+    .replace(/\b(scry|surveil) \d+\b/gi, '') // it leaves the cards where they are, which is allowed
     .replace(/\b(reveal|put) (it|them|that card|those cards)\b/gi, '')
     .replace(/\b(onto the battlefield( tapped)?|into your (hand|graveyard))\b/gi, '')
     .replace(/\bshuffle( your library)?\b/gi, '')
     .replace(/\b(you may|you|then|and|do so)\b/gi, '')
     .replace(/[\s.,]/g, '');
   return rest === '';
+}
+
+/** Nothing to do for this line: an unused option or cost, or only a scry. */
+export const isIdle = (line: string) => IDLE.test(line.trim()) || (fullyCovered(line) && !callsFor(line, '').length);
+
+/** A "choose one —" line with its options. */
+export interface Modes {
+  /** How many it may choose. */
+  pick: number;
+  modes: string[];
+}
+
+const COUNT: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5 };
+
+/** The options under a "Choose one —" line of this card text (or null when `line` isn't one). */
+export function modesOf(text: string, line: string): Modes | null {
+  const m = /\bchoose (one or both|one or more|any number|up to (?:one|two|three|four|five)|one|two|three|four|five)\b/i.exec(line);
+  if (!m) return null;
+  const lines = text.split('\n').map((l) => l.replace(/\([^)]*\)/g, '').trim());
+  const at = lines.findIndex((l) => l && l.endsWith(line.trim()));
+  const modes: string[] = [];
+  // an option may have a name in front: "• Prismari Charm — Draw a card."
+  for (let i = at + 1; at >= 0 && lines[i]?.startsWith('•'); i++) modes.push(lines[i].replace(/^•\s*(?:[A-Z][^—.:]{0,40} — )?/, ''));
+  if (!modes.length) return null;
+  const how = m[1].toLowerCase();
+  // each mode past the first costs extra with escalate
+  const pick = how === 'one or both' ? 2 : how === 'one or more' || how === 'any number' ? (/\bescalate\b/i.test(text) ? 1 : modes.length) : COUNT[how.replace('up to ', '')];
+  return { pick: Math.min(pick, modes.length), modes };
+}
+
+/** An instant or sorcery's own "choose" line. */
+export const spellModes = (def: CardDef): Modes | null => {
+  const f = frontFace(def);
+  if (!/\b(Instant|Sorcery)\b/.test(f.typeLine)) return null;
+  const text = f.oracleText ?? '';
+  return text.split('\n').reduce<Modes | null>((found, l) => found ?? (/^choose\b/i.test(l) ? modesOf(text, l.replace(/\([^)]*\)/g, '').trim()) : null), null);
+};
+
+/**
+ * The bot's own part of a line that is mostly for the others: "each opponent
+ * loses 2 life and you gain 2 life". Empty when there is none or it depends on
+ * something we can't work out. `foes`: opponents still in the game.
+ */
+export function ownHalf(line: string, h: string, foes = 1): EffectCall[] {
+  const same = /\beach opponent loses (\d+) life\b[^.]*\. you gain life equal to the (?:total )?life lost this way/i.exec(line);
+  if (same) return [{ name: 'change_life', input: { player: 'me', amount: Number(same[1]) * foes } }];
+  if (/\b(if|unless|instead|equal to|for each|x)\b/i.test(line)) return [];
+  const all = /\beach player loses (\d+) life\b/i.exec(line);
+  return [...callsFor(line, h).filter((c) => c.name === 'change_life' || c.name === 'draw'), ...(all ? [{ name: 'change_life', input: { player: 'me', amount: -Number(all[1]) } }] : [])];
 }
 
 /** "…for each creature you control": what is counted, and the line without it. */
@@ -112,14 +178,13 @@ export function recursion(line: string): { type: string; to: 'hand' | 'battlefie
 /** Tool calls for one line of card text (`h`: the card's handle). */
 export function callsFor(line: string, h: string): EffectCall[] {
   const out: EffectCall[] = [];
-  const t = line.replace(/\s+/g, ' ');
+  const t = forMe(line.replace(/\s+/g, ' '));
   for (const m of t.matchAll(TOKENS)) {
     const name = tokenName(`${m[3] ?? ''}${m[4]}`);
     if (name) out.push({ name: 'create_token', input: { name, count: num(m[1]) } });
   }
   const draw = DRAW.exec(t);
-  // not when only opponents draw
-  if (draw && !/\b(target|each) opponents? draws?\b/i.test(t)) out.push({ name: 'draw', input: { because: h, count: num(draw[1]) } });
+  if (draw && !NOT_ME.test(t)) out.push({ name: 'draw', input: { because: h, count: num(draw[1]) } });
   const counters = COUNTERS.exec(t);
   if (counters) {
     const self = /\b(it|this creature|this artifact|this permanent|this enchantment)\b|~/i.test(counters[3]) || /^(it|that creature)$/i.test(counters[3].trim());
@@ -127,6 +192,8 @@ export function callsFor(line: string, h: string): EffectCall[] {
   }
   const gain = GAIN.exec(t);
   if (gain) out.push({ name: 'change_life', input: { player: 'me', amount: num(gain[1]) } });
+  const lose = LOSE.exec(t);
+  if (lose) out.push({ name: 'change_life', input: { player: 'me', amount: -num(lose[1]) } });
   const search = SEARCH.exec(t);
   if (search) {
     const what = search[1].replace(/\b(up to )?(a|an|one|two|three|\d+)\b/i, '').replace(/\bcards?\b/gi, '').trim();
@@ -138,7 +205,7 @@ export function callsFor(line: string, h: string): EffectCall[] {
 
 /** Does this line affect other players (so the table needs telling)? */
 export const touchesOthers = (line: string) =>
-  /\b(each opponent|target opponent|target player|each player|any target|target creature|target permanent|deals? \d+ damage|destroy|exile target|return target|counter target|loses? \d+ life)\b/i.test(line);
+  /\b(each opponent|target opponent|target player|each (other )?player|that player|any target|target creature|target permanent|deals? \d+ damage|destroy|exile target|return target|counter target|loses? \d+ life)\b/i.test(line);
 
 /** The tool calls a just-played card asks for. */
 export const effectCalls = (def: CardDef, c: CardInstance, h: string, spell: boolean): string[] =>
@@ -164,6 +231,9 @@ export function effectHints(def: CardDef, c: CardInstance, h: string, spell: boo
 const TURN_TRIGGER =
   /^at the beginning of ((your|each|each player's) (upkeep|draw step|precombat main phase|first main phase|postcombat main phase|end step)|combat on your turn|each combat)\b/i;
 
+/** Is this line one of those? */
+export const isTurnTrigger = (line: string) => TURN_TRIGGER.test(line.trim());
+
 /** The bot's permanents' "At the beginning of …" abilities for its own turn. */
 export function turnTriggerLines(s: GameState, me: PlayerId): { card: CardInstance; line: string }[] {
   const out: { card: CardInstance; line: string }[] = [];
@@ -173,7 +243,7 @@ export function turnTriggerLines(s: GameState, me: PlayerId): { card: CardInstan
     if (!def || c.controller !== me || c.faceDown) continue;
     const text = frontFace(def, c.transformed).oracleText ?? '';
     for (const line of text.split('\n')) {
-      if (TURN_TRIGGER.test(line.trim())) out.push({ card: c, line: line.trim() });
+      if (isTurnTrigger(line)) out.push({ card: c, line: line.trim() });
     }
   }
   return out;

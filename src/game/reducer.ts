@@ -753,7 +753,7 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
           cards: visibleDefs,
         });
       }
-      if (gone) log(d, actor, t, `${gone === 1 ? 'A token' : `${gone} tokens`} left the battlefield and ceased to exist`);
+      if (gone) log(d, actor, t, `${gone === 1 ? 'A token' : `${gone} tokens`} left the battlefield and ceased to exist`, { tokensTo: a.to.zone });
       return;
     }
     case 'draw': {
