@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import type { Settings } from '../game/types';
 import { loadPrefs, savePrefs } from '../storage';
 import { dispatch, useStore } from '../store';
+import { BotSettingsSection } from './BotUi';
 import { playTurnSound, TURN_SOUNDS, type TurnSound } from './sound';
 
 const LIFE_TOTALS = [20, 25, 30, 40];
@@ -36,6 +37,7 @@ export function SettingsPanel() {
           <TablePrefs />
           <LiveTable />
           <GameDefaults />
+          <BotSettingsSection />
         </div>
       </div>
     </div>

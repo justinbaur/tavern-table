@@ -99,11 +99,23 @@ export interface Player {
   deckName: string | null;
   /** Token defs listed in the player's imported deck (absent in older saves). */
   tokens?: string[];
+  /** Card defs of their commanders, so commander damage can be told apart (absent in older saves). */
+  commanders?: string[];
   mulligans: number;
   kept: boolean;
   /** Cards still owed to the library bottom after a London mulligan. */
   toBottom: number;
   conceded: boolean;
+  /**
+   * An AI player: its seat can't be claimed over the network, and only the host
+   * acts for it (src/bot/driver.ts). Absent for people.
+   */
+  bot?: boolean;
+  /**
+   * Where the bot's model runs, for the notice every player sees: a provider
+   * label such as "Anthropic (Claude API)", or "the host's computer".
+   */
+  botVia?: string;
 }
 
 export const STEPS = ['untap', 'upkeep', 'draw', 'main1', 'combat', 'main2', 'end'] as const;
@@ -149,6 +161,10 @@ export interface LogEntry {
   roll?: LogRoll;
   /** A table-wide effect to play when this entry arrives. */
   fx?: 'tableFlip';
+  /** A declared attack, so an AI defender can answer it. */
+  attack?: { defender: PlayerId; cards: CardId[] };
+  /** On an undo line: the `seq` of the action it took back (that action's own line stays in the log). */
+  undoes?: number;
   /** Rapid repeated changes (life clicks, counters) coalesce on this key. */
   key?: string;
   base?: number;

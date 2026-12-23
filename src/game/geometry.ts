@@ -103,7 +103,7 @@ export function areaRects(
 export type TableTheme = 'tavern' | 'plain';
 
 /**
- * The tavern painting (src/assets/tavern-table.jpg) is measured in its original
+ * The tavern painting (src/assets/table/, see tableArt.ts) is measured in its original
  * 1344×756 pixels: four recessed seats, columns at x 152–583 and 760–1191, rows
  * at y 31–283 and 470–724. It's scaled so a mat fills a seat with a small rim
  * of the recess showing around it.

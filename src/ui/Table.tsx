@@ -3,11 +3,11 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { AREA_W, AREA_H, CARD_H, CARD_W, TAVERN_BG, areaRects, areaToWorld, tableBounds, type AreaRect, type Rect } from '../game/geometry';
-import tavernArt from '../assets/tavern-table.jpg';
+import { AREA_W, AREA_H, CARD_H, CARD_W, areaRects, areaToWorld, tableBounds, type AreaRect, type Rect } from '../game/geometry';
 import type { PlayerId } from '../game/types';
 import { useStore } from '../store';
 import { PlayerArea } from './PlayerArea';
+import { TableArt } from './TableArt';
 
 const MIN_ZOOM = 0.05;
 const MAX_ZOOM = 2.5;
@@ -212,15 +212,7 @@ export function Table() {
         className="world"
         style={{ transform: `translate(${camera.x}px, ${camera.y}px) scale(${camera.zoom})`, width: AREA_W, height: AREA_H }}
       >
-        {theme === 'tavern' && (
-          <img
-            className="table-art"
-            src={tavernArt}
-            alt=""
-            draggable={false}
-            style={{ left: TAVERN_BG.x, top: TAVERN_BG.y, width: TAVERN_BG.w, height: TAVERN_BG.h }}
-          />
-        )}
+        {theme === 'tavern' && <TableArt viewport={ref} />}
         <Areas order={order} rects={rects} />
       </div>
       {box && (

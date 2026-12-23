@@ -228,7 +228,10 @@ function LifeZone({ pid, identity }: { pid: PlayerId; identity: string }) {
       <ZoneLabel>Life</ZoneLabel>
       <div className="lz-name">
         <NetDot pid={pid} />
-        <span className="name">{p.name}</span>
+        <span className="name">
+          {p.bot && <span title="AI player">🤖 </span>}
+          {p.name}
+        </span>
       </div>
       <NetLabel pid={pid} />
       {outLabel(p) && <div className="tag lz-conceded">{outLabel(p)}</div>}

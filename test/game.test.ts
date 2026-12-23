@@ -5,6 +5,7 @@ import { HostEngine } from '../src/game/host';
 import { normalizeCounterKind, parsePtKind, ptBonus } from '../src/game/counters';
 import { createInitialState, reduce } from '../src/game/reducer';
 import { rollForFirst } from '../src/game/resolve';
+import { visibleTiles } from '../src/ui/tableTiles';
 import { MAX_BOARD_DICE, type CardDef, type Deck, type FirstRollRound, type GameState, type Settings } from '../src/game/types';
 
 const img = (id: string) => `https://cards.scryfall.io/normal/front/${id}.jpg`;
@@ -333,6 +334,35 @@ describe('table layout', () => {
   });
 });
 
+describe('table painting tiles', () => {
+  const view = { w: 1600, h: 900 };
+  /** A camera centred on a world point. */
+  const at = (x: number, y: number, zoom: number) => ({ zoom, x: view.w / 2 - x * zoom, y: view.h / 2 - y * zoom });
+  const mid = { x: TAVERN_BG.w / 2, y: TAVERN_BG.h / 2 };
+  const levels = (zoom: number, dpr = 1) => [...new Set(visibleTiles(at(mid.x, mid.y, zoom), view, dpr).map((t) => t.id.split('/')[0]))];
+
+  it('uses sharper tiles the further in you are, and sooner on a dense screen', () => {
+    expect(levels(0.25)).to.deep.equal([]); // the base picture is enough
+    expect(levels(1)).to.deep.equal(['4']);
+    expect(levels(2)).to.deep.equal(['4', '8']); // the blurrier ones stay underneath while the others load
+    expect(levels(1, 2)).to.deep.equal(['4', '8']);
+  });
+
+  it('covers everything in view and nothing far outside it', () => {
+    for (const [x, y] of [[mid.x, mid.y], [0, 0], [TAVERN_BG.w, TAVERN_BG.h], [700, 2000]]) {
+      const cam = at(x, y, 2);
+      const sharp = visibleTiles(cam, view, 1).filter((t) => t.id.startsWith('8/'));
+      for (const [px, py] of [[0, 0], [799, 449], [1599, 899], [0, 899], [1599, 0]]) {
+        const w = { x: (px - cam.x) / cam.zoom, y: (py - cam.y) / cam.zoom };
+        const inside = w.x >= 0 && w.y >= 0 && w.x < TAVERN_BG.w && w.y < TAVERN_BG.h;
+        expect(sharp.some((t) => w.x >= t.x && w.x < t.x + t.w && w.y >= t.y && w.y < t.y + t.h)).to.equal(inside);
+      }
+      expect(sharp.length).to.be.at.most(9);
+    }
+    expect(visibleTiles(at(-9000, -9000, 2), view, 1)).to.deep.equal([]);
+  });
+});
+
 describe('playmat placement', () => {
   const inside = (p: { x: number; y: number }, r: { x: number; y: number; w: number; h: number }) =>
     p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h;
@@ -584,6 +614,43 @@ describe('ability markers', () => {
   });
 });
 
+describe('declaring an attack', () => {
+  const creature = (id: string, oracleText = '') =>
+    def(id, id, 'Token Creature — Test', { isToken: true, faces: [{ name: id, typeLine: 'Token Creature — Test', power: '2', toughness: '2', oracleText }] });
+
+  it('taps the attackers but not vigilant ones, and logs who attacks whom', () => {
+    const { engine, run, ids } = playing(2);
+    const [a, b] = ids;
+    for (const d of [creature('Bear'), creature('Knight', 'Flying, vigilance'), creature('Hunter', 'Whenever this creature attacks a creature with vigilance, draw a card.')]) {
+      run(a, { type: 'createToken', def: d, controller: a, count: 1 });
+    }
+    const cards = [...engine.state.battlefield];
+    run(a, { type: 'attack', cards, player: b });
+    expect(cards.map((id) => engine.state.cards[id].tapped)).to.deep.equal([true, false, true]);
+    const entry = engine.state.log.at(-1)!;
+    expect(entry.text).to.match(/attacks .* with Bear, Knight and Hunter/);
+    expect(entry.attack).to.deep.equal({ defender: b, cards });
+    // one undo takes it all back, and says which action it was
+    run(a, { type: 'undo' });
+    expect(cards.some((id) => engine.state.cards[id].tapped)).to.equal(false);
+    expect(engine.state.log.at(-1)!.undoes).to.equal(entry.seq);
+  });
+
+  it("refuses other players' creatures, non-creatures, yourself and players who are out", () => {
+    const { engine, run, ids } = playing(3);
+    const [a, b, c] = ids;
+    run(a, { type: 'createToken', def: creature('Bear'), controller: a, count: 1 });
+    const bear = engine.state.battlefield[0];
+    expect(() => run(b, { type: 'attack', cards: [bear], player: a })).to.throw(ActionError, /another player/);
+    expect(() => run(a, { type: 'attack', cards: [bear], player: a })).to.throw(ActionError, /yourself/);
+    const land = engine.state.players[a].zones.hand.find((id) => /Land/.test(engine.state.defs[engine.state.cards[id].defId].typeLine))!;
+    run(a, { type: 'move', cards: [land], to: { zone: 'battlefield', controller: a } });
+    expect(() => run(a, { type: 'attack', cards: [bear, land], player: b })).to.throw(ActionError, /Only creatures/);
+    run(c, { type: 'concede' });
+    expect(() => run(a, { type: 'attack', cards: [bear], player: c })).to.throw(ActionError, /out of the game/);
+  });
+});
+
 describe('hands off other players\' boards', () => {
   it('rejects acting on cards you neither own nor control', () => {
     const { engine, run, ids } = playing(2);
@@ -630,6 +697,63 @@ describe('hands off other players\' boards', () => {
     // life and commander damage stay open to everyone
     run(a, { type: 'life', player: b, delta: -3 });
     expect(engine.state.players[b].life).to.equal(37);
+  });
+});
+
+describe("fixing an AI player's board", () => {
+  function withBot() {
+    const t = table(2);
+    const [a, b] = t.ids;
+    t.run(a, { type: 'addBot', name: 'Grimble', via: 'x' });
+    const bot = t.engine.state.order[2];
+    for (const id of [a, b, bot]) t.run(id, { type: 'setDeck', deck: deck(id.slice(0, 4)) });
+    t.run(a, { type: 'start' });
+    for (const id of [a, b, bot]) t.run(id, { type: 'keep' });
+    const out = t.engine.state.players[bot].zones.hand.find((id) => t.engine.state.defs[t.engine.state.cards[id].defId].name !== 'Forest')!;
+    t.run(bot, { type: 'move', cards: [out], to: { zone: 'battlefield', controller: bot } });
+    const fix = (action: Action, player = bot, who = a) => t.run(who, { type: 'correct', player, action });
+    return { ...t, a, b, bot, out, fix };
+  }
+
+  it('lets the host move and change its cards, says so in the log, and can be undone', () => {
+    const { engine, run, mirror, a, bot, out, fix } = withBot();
+    fix({ type: 'tap', cards: [out], tapped: true });
+    fix({ type: 'counter', cards: [out], kind: '+1/+1', delta: 2 });
+    expect(engine.state.cards[out]).to.deep.include({ tapped: true, counters: { '+1/+1': 2 } });
+    fix({ type: 'move', cards: [out], to: { zone: 'graveyard' } });
+    expect(engine.state.players[bot].zones.graveyard).to.deep.equal([out]);
+    const entry = engine.state.log.at(-1)!;
+    expect(entry.actor).to.equal(a);
+    expect(entry.text).to.match(/Alice corrects: .*Grimble.*graveyard/);
+    expect(mirror()).to.deep.equal(engine.state);
+    run(a, { type: 'undo' });
+    expect(engine.state.cards[out].zone).to.equal('battlefield');
+  });
+
+  it('draws, tidies and makes tokens for it', () => {
+    const { engine, bot, fix } = withBot();
+    const hand = engine.state.players[bot].zones.hand.length;
+    fix({ type: 'draw', n: 1 });
+    expect(engine.state.players[bot].zones.hand).to.have.length(hand + 1);
+    fix({ type: 'createToken', def: def('tok', 'Goblin', 'Token Creature — Goblin', { isToken: true }), controller: bot, count: 2 });
+    fix({ type: 'tidy', player: bot });
+    expect(engine.state.battlefield.filter((id) => engine.state.cards[id].controller === bot)).to.have.length(3);
+  });
+
+  it("is for the host only, never on a person's board, and never reaches hidden cards", () => {
+    const { engine, a, b, bot, out, fix } = withBot();
+    const tap: Action = { type: 'tap', cards: [out], tapped: true };
+    expect(() => fix(tap, bot, b)).to.throw(ActionError, /host/i);
+    const theirs = engine.state.players[b].zones.hand[0];
+    expect(() => fix({ type: 'move', cards: [theirs], to: { zone: 'graveyard' } }, b)).to.throw(ActionError, /Only AI players/);
+    const { hand, library } = engine.state.players[bot].zones;
+    for (const id of [hand[0], library[0]]) expect(() => fix({ type: 'move', cards: [id], to: { zone: 'graveyard' } })).to.throw(ActionError, /can't see/);
+    // someone else's cards stay off limits, as they are for the bot
+    const mine = engine.state.players[a].zones.command[0];
+    expect(() => fix({ type: 'move', cards: [mine], to: { zone: 'exile' } })).to.throw(ActionError, /another player/);
+    for (const no of [{ type: 'revealHand' }, { type: 'peek', zone: 'library', owner: bot, kind: 'look', n: 3 }, { type: 'reveal', cards: [out] }, { type: 'correct', player: bot, action: tap }, { type: 'undo' }, { type: 'concede' }]) {
+      expect(() => fix(no as Action), no.type).to.throw(ActionError);
+    }
   });
 });
 

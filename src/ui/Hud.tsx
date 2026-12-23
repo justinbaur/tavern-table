@@ -7,13 +7,14 @@ import { MAX_DICE, MAX_HAND, STEP_LABELS, turnSteps, type CardId } from '../game
 import { largeImage } from '../deck/scryfall';
 import { isOut } from '../game/status';
 import { safeImage } from '../game/validate';
-import { dispatch, useStore, type MenuItem } from '../store';
+import { dispatch, lastBotPlay, takeBackBotPlay, useStore, type MenuItem } from '../store';
 import { CardBack, CardFace } from './CardFace';
 import { beginCardPointer, useDrag } from './drag';
 import { cardMenu, showMenu } from './menus';
 import { askNumber, canSee, cardOps, libraryOps, turnOps } from './ops';
 
 const DICE = [4, 6, 8, 10, 12, 20];
+import logoMark from '../assets/logo-mark.webp';
 import { NetDot, NetLabel } from './NetDot';
 import { findTerm, ruleLabel } from '../rules/glossary';
 import { hoverCard, useClearHoverOnUnmount } from './PlayerArea';
@@ -29,6 +30,9 @@ export function TopBar() {
   const phase = useStore((s) => s.game!.phase);
   const order = useStore(useShallow((s) => s.game!.order));
   const players = useStore((s) => s.game!.players);
+  const botStatus = useStore((s) => s.botStatus);
+  const botsPaused = useStore((s) => s.botsPaused);
+  const hasBots = useStore((s) => s.role === 'host' && Object.values(s.game!.players).some((p) => p.bot));
   const me = useStore((s) => s.me);
   const hostId = useStore((s) => s.game!.hostId);
   const snap = useStore((s) => s.snap);
@@ -82,6 +86,7 @@ export function TopBar() {
       { label: 'Settings…', onClick: () => set({ showSettings: true }) },
       { label: 'Keyboard shortcuts', hint: '?', onClick: () => set({ showHelp: true }) },
       { label: 'Rules glossary', hint: '⇧G', onClick: () => set({ glossary: '' }) },
+      ...(hasBots ? [{ label: botsPaused ? '▶ Resume AI players' : '⏸ Pause AI players', onClick: () => set({ botsPaused: !botsPaused }) }] : []),
       { divider: true, label: '' },
       ...(spectating ? [] : [{ label: 'Concede', onClick: () => confirm('Concede the game?') && dispatch({ type: 'concede' }) }]),
       { label: spectating ? 'Stop watching' : 'Leave table', onClick: () => confirm('Leave this table?') && useStore.getState().leave() },
@@ -91,7 +96,10 @@ export function TopBar() {
 
   return (
     <header className="topbar">
-      <div className="brand">Tavern Table</div>
+      <div className="brand">
+        <img src={logoMark} alt="" width={28} height={28} />
+        <span>Tavern Table</span>
+      </div>
       <button className={`room-code status-${status}`} onClick={copy} title={statusMsg ?? `Connection: ${status} — click to copy code`}>
         <span className="status-dot" />
         {copied ? 'Copied!' : code}
@@ -106,8 +114,10 @@ export function TopBar() {
             title="Jump to this player's area"
           >
             {order.length > 1 && <NetDot pid={pid} />}
+            {players[pid].bot && <span title="AI player">🤖 </span>}
             {players[pid].name}
             {pid === me && <small> (you)</small>}
+            {botStatus[pid] && <small className="bot-status"> {botStatus[pid]}</small>}
             {order.length > 1 && pid !== hostId && <NetLabel pid={pid} />}
           </button>
         ))}
@@ -155,6 +165,7 @@ export function TopBar() {
           <button onClick={() => dispatch({ type: 'undo' })} title="Undo your last action (Ctrl+Z)">
             ↶ Undo
           </button>
+          <TakeBackButton />
           <button
             className={tokensOpen ? 'on' : ''}
             onClick={() => set({ tokenPanel: tokensOpen ? null : me ? { controller: me } : null })}
@@ -176,6 +187,19 @@ export function TopBar() {
         ☰
       </button>
     </header>
+  );
+}
+
+/** Host only: undo an AI player's last play, while it's still the last thing that happened. */
+function TakeBackButton() {
+  // the play follows from the game's history, which changes along with `game`
+  const who = useStore((s) => (s.game ? s.game.players[lastBotPlay()?.bot ?? '']?.name : undefined));
+  const what = useStore(() => lastBotPlay()?.what);
+  if (!who || !what) return null;
+  return (
+    <button onClick={takeBackBotPlay} title={`Take back ${who}'s last play: ${what}`}>
+      ↶ {who}'s play
+    </button>
   );
 }
 

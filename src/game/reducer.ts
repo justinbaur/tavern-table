@@ -2,8 +2,9 @@
 // Math.random or Date — randomness and timestamps arrive in the envelope
 // (filled in by the host's resolve step) so every peer computes the same result.
 
+import { hasKeyword, isCreatureCard } from './keywords';
 import { produce, type Draft } from 'immer';
-import { ActionError, type Action, type ActionEnvelope, type Dest } from './actions';
+import { CORRECTIONS, ActionError, type Action, type ActionEnvelope, type Dest } from './actions';
 import { normalizeCounterKind } from './counters';
 import { isOut, outLabel } from './status';
 import { clampDie, clampDieOffset, clampToPlay, dieOnCardToArea, freeSpot, MAT, rowForType } from './geometry';
@@ -441,6 +442,7 @@ function newInstance(d: D, defId: string, owner: PlayerId, zone: ZoneName, isTok
 const CARD_ACTIONS = new Set<Action['type']>([
   'move',
   'tap',
+  'attack',
   'flip',
   'transform',
   'counter',
@@ -507,6 +509,24 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
       d.order.push(p.id);
       d.decks[p.id] = null;
       log(d, null, t, `${p.name} joined the table`, { kind: 'system' });
+      return;
+    }
+    case 'addBot': {
+      hostOnly();
+      inLobby();
+      if (d.order.length >= MAX_PLAYERS) fail('The table is full');
+      const used = new Set(Object.values(d.players).map((p) => p.color));
+      const color = PLAYER_COLORS.find((c) => !used.has(c)) ?? PLAYER_COLORS[0];
+      const id = `p${d.nextId++}`;
+      // "bot:" keys are never a SHA-256 hex digest, so no connection can claim the seat
+      const p = newPlayer(id, `bot:${id}`, a.name, color);
+      p.bot = true;
+      p.botVia = a.via.trim().slice(0, 60) || 'an AI model';
+      p.life = d.settings.startingLife;
+      d.players[p.id] = p;
+      d.order.push(p.id);
+      d.decks[p.id] = null;
+      log(d, null, t, `🤖 ${p.name} (an AI player run by ${pname(d, d.hostId)}) joined the table`, { kind: 'system' });
       return;
     }
     case 'setName': {
@@ -580,6 +600,7 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
           }
         }
         p.tokens = [...new Set(deck.entries.filter((e) => e.section === 'token').map((e) => e.defId))];
+        p.commanders = [...new Set(deck.entries.filter((e) => e.section === 'commander').map((e) => e.defId))];
         const perm = own(a.perms, pid);
         if (!perm || perm.length !== main.length) fail('Unresolved start');
         p.zones.library = perm.map((i) => main[i]);
@@ -741,6 +762,42 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
       log(d, actor, t, `${pname(d, actor)} ${a.tapped ? 'taps' : 'untaps'} ${nameList(names)}`, {
         cards: cards.filter((c) => !c.faceDown).map((c) => c.defId),
       });
+      return;
+    }
+    case 'attack': {
+      const p = me();
+      const target = player(d, a.player);
+      if (d.phase !== 'playing') fail('The game has not started');
+      if (target.id === p.id) fail("You can't attack yourself");
+      if (isOut(target)) fail(`${target.name} is out of the game`);
+      const cards = [...new Set(a.cards)].map((id) => card(d, id));
+      if (cards.some((c) => c.zone !== 'battlefield' || !isCreatureCard(d, c))) fail('Only creatures on the battlefield can attack');
+      // already tapped is fine: many people tap first and then say who it's for
+      for (const c of cards) if (!hasKeyword(d.defs[c.defId], c, 'Vigilance')) c.tapped = true;
+      const names = cards.map((c) => (c.faceDown ? 'a face-down card' : cardName(d, c)));
+      log(d, actor, t, `⚔️ ${p.name} attacks ${target.name} with ${nameList(names)}`, {
+        cards: cards.filter((c) => !c.faceDown).map((c) => c.defId),
+        attack: { defender: target.id, cards: cards.map((c) => c.id) },
+      });
+      return;
+    }
+    case 'correct': {
+      hostOnly();
+      const bot = player(d, a.player);
+      if (!bot.bot) fail('Only AI players can be corrected');
+      if (d.phase !== 'playing') fail('The game has not started');
+      const fix = a.action;
+      if (!CORRECTIONS.has(fix.type)) fail("That can't be done for an AI player");
+      const ids = fix.type === 'cloneCard' ? [fix.card] : 'cards' in fix ? fix.cards : [];
+      if (ids.some((id) => HIDDEN_ZONES.includes(card(d, id).zone) || card(d, id).faceDown)) fail("You can't see that card");
+      apply(d, fix, bot.id, t);
+      // the log says who really did it
+      for (const e of d.log) {
+        if (e.seq !== d.seq || e.actor !== bot.id) continue;
+        e.actor = actor;
+        e.text = `🔧 ${pname(d, actor)} corrects: ${e.text}`;
+        delete e.key;
+      }
       return;
     }
     case 'untapAll': {

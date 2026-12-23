@@ -1,3 +1,5 @@
+<img src="src/assets/logo.webp" alt="" width="160" />
+
 # Tavern Table
 
 A browser-based, peer-to-peer tabletop for **Magic: The Gathering**, built for 1–4 player Commander games. It has no 3D, no accounts and no game server. One player hosts and up to three friends join with a room code.

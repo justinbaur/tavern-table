@@ -5,7 +5,7 @@
 // Rebuilding (rather than checking and passing the original through) matters:
 // unknown keys, including JSON-parsed "__proto__" keys, never survive.
 
-import { ActionError, type Action, type Dest } from './actions';
+import { CORRECTIONS, ActionError, type Action, type Dest } from './actions';
 import { MAX_DICE, PILE_ZONES, type CardDef, type CardFace, type Deck, type DeckEntry, type DeckSection, type Settings } from './types';
 
 export const LIMITS = {
@@ -229,6 +229,8 @@ export function validateIntent(raw: unknown, actor: string | null): Action {
       return { type: 'settings', settings: settings(a.settings) };
     case 'kick':
       return { type: 'kick', player: playerId(a.player) };
+    case 'addBot':
+      return { type: 'addBot', name: str(a.name, 100, 'name'), via: str(a.via, 100, 'via') };
     case 'start':
     case 'mulligan':
     case 'keep':
@@ -269,6 +271,14 @@ export function validateIntent(raw: unknown, actor: string | null): Action {
     }
     case 'tap':
       return { type: 'tap', cards: cardIds(a.cards), tapped: bool(a.tapped, 'tap state') };
+    case 'correct': {
+      const inner = obj(a.action, 'correction');
+      // checked before recursing, so corrections can't be nested
+      if (typeof inner.type !== 'string' || !CORRECTIONS.has(inner.type)) bad('correction');
+      return { type: 'correct', player: playerId(a.player), action: validateIntent(inner, actor) };
+    }
+    case 'attack':
+      return { type: 'attack', cards: cardIds(a.cards), player: playerId(a.player) };
     case 'sick':
       return { type: 'sick', cards: cardIds(a.cards), sick: bool(a.sick, 'summoning sickness') };
     case 'ability':
