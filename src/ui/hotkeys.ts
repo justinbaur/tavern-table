@@ -4,6 +4,7 @@ import { areaRects } from '../game/geometry';
 import { isMine } from '../game/reducer';
 import type { CardId } from '../game/types';
 import { dispatch, useStore } from '../store';
+import { attackItems } from './menus';
 import { askNumber, cardOps, libraryOps, turnOps } from './ops';
 
 /** Cards a hotkey applies to: hovered card (or its selection), else the selection. */
@@ -59,6 +60,13 @@ export function useHotkeys() {
         case 't':
           withCards(cardOps.tap);
           break;
+        case 'a': {
+          const items = attackItems(ids);
+          if (items.length === 1) items[0].onClick?.();
+          else if (items.length) s.set({ menu: { x: window.innerWidth / 2, y: window.innerHeight / 2, items } });
+          else if (ids.length) s.toast(s.game.turn.active === s.me ? 'Point at your creatures to attack with them.' : 'You can attack on your own turn.', 'info');
+          break;
+        }
         case 'q':
           withCards(cardOps.sick);
           break;

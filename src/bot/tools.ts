@@ -5,7 +5,9 @@
 
 import type { Action, Dest } from '../game/actions';
 import type { CardDef, CardId, CardInstance, GameState, PlayerId } from '../game/types';
-import { manaCostOf, parseCost, payWith, untappedLands } from './mana';
+import { lastSeq } from './combat';
+import { effectCalls, effectHints, entersTapped, searchDest } from './effects';
+import { manaCostOf, manaSources, manaTotal, parseCost, payWith } from './mana';
 import { briefing, canAttack, castableNow, isCreature, movesLeft, optionsText, type TurnMemo } from './options';
 import { botCanSee, frontFace, isLand, ptLabel, type HandleBook } from './view';
 
@@ -27,6 +29,8 @@ export interface ToolCtx {
   state(): GameState;
   /** Run an action as the bot; null on success, otherwise why it was refused. */
   act(a: Action): string | null;
+  /** A new play starts: everything until the next one is taken back together. `ban` keeps it from being made again this turn. */
+  begin?(what: string, ban?: string): void;
   book: HandleBook;
   /** Look a token up by name (Scryfall). */
   findToken(name: string): Promise<CardDef | null>;
@@ -57,15 +61,29 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'play_card',
     description:
-      'Play a card from your hand or command zone. A land: one per turn, in your main step. A spell: this taps lands to pay its mana cost for you, and refuses if you cannot afford it. Permanents go onto the battlefield; instants and sorceries go to your graveyard after you announce them.',
+      'Play a card from your hand or command zone. A land: one per turn, in your main step. A spell: this taps your lands and other mana sources to pay its mana cost for you, and refuses if you cannot afford it. Permanents go onto the battlefield; instants and sorceries go to your graveyard after you announce them.',
     parameters: {
       type: 'object',
       properties: {
         card,
-        tapped: { type: 'boolean', description: 'Enter tapped.' },
-        already_paid: { type: 'boolean', description: 'Only if you already paid with other mana (e.g. tapped a mana rock). Default false.' },
+        tapped: { type: 'boolean', description: 'Only for a card whose text says it may enter tapped. Leave out otherwise.' },
+        already_paid: { type: 'boolean', description: 'Only if you already paid another way (e.g. with a Treasure). Default false.' },
       },
       required: ['card'],
+    },
+  },
+  {
+    name: 'search_library',
+    description:
+      'Search your library for cards when a card tells you to (e.g. "search your library for a basic land card"), then shuffle. They go where that card says.',
+    parameters: {
+      type: 'object',
+      properties: {
+        because: { type: 'string', description: 'Handle of the card whose text says to search your library, e.g. "G5".' },
+        find: { type: 'string', description: 'What to look for: a name or type words, e.g. "basic land", "Forest", "creature", "Plains or Island".' },
+        count: { type: 'integer', minimum: 1, maximum: 3, description: 'Default 1.' },
+      },
+      required: ['because', 'find'],
     },
   },
   { name: 'tap', description: 'Tap your cards (e.g. lands for mana, or to use a {T} ability).', parameters: { type: 'object', properties: { cards }, required: ['cards'] } },
@@ -142,7 +160,8 @@ function pname(s: GameState, id: PlayerId) {
 export function findCard(s: GameState, ctx: Pick<ToolCtx, 'me' | 'book'>, ref: unknown): CardInstance | string {
   const r = str(ref);
   if (!r) return 'No card given';
-  const m = /^[A-Za-z]?#?(\d{1,5})$/.exec(r);
+  // models often add the name: "H1 Forest"
+  const m = /^[A-Za-z]?#?(\d{1,5})$/.exec(r) ?? /^[HBGEC](\d{1,5})\b/.exec(r);
   if (m) {
     const n = Number(m[1]);
     for (const [id, k] of ctx.book.num) {
@@ -204,8 +223,32 @@ function ptText(def: CardDef | undefined, c: CardInstance): string {
   return pt ? ` (${pt})` : '';
 }
 
+/**
+ * Obvious moves still open, as a reply that turns the bot back; null when there
+ * are none or it was already told (once per kind of move each turn).
+ */
+export function unfinished(s: GameState, ctx: Pick<ToolCtx, 'me' | 'book' | 'turn'>): string | null {
+  // a played card's effect it skipped (told once, then forgotten)
+  const owed = ctx.turn.owed.splice(0);
+  if (owed.length) return `Not yet: cards you played this turn still need: ${owed.join('; ')}. Do that now. (If it doesn't apply, call pass_turn again.)`;
+  const left = movesLeft(s, ctx.me, ctx.book, ctx.turn).filter((m) => !ctx.turn.nudged.has(m.kind));
+  if (!left.length) return null;
+  left.forEach((m) => ctx.turn.nudged.add(m.kind));
+  const tools = [...new Set(left.map((m) => (m.kind === 'attack' ? 'attack' : 'play_card')))].join(' or ');
+  return `Not yet: you can still ${left.map((m) => m.text).join('; ')}. Do that now with ${tools}. (If you really want to skip it, call pass_turn again.)`;
+}
+
 /** Run one tool call. Always resolves to text for the model. */
 export async function runTool(call: Pick<ToolCall, 'name' | 'input'>, ctx: ToolCtx): Promise<string> {
+  const owedBefore = [...ctx.turn.owed];
+  const out = await run(call, ctx);
+  // it did (or properly tried) something a card asked for: cross that off
+  const i = ctx.turn.owed.findIndex((o) => owedBefore.includes(o) && o.startsWith(`${call.name}(`));
+  if (i >= 0 && !out.startsWith('Refused')) ctx.turn.owed.splice(i, 1);
+  return out;
+}
+
+async function run(call: Pick<ToolCall, 'name' | 'input'>, ctx: ToolCtx): Promise<string> {
   const s = ctx.state();
   const me = s.players[ctx.me];
   if (!me) return 'You are no longer at the table.';
@@ -240,16 +283,20 @@ export async function runTool(call: Pick<ToolCall, 'name' | 'input'>, ctx: ToolC
       if (c.zone === 'battlefield') return `${label(s, c, ctx)} is already on the battlefield.`;
       if (c.owner !== ctx.me) return "That isn't your card.";
       if (c.zone === 'library') return "You can't play cards from your library.";
+      number(ctx, [c.id]); // played by name: the hints below need its handle
       const def = s.defs[c.defId];
       if (!def) return "You can't see that card.";
+      if (ctx.turn.banned.has(def.name)) return `Refused: the host took ${def.name} back. Do something else this turn.`;
       const myMain = myTurn && (s.turn.step === 'main1' || s.turn.step === 'main2');
       if (isLand(def)) {
         if (!myTurn) return 'Refused: lands can only be played on your own turn.';
         if (!myMain) return 'Refused: play lands in a main step.';
         if (ctx.turn.landPlayed) return 'Refused: you already played a land this turn (one per turn).';
+        ctx.begin?.(def.name, def.name);
         const err = ctx.act({ type: 'move', cards: [c.id], to: { zone: 'battlefield', controller: ctx.me } });
         if (err) return `Refused: ${err}`;
         ctx.turn.landPlayed = true;
+        if (entersTapped(def, input.tapped === true)) ctx.act({ type: 'tap', cards: [c.id], tapped: true });
         return `${label(ctx.state(), ctx.state().cards[c.id], ctx)} is on the battlefield.\n\n${optionsText(ctx.state(), ctx.me, ctx.book, ctx.turn)}`;
       }
       if (!castableNow(def, myMain)) {
@@ -258,15 +305,16 @@ export async function runTool(call: Pick<ToolCall, 'name' | 'input'>, ctx: ToolC
           : "Refused: on other players' turns you can only cast instants and cards with flash.";
       }
       const cost = manaCostOf(def);
+      ctx.begin?.(def.name, def.name);
       if (input.already_paid !== true) {
-        const lands = untappedLands(s, ctx.me);
-        const pay = payWith(parseCost(cost), lands);
+        const sources = manaSources(s, ctx.me, ctx.turn.entered);
+        const pay = payWith(parseCost(cost), sources, ctx.turn.later);
         if (!pay) {
           const hint =
             myMain && !ctx.turn.landPlayed && s.players[ctx.me].zones.hand.some((id) => isLand(s.defs[s.cards[id].defId]))
               ? ' Play a land first.'
               : ' Pick something cheaper, or pass_turn.';
-          return `Refused: not enough mana. ${def.name} costs ${cost ?? 'nothing'} and you have ${lands.length} untapped land${lands.length === 1 ? '' : 's'}.${hint}`;
+          return `Refused: not enough mana. ${def.name} costs ${cost ?? 'nothing'} and you have ${manaTotal(sources)} mana available.${hint}`;
         }
         if (pay.length) {
           const err = ctx.act({ type: 'tap', cards: pay, tapped: true });
@@ -277,15 +325,55 @@ export async function runTool(call: Pick<ToolCall, 'name' | 'input'>, ctx: ToolC
         const err = ctx.act({ type: 'move', cards: [c.id], to: { zone: 'battlefield', controller: ctx.me } });
         if (err) return `Refused: ${err}`;
         ctx.turn.entered.add(c.id);
-        if (input.tapped === true) ctx.act({ type: 'tap', cards: [c.id], tapped: true });
+        if (entersTapped(def, input.tapped === true)) ctx.act({ type: 'tap', cards: [c.id], tapped: true });
         const s2 = ctx.state();
         const sick = isCreature(def) && !canAttack(s2, s2.cards[c.id], ctx.turn) ? ' It just arrived, so it cannot attack this turn.' : '';
-        return `${label(s2, s2.cards[c.id], ctx)} is on the battlefield (paid ${cost ?? 'nothing'}).${sick}\n\n${optionsText(s2, ctx.me, ctx.book, ctx.turn)}`;
+        const name = label(s2, s2.cards[c.id], ctx);
+        const hints = effectHints(def, s2.cards[c.id], name.split(' ')[0], false);
+        ctx.turn.owed.push(...effectCalls(def, s2.cards[c.id], name.split(' ')[0], false));
+        return `${name} is on the battlefield (paid ${cost ?? 'nothing'}).${sick}${hints ? `\n${hints}` : ''}\n\n${optionsText(s2, ctx.me, ctx.book, ctx.turn)}`;
       }
       // instants and sorceries: cast, resolve by hand, then the graveyard
       const err = ctx.act({ type: 'move', cards: [c.id], to: { zone: 'graveyard' } });
       if (err) return `Refused: ${err}`;
-      return `Cast ${def.name} (paid ${cost ?? 'nothing'}); it's in your graveyard now. Do what it says with your other tools, or tell the table in chat if it affects them.`;
+      const s3 = ctx.state();
+      const handle = label(s3, s3.cards[c.id], ctx).split(' ')[0];
+      const hints = effectHints(def, s3.cards[c.id], handle, true);
+      ctx.turn.owed.push(...effectCalls(def, s3.cards[c.id], handle, true));
+      return `Cast ${def.name} (paid ${cost ?? 'nothing'}); it's in your graveyard now.${hints ? `\n${hints}` : ' Tell the table in chat what it does.'}`;
+    }
+
+    case 'search_library': {
+      const src = findCard(s, ctx, input.because);
+      const text = typeof src === 'string' ? '' : (s.defs[src.defId]?.faces.map((f) => f.oracleText ?? '').join(' ') ?? '');
+      if (!/\bsearch(es)? (your|their) library\b/i.test(text)) return "Refused: only search your library when a card's text tells you to, and name that card in `because`.";
+      const query = str(input.find).toLowerCase().slice(0, 60);
+      if (!query) return 'Say what to look for, e.g. "basic land".';
+      // the card's text decides where it goes; models often leave this out
+      const to = searchDest(text);
+      const count = int(input.count, 1, 1, 3);
+      const words = (alt: string) => alt.split(/\s+/).filter((w) => w && !['a', 'an', 'card', 'cards', 'the', 'with'].includes(w));
+      const alts = query.split(/\s+or\s+|,/).map(words).filter((w) => w.length);
+      const lib = me.zones.library.map((id) => s.cards[id]).filter((c) => c && s.defs[c.defId]);
+      const matches = lib.filter((c) => {
+        const def = s.defs[c.defId];
+        const hay = `${def.name} ${def.typeLine}`.toLowerCase();
+        return alts.some((ws) => ws.every((w) => hay.includes(w.replace(/s$/, ''))));
+      });
+      const picked = matches.slice(0, count);
+      if (!picked.length) return `No card matching "${query}" in your library. Try simpler type words like "creature" or "basic land", or move on.`;
+      const dest: Dest =
+        to === 'battlefield' || to === 'battlefield_tapped' ? { zone: 'battlefield', controller: ctx.me } : to === 'graveyard' ? { zone: 'graveyard' } : { zone: 'hand' };
+      const err = ctx.act({ type: 'move', cards: picked.map((c) => c.id), to: dest });
+      if (err) return `Refused: ${err}`;
+      if (dest.zone === 'battlefield') {
+        picked.forEach((c) => ctx.turn.entered.add(c.id));
+        if (to === 'battlefield_tapped') ctx.act({ type: 'tap', cards: picked.map((c) => c.id), tapped: true });
+      }
+      ctx.act({ type: 'shuffle' });
+      const s2 = ctx.state();
+      number(ctx, picked.map((c) => c.id));
+      return `Found ${picked.map((c) => label(s2, s2.cards[c.id], ctx)).join('; ')} and put ${picked.length === 1 ? 'it' : 'them'} ${dest.zone === 'battlefield' ? `onto the battlefield${to === 'battlefield_tapped' ? ' tapped' : ''}` : `into your ${dest.zone}`}. Library shuffled.`;
     }
 
     case 'tap':
@@ -358,21 +446,22 @@ export async function runTool(call: Pick<ToolCall, 'name' | 'input'>, ctx: ToolC
         attackers.push(c);
       }
       if (!attackers.length) return 'No attackers given.';
-      const vigilant = (c: CardInstance) => {
-        const def = s.defs[c.defId];
-        return /\bVigilance\b/.test(frontFace(def, c.transformed).oracleText ?? '') || !!c.abilities?.includes('Vigilance');
-      };
-      const toTap = attackers.filter((c) => !vigilant(c)).map((c) => c.id);
-      if (toTap.length) {
-        const err = ctx.act({ type: 'tap', cards: toTap, tapped: true });
-        if (err) return `Refused: ${err}`;
-      }
+      if (ctx.turn.attacked) return 'Refused: you already attacked this turn (one combat per turn).';
+      ctx.begin?.(`the attack on ${pname(s, pid)}`, 'attack');
+      const refused = ctx.act({ type: 'attack', cards: attackers.map((c) => c.id), player: pid });
+      if (refused) return `Refused: ${refused}`;
       const names = attackers.map((c) => {
         const def = s.defs[c.defId];
         return `${frontFace(def, c.transformed).name}${ptText(def, c)}`;
       });
-      const err = ctx.act({ type: 'chat', text: `⚔️ I attack ${pname(s, pid)} with ${names.join(', ')}. Blocks and damage are up to you!` });
-      return err ? `Refused: ${err}` : `Attack declared against ${pname(s, pid)}. They handle blocks and damage. Wait for the result in the log before acting on it.`;
+      const err = ctx.act({
+        type: 'chat',
+        text: `⚔️ I attack ${pname(s, pid)} with ${names.join(', ')}.${s.players[pid].bot ? '' : ` ${pname(s, pid)}, choose your blocks and apply the damage, then say "done".`}`,
+      });
+      if (err) return `Refused: ${err}`;
+      ctx.turn.attacked = true;
+      ctx.turn.pendingAttack = { defender: pid, attackers: attackers.map((c, i) => ({ id: c.id, name: names[i] })), life: s.players[pid].life, seq: lastSeq(ctx.state()) };
+      return `Attack declared against ${pname(s, pid)}. They choose blocks and apply damage; the result follows.`;
     }
 
     case 'chat': {
@@ -383,10 +472,10 @@ export async function runTool(call: Pick<ToolCall, 'name' | 'input'>, ctx: ToolC
 
     case 'roll': {
       const sides = int(input.sides, 6, 2, 100);
-      const before = s.log.length;
+      const before = lastSeq(s);
       const err = ctx.act({ type: 'roll', sides });
       if (err) return `Refused: ${err}`;
-      return ctx.state().log.slice(before).map((e) => e.text).join(' ') || 'Rolled.';
+      return ctx.state().log.filter((e) => e.seq > before).map((e) => e.text).join(' ') || 'Rolled.';
     }
 
     case 'create_token': {
@@ -409,6 +498,14 @@ export async function runTool(call: Pick<ToolCall, 'name' | 'input'>, ctx: ToolC
 
     case 'next_step': {
       if (!myTurn) return "It isn't your turn.";
+      // leaving combat with a safe attack unused: point it out once
+      if (s.turn.step === 'combat' && !ctx.turn.nudged.has('attack')) {
+        const attack = movesLeft(s, ctx.me, ctx.book, ctx.turn).find((m) => m.kind === 'attack');
+        if (attack) {
+          ctx.turn.nudged.add('attack');
+          return `Wait: you can still ${attack.text}. Use the attack tool now, or call next_step again to skip combat.`;
+        }
+      }
       const err = ctx.act({ type: 'nextStep' });
       if (err) return `Refused: ${err}`;
       const t = ctx.state().turn;
@@ -421,12 +518,9 @@ export async function runTool(call: Pick<ToolCall, 'name' | 'input'>, ctx: ToolC
 
     case 'pass_turn': {
       if (!myTurn) return "It isn't your turn.";
-      // small models pass right after their land: turn it back once if there's more to do
-      const left = movesLeft(s, ctx.me, ctx.book, ctx.turn);
-      if (left.length && !ctx.turn.nudged) {
-        ctx.turn.nudged = true;
-        return `Not yet: you can still ${left.join('; ')}. Do that now with play_card${left.some((l) => l.startsWith('attack')) ? ' or attack' : ''}. (If you really want to skip it, call pass_turn again.)`;
-      }
+      // small models pass right after their land: turn it back once for each kind of move still open
+      const open = unfinished(s, ctx);
+      if (open) return open;
       const err = ctx.act({ type: 'passTurn' });
       if (err) return `Refused: ${err}`;
       ctx.finished.passed = true;

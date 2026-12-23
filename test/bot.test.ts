@@ -3,12 +3,18 @@ import { ActionError, type Action } from '../src/game/actions';
 import { HostEngine } from '../src/game/host';
 import { createInitialState } from '../src/game/reducer';
 import type { CardDef, Deck, PlayerId } from '../src/game/types';
-import { BotDriver, LIMITS, canRespond, mentions, mulliganAction, trimHistory, type DriverDeps } from '../src/bot/driver';
+import { BotDriver, LIMITS, canRespond, mentions, mulliganAction, type DriverDeps } from '../src/bot/driver';
 import { runTool, type ToolCtx } from '../src/bot/tools';
 import { buildView, landColors, newBook } from '../src/bot/view';
-import { parseCost, payWith } from '../src/bot/mana';
-import { newTurnMemo, optionsText } from '../src/bot/options';
-import type { ChatMsg, Completion, Provider } from '../src/bot/providers';
+import { manaSources, parseCost, payWith, tapManaAbility } from '../src/bot/mana';
+import { effectHints, entersTapped, turnTriggers } from '../src/bot/effects';
+import { attackPlan, newTurnMemo, optionsText } from '../src/bot/options';
+import { blockPlans, declaredInChat, fight, wouldDie, type Block } from '../src/bot/blocks';
+import { cardFates } from '../src/bot/combat';
+import { forEach, fullyCovered, playText, recursion } from '../src/bot/effects';
+import { attackChoices, closeLines, pickLand, roleOf, spareAbilities, spellLines, targetsFor } from '../src/bot/autopilot';
+import { ProviderError, type AskOptions, type ChatMsg, type Completion, type Provider } from '../src/bot/providers';
+import { openAiCompatProvider } from '../src/bot/providers/openaiCompat';
 
 const img = (id: string) => `https://cards.scryfall.io/normal/front/${id}.jpg`;
 const seat = (n: number) => n.toString(16).padStart(64, '0');
@@ -52,9 +58,9 @@ function botTable(opts: { start?: boolean; botDeck?: Deck; hostDeck?: Deck } = {
   const engine = new HostEngine(createInitialState('Alice'), seeded(7), () => (clock += 1000));
   const host = engine.state.hostId;
   const listeners: (() => void)[] = [];
-  const act = (actor: PlayerId, a: Action): string | null => {
+  const attempt = (run: () => unknown): string | null => {
     try {
-      engine.apply(actor, a);
+      run();
       listeners.forEach((l) => l());
       return null;
     } catch (e) {
@@ -62,6 +68,8 @@ function botTable(opts: { start?: boolean; botDeck?: Deck; hostDeck?: Deck } = {
       throw e;
     }
   };
+  const act = (actor: PlayerId, a: Action, play?: string) => attempt(() => engine.apply(actor, a, play));
+  const takeBack = (what: string) => attempt(() => engine.takeBack(what));
   engine.apply(host, { type: 'addBot', name: 'Grimble', via: 'Anthropic (Claude API)' });
   const bot = engine.state.order[1];
   engine.apply(host, { type: 'setDeck', deck: opts.hostDeck ?? deck('h', 'Secret Tech') });
@@ -71,7 +79,7 @@ function botTable(opts: { start?: boolean; botDeck?: Deck; hostDeck?: Deck } = {
     engine.apply(host, { type: 'keep' });
     engine.apply(bot, { type: 'keep' });
   }
-  return { engine, host, bot, act, listeners, state: () => engine.state };
+  return { engine, host, bot, act, takeBack, listeners, state: () => engine.state };
 }
 
 /** Put `n` Forests from the bot's hand onto its battlefield (as if played on earlier turns). */
@@ -273,7 +281,7 @@ describe('AI players: rules the tools enforce', () => {
     await runTool({ name: 'play_card', input: { card: 'Forest' } }, ctx);
     const out = await runTool({ name: 'play_card', input: { card: 'Grizzly Bears' } }, ctx);
     expect(out).to.match(/Grizzly Bears is on the battlefield \(paid \{1\}\{G\}\)\. It just arrived/);
-    expect(out).to.match(/You have 0 untapped lands/);
+    expect(out).to.match(/You have 0 mana available/);
     const mine = t.state().battlefield.map((id) => t.state().cards[id]).filter((c) => c.controller === t.bot);
     expect(mine.filter((c) => c.tapped)).to.have.length(2);
     // and it can't attack the turn it arrived
@@ -304,29 +312,163 @@ describe('AI players: rules the tools enforce', () => {
     expect(text).to.match(/call pass_turn/);
   });
 
-  it("keeps a local model's history short, in whole rounds", () => {
-    const msgs: ChatMsg[] = [{ role: 'user', text: 'brief' }];
-    for (let i = 0; i < 10; i++) {
-      msgs.push({ role: 'assistant', text: `a${i}`, toolCalls: [] });
-      msgs.push({ role: 'tool', results: [{ id: `${i}`, content: `r${i}` }] });
-    }
-    trimHistory(msgs, 4);
-    expect(msgs).to.have.length(9);
-    expect(msgs[0]).to.deep.equal({ role: 'user', text: 'brief' });
-    expect(msgs[1]).to.include({ role: 'assistant', text: 'a6' });
-    expect(msgs[8].role).to.equal('tool');
-  });
-
   it('reads mana costs and pays coloured symbols first', () => {
     expect(parseCost('{2}{G}{G}')).to.deep.equal({ generic: 2, pips: [['G'], ['G']] });
     expect(parseCost('{X}{R/G}{U/P}')).to.deep.equal({ generic: 0, pips: [['R', 'G'], ['U']] });
-    const forest = { id: 'f', colors: ['G'] };
-    const island = { id: 'i', colors: ['U'] };
-    const dual = { id: 'd', colors: ['G', 'U'] };
+    const forest = { id: 'f', colors: ['G'], amount: 1 };
+    const island = { id: 'i', colors: ['U'], amount: 1 };
+    const dual = { id: 'd', colors: ['G', 'U'], amount: 1 };
     expect(payWith(parseCost('{1}{G}'), [dual, forest])).to.have.members(['f', 'd']);
     expect(payWith(parseCost('{G}{U}'), [dual, island])).to.have.members(['d', 'i']);
     expect(payWith(parseCost('{G}{G}'), [forest, island])).to.equal(null);
     expect(payWith(parseCost(undefined), [])).to.deep.equal([]);
+  });
+});
+
+/** Put a token with these stats on someone's battlefield and return its id. */
+function put(t: ReturnType<typeof botTable>, who: PlayerId, name: string, typeLine: string, face: Partial<CardDef['faces'][0]> = {}): string {
+  const before = new Set(t.state().battlefield);
+  const d = def(`put-${name.replace(/\W/g, '')}`, name, typeLine, { isToken: true, faces: [{ name, typeLine, ...face }] });
+  expect(t.act(who, { type: 'createToken', def: d, controller: who, count: 1 })).to.equal(null);
+  return t.state().battlefield.find((id) => !before.has(id))!;
+}
+
+describe('AI players: mana from more than lands', () => {
+  it('reads plain tap abilities only', () => {
+    expect(tapManaAbility('{T}: Add {C}{C}.')).to.deep.equal({ colors: ['C'], amount: 2 });
+    expect(tapManaAbility('{T}: Add {R} or {G}.')).to.deep.equal({ colors: ['R', 'G'], amount: 1 });
+    expect(tapManaAbility('{T}: Add one mana of any color.')?.colors).to.have.length(5);
+    expect(tapManaAbility('{1}, {T}: Add {U}{B}.')).to.equal(null);
+    expect(tapManaAbility('{T}, Sacrifice this artifact: Add one mana of any color.')).to.equal(null);
+    expect(tapManaAbility('Flying')).to.equal(null);
+  });
+
+  it('counts mana rocks and creatures, but not a creature that just arrived', () => {
+    const t = botTable();
+    const ring = put(t, t.bot, 'Sol Ring', 'Artifact', { oracleText: '{T}: Add {C}{C}.' });
+    const elf = put(t, t.bot, 'Llanowar Elves', 'Creature — Elf Druid', { oracleText: '{T}: Add {G}.', power: '1', toughness: '1' });
+    expect(manaSources(t.state(), t.bot).map((x) => x.id)).to.have.members([ring, elf]);
+    expect(manaSources(t.state(), t.bot, new Set([ring, elf])).map((x) => x.id)).to.deep.equal([ring]);
+    t.act(t.bot, { type: 'tap', cards: [ring], tapped: true });
+    expect(manaSources(t.state(), t.bot).map((x) => x.id)).to.deep.equal([elf]);
+  });
+
+  it('uses both mana from one source, and pays a real spell with them', async () => {
+    const ring = { id: 'r', colors: ['C'], amount: 2 };
+    const forest = { id: 'f', colors: ['G'], amount: 1 };
+    expect(payWith(parseCost('{2}{G}'), [ring, forest])).to.have.members(['r', 'f']);
+    expect(payWith(parseCost('{G}{G}'), [ring, forest])).to.equal(null);
+    expect(payWith(parseCost('{1}'), [ring, forest])).to.deep.equal(['f']);
+
+    const t = botTable();
+    botsTurn(t);
+    const elves = [put(t, t.bot, 'Elf', 'Creature — Elf', { oracleText: '{T}: Add {G}.' }), put(t, t.bot, 'Elf', 'Creature — Elf', { oracleText: '{T}: Add {G}.' })];
+    expect(await runTool({ name: 'play_card', input: { card: 'Grizzly Bears' } }, ctxFor(t))).to.match(/on the battlefield/);
+    expect(elves.every((id) => t.state().cards[id].tapped)).to.equal(true);
+  });
+});
+
+describe('AI players: attacking', () => {
+  const creature = (t: ReturnType<typeof botTable>, who: PlayerId, name: string, p: number, tough: number, oracleText = '') =>
+    put(t, who, name, 'Creature — Test', { power: `${p}`, toughness: `${tough}`, oracleText });
+
+  it('sorts attackers into safe and risky by what could block them', () => {
+    const t = botTable();
+    botsTurn(t);
+    const bear = creature(t, t.bot, 'Bear', 2, 2);
+    const bird = creature(t, t.bot, 'Bird', 1, 1, 'Flying');
+    creature(t, t.bot, 'Wall', 0, 4, 'Defender');
+    const plan = () => attackPlan(t.state(), t.bot, newTurnMemo())!;
+    expect(plan().safe.map((c) => c.id)).to.have.members([bear, bird]);
+    const giant = creature(t, t.host, 'Giant', 4, 4);
+    expect(plan().risky.map((c) => c.id)).to.deep.equal([bear]);
+    expect(plan().safe.map((c) => c.id)).to.deep.equal([bird]);
+    t.act(t.host, { type: 'tap', cards: [giant], tapped: true });
+    expect(plan().risky).to.deep.equal([]);
+    expect(optionsText(t.state(), t.bot, newBook(), newTurnMemo())).to.match(/Best attack: P1 Alice \(life 40, 0 untapped creatures/);
+  });
+
+  it('turns a pass back for an unused attack even after one for the land, and allows one attack a turn', async () => {
+    const t = botTable();
+    botsTurn(t);
+    const ctx = ctxFor(t);
+    expect(await runTool({ name: 'pass_turn', input: {} }, ctx)).to.match(/Not yet.*play your land/);
+    creature(t, t.bot, 'Knight', 2, 2, 'Vigilance');
+    expect(await runTool({ name: 'pass_turn', input: {} }, ctx)).to.match(/Not yet: you can still attack P1 Alice with B\d+ Knight/);
+    expect(await runTool({ name: 'attack', input: { attackers: ['Knight'], player: 'P1' } }, ctx)).to.match(/Attack declared/);
+    expect(await runTool({ name: 'attack', input: { attackers: ['Knight'], player: 'P1' } }, ctx)).to.match(/already attacked/);
+    expect(await runTool({ name: 'pass_turn', input: {} }, ctx)).to.equal('Turn passed.');
+  });
+});
+
+describe('AI players: doing what cards say', () => {
+  const hints = (oracleText: string, spell = true) => {
+    const t = botTable();
+    const typeLine = spell ? 'Sorcery' : 'Creature — Test';
+    const id = put(t, t.bot, 'X', typeLine, { oracleText });
+    return effectHints(t.state().defs[t.state().cards[id].defId], t.state().cards[id], 'B9', spell);
+  };
+
+  it('spells out common effects as tool calls', () => {
+    expect(hints('Create two 1/1 green Saproling creature tokens.')).to.include('create_token(name: "Saproling 1/1", count: 2)');
+    expect(hints('When this creature enters, draw a card.', false)).to.include('draw(because: "B9", count: 1)');
+    expect(hints('When this creature enters, put two +1/+1 counters on it.', false)).to.include('add_counter(card: "B9", kind: "+1/+1", amount: 2)');
+    expect(hints('Search your library for a basic land card, put it onto the battlefield tapped, then shuffle.')).to.include(
+      'search_library(because: "B9", find: "basic land")',
+    );
+    expect(hints('Destroy target creature.')).to.match(/say in chat/);
+    expect(hints('{T}: Add {G}.', false)).to.equal(''); // nothing happens on arrival
+  });
+
+  it('searches only for a card that says so, then shuffles', async () => {
+    const t = botTable();
+    botsTurn(t);
+    const ctx = ctxFor(t);
+    const before = t.state().players[t.bot].zones.library.length;
+    expect(await runTool({ name: 'search_library', input: { because: 'Forest', find: 'basic land' } }, ctx)).to.match(/^Refused/);
+    put(t, t.bot, 'Wayfarer', 'Artifact', { oracleText: 'Search your library for a basic land card, put it onto the battlefield tapped, then shuffle.' });
+    const input = { because: 'Wayfarer', find: 'basic land' };
+    expect(await runTool({ name: 'search_library', input: { ...input, find: 'dragon' } }, ctx)).to.match(/No card matching/);
+    expect(await runTool({ name: 'search_library', input }, ctx)).to.match(/Found B\d+ Forest.*onto the battlefield tapped/);
+    expect(t.state().players[t.bot].zones.library.length).to.equal(before - 1);
+  });
+
+  it('turns a pass back for a card effect it skipped, but not once done', async () => {
+    const seer = () => deck('b', 'Seer', 20, { oracle: 'When this creature enters, draw a card.' });
+    for (const drawn of [false, true]) {
+      const t = botTable({ botDeck: seer() });
+      botsTurn(t);
+      const ctx = ctxFor(t);
+      ctx.turn.nudged = new Set(['land', 'cast', 'attack']);
+      landsOut(t, 2);
+      await runTool({ name: 'play_card', input: { card: 'Seer' } }, ctx);
+      expect(ctx.turn.owed).to.have.length(1);
+      if (drawn) expect(await runTool({ name: 'draw', input: { because: 'Seer' } }, ctx)).to.match(/You drew/);
+      else expect(await runTool({ name: 'pass_turn', input: {} }, ctx)).to.match(/still need: draw\(because: "B\d+", count: 1\)/);
+      expect(await runTool({ name: 'pass_turn', input: {} }, ctx)).to.equal('Turn passed.');
+    }
+  });
+
+  it('takes "enters tapped" from the card, not from the model', async () => {
+    const guildgate = { faces: [{ name: 'G', typeLine: 'Land', oracleText: 'This land enters tapped.\n{T}: Add {G}.' }] };
+    const shock = { faces: [{ name: 'S', typeLine: 'Land', oracleText: "As this land enters, you may pay 2 life. If you don't, it enters tapped." }] };
+    expect(entersTapped(def('a', 'G', 'Land', guildgate), false)).to.equal(true);
+    expect(entersTapped(def('b', 'S', 'Land', shock), false)).to.equal(false);
+    expect(entersTapped(def('b', 'S', 'Land', shock), true)).to.equal(true);
+    const t = botTable();
+    botsTurn(t);
+    await runTool({ name: 'play_card', input: { card: 'Forest', tapped: true } }, ctxFor(t));
+    expect(t.state().cards[t.state().battlefield[0]].tapped).to.equal(false);
+  });
+
+  it("lists its own turn's triggers, not other players'", () => {
+    const t = botTable();
+    put(t, t.bot, 'Arena', 'Enchantment', { oracleText: 'At the beginning of your upkeep, you draw a card.' });
+    put(t, t.bot, 'Nope', 'Enchantment', { oracleText: "At the beginning of each opponent's upkeep, draw a card." });
+    put(t, t.host, 'Theirs', 'Enchantment', { oracleText: 'At the beginning of your upkeep, you draw a card.' });
+    const out = turnTriggers(t.state(), t.bot, newBook());
+    expect(out).to.have.length(1);
+    expect(out[0]).to.match(/Arena.*→ draw\(because: "B\d+", count: 1\)/);
   });
 });
 
@@ -393,7 +535,9 @@ function driverFor(t: ReturnType<typeof botTable>, provider: Provider, extra: Pa
       t.listeners.push(fn);
       return () => t.listeners.splice(t.listeners.indexOf(fn), 1);
     },
-    act: (bot, a) => t.act(bot, a),
+    act: (bot, a, play) => t.act(bot, a, play),
+    lastPlay: () => t.engine.lastPlay(),
+    takeBack: t.takeBack,
     provider: () => provider,
     reactions: () => 'sometimes',
     findToken: async () => null,
@@ -441,14 +585,16 @@ describe('AI players: the driver', () => {
     await settle();
     expect(p.calls).to.have.length(LIMITS.turnSteps);
     expect(t.state().turn.active).to.equal(t.host);
-    // one that says nothing at all
+    // one that says nothing at all: told once about its land, then passed for
     const quiet = fakeProvider(() => ({ text: 'hmm', toolCalls: [], stop: 'end' }));
     d.stop();
     const d2 = driverFor(t, quiet).d;
     d2.start();
     t.act(t.host, { type: 'passTurn' });
     await settle();
-    expect(quiet.calls).to.have.length(1);
+    expect(quiet.calls).to.have.length(2);
+    const nudge = quiet.calls[1].at(-1)!;
+    expect(nudge.role === 'user' && nudge.text).to.match(/Not yet: you can still play your land/);
     expect(t.state().turn.active).to.equal(t.host);
     d2.stop();
   });
@@ -494,6 +640,66 @@ describe('AI players: the driver', () => {
     d.stop();
   });
 
+  /** The bot attacks with a creature on its turn; `respond` runs on each look at the board while it waits. */
+  async function attackRun(respond: (t: ReturnType<typeof botTable>, look: number, bear: string) => void) {
+    const t = botTable();
+    while (t.state().turn.active === t.bot) t.engine.apply(t.host, { type: 'passTurn' });
+    const bear = put(t, t.bot, 'Bear', 'Creature — Bear', { power: '2', toughness: '2' });
+    const p = fakeProvider((n) => (n === 1 ? call('attack', { attackers: ['Bear'], player: 'P1' }) : call('pass_turn')));
+    let looks = 0;
+    const { d, errors } = driverFor(t, p, {
+      sleep: async (ms) => {
+        if (ms === LIMITS.combatPollMs) respond(t, ++looks, bear);
+      },
+    });
+    d.start();
+    t.act(t.host, { type: 'passTurn' });
+    await settle();
+    expect(errors).to.deep.equal([]);
+    const reply = p.calls[1].at(-1)!;
+    return { t, p, d, looks: () => looks, reply: reply.role === 'tool' ? reply.results[0].content : '' };
+  }
+
+  it('waits for the defender after an attack and reports the result', async () => {
+    const r = await attackRun((t, look, bear) => {
+      if (look === 3) t.act(t.host, { type: 'life', player: t.host, delta: -2 });
+      if (look === 4) t.act(t.bot, { type: 'move', cards: [bear], to: { zone: 'graveyard' } }); // a token: gone for good
+      if (look === 5) t.act(t.host, { type: 'chat', text: 'done' });
+    });
+    expect(r.looks()).to.equal(5);
+    expect(r.reply).to.match(/Alice went from 40 to 38 life; you lost Bear \(2\/2\)/);
+    expect(r.reply).to.match(/Alice: "done"/);
+    expect(r.reply).to.match(/you already attacked this turn/);
+    // and it remembers next turn
+    r.t.act(r.t.host, { type: 'passTurn' });
+    await settle();
+    const intro = r.p.calls.at(-1)![0];
+    expect(intro.role === 'user' && intro.text).to.match(/Last time:.*Alice went from 40 to 38/);
+    r.d.stop();
+  });
+
+  it('takes a quiet spell after the damage as settled', async () => {
+    const r = await attackRun((t, look) => {
+      if (look === 2) t.act(t.host, { type: 'life', player: t.host, delta: -2 });
+    });
+    expect(r.looks()).to.equal(2 + LIMITS.combatQuietPolls);
+    expect(r.reply).to.match(/40 to 38 life; all your attackers survived/);
+    r.d.stop();
+  });
+
+  it('gives up waiting, and reports a late answer on its next turn', async () => {
+    const r = await attackRun(() => {});
+    expect(r.looks()).to.equal(LIMITS.combatWaitPolls);
+    expect(r.reply).to.match(/hasn't answered yet/);
+    r.t.act(r.t.host, { type: 'life', player: r.t.host, delta: -2 });
+    r.t.act(r.t.host, { type: 'passTurn' });
+    await settle();
+    const intros = r.p.calls.map((c) => c[0]).filter((m) => m.role === 'user' && /Your last attack/.test(m.text));
+    expect(intros.length).to.be.greaterThan(0);
+    expect(intros[0].role === 'user' && intros[0].text).to.match(/40 to 38 life/);
+    r.d.stop();
+  });
+
   it('does nothing while paused, and plays mulligans without a model', async () => {
     const t = botTable({ start: false });
     let paused = true;
@@ -525,3 +731,842 @@ describe('AI players: the driver', () => {
   });
 });
 
+// ---- guided play: code makes the standard plays, the model answers questions ----
+
+const sorcery = (name: string, manaCost: string, oracleText: string, typeLine = 'Sorcery') =>
+  def(name.replace(/\W/g, ''), name, typeLine, { faces: [{ name, typeLine, manaCost, oracleText }] });
+const beast = (name: string, manaCost: string, power: string, toughness: string, oracleText = '') =>
+  def(name.replace(/\W/g, ''), name, 'Creature — Beast', { faces: [{ name, typeLine: 'Creature — Beast', manaCost, power, toughness, oracleText }] });
+
+/** The bot's turn (main 1) with exactly these cards in hand and `lands` untapped Forests out. */
+function guidedTable(hand: CardDef[], lands: number, opts: { basics?: CardDef[] } = {}) {
+  const forest = def('forest', 'Forest', 'Basic Land — Forest');
+  const defs = [forest, ...new Map([...hand, ...(opts.basics ?? [])].map((d) => [d.id, d])).values()];
+  const qty = (d: CardDef) => (d === forest ? 40 : 4);
+  const t = botTable({ botDeck: { name: 'g', defs, entries: defs.map((d) => ({ defId: d.id, qty: qty(d), section: 'main' as const })) } });
+  botsTurn(t);
+  const s = () => t.state();
+  const take = (d: CardDef, not: string[]) => Object.values(s().cards).find((c) => c.owner === t.bot && c.defId === d.id && !not.includes(c.id))!.id;
+  t.engine.apply(t.bot, { type: 'move', cards: [...s().players[t.bot].zones.hand], to: { zone: 'library' } });
+  const used: string[] = [];
+  for (const d of hand) {
+    const id = take(d, used);
+    used.push(id);
+    t.engine.apply(t.bot, { type: 'move', cards: [id], to: { zone: 'hand' } });
+  }
+  const out = opts.basics ?? Array.from({ length: lands }, () => forest);
+  for (const d of out) {
+    const id = take(d, used);
+    used.push(id);
+    t.engine.apply(t.bot, { type: 'move', cards: [id], to: { zone: 'battlefield', controller: t.bot } });
+  }
+  const mine = () => s().battlefield.map((id) => s().cards[id]).filter((c) => c.controller === t.bot);
+  return { ...t, forest, names: () => mine().map((c) => s().defs[c.defId].name), mine };
+}
+
+/** A guided provider that answers from a script and records each request. */
+function guidedProvider(answer: (prompt: string, opts: AskOptions | undefined, n: number) => Completion | string) {
+  const asked: string[] = [];
+  const p: Provider = {
+    label: 'Fake',
+    local: true,
+    guided: true,
+    async complete(_sys, messages, _tools, _signal, opts) {
+      const m = messages[0];
+      asked.push(m.role === 'user' ? m.text : '');
+      const a = answer(asked.at(-1)!, opts, asked.length);
+      return typeof a === 'string' ? { text: a, toolCalls: [], stop: 'end' } : a;
+    },
+  };
+  return { p, asked };
+}
+
+const chats = (t: { state: () => ReturnType<ReturnType<typeof botTable>['state']>; bot: PlayerId }) =>
+  t.state().log.filter((e) => e.kind === 'chat' && e.actor === t.bot).map((e) => e.text);
+
+describe('AI players: standard plays in code', () => {
+  it('sorts cards by what they are for', () => {
+    expect(roleOf(beast('Bear', '{1}{G}', '2', '2'))).to.equal('develop');
+    expect(roleOf(sorcery('Swords', '{W}', 'Exile target creature.', 'Instant'))).to.equal('removal');
+    expect(roleOf(sorcery('Bolt', '{R}', 'Bolt deals 3 damage to any target.', 'Instant'))).to.equal('removal');
+    expect(roleOf(sorcery('Wrath', '{2}{W}{W}', 'Destroy all creatures.'))).to.equal('wipe');
+    expect(roleOf(sorcery('Counterspell', '{U}{U}', 'Counter target spell.', 'Instant'))).to.equal('hold');
+    expect(roleOf(sorcery('Growth', '{G}', 'Target creature gets +3/+3 until end of turn.', 'Instant'))).to.equal('hold');
+    expect(roleOf(sorcery('Fireball', '{X}{R}', 'Deals X damage to any target.'))).to.equal('hold');
+    expect(roleOf(sorcery('Regrowth', '{1}{G}', 'Return target card from your graveyard to your hand.'))).to.equal('develop');
+  });
+
+  it('knows when a line of text is fully covered by tool calls', () => {
+    const yes = [
+      'When this creature enters, draw a card.',
+      'You may draw two cards.',
+      'Create a 1/1 white Spirit creature token with flying.',
+      'Search your library for a basic land card, put that card onto the battlefield tapped, then shuffle.',
+      'When this creature enters, you gain 4 life.',
+    ];
+    const no = ['Draw two cards, then discard two cards.', 'When this creature enters, if you control a Forest, draw a card.', 'Draw X cards.', 'Create a 0/1 Plant creature token for each land you control.', 'Target player draws two cards.'];
+    for (const l of yes) expect(fullyCovered(l), l).to.equal(true);
+    for (const l of no) expect(fullyCovered(l), l).to.equal(false);
+    expect(forEach(no[3])).to.include({ what: 'land', other: false });
+    expect(recursion('Return target creature card from your graveyard to the battlefield.')).to.deep.equal({ type: 'creature', to: 'battlefield' });
+  });
+
+  it("doesn't take a trigger about later arrivals for the card's own", () => {
+    const t = botTable();
+    const id = put(t, t.bot, 'Warden', 'Creature — Elf', { oracleText: 'Whenever another creature enters, you gain 1 life.' });
+    const c = t.state().cards[id];
+    expect(playText(t.state().defs[c.defId], c, false)).to.deep.equal([]);
+  });
+
+  it('picks the land that lets it cast something now, and a tapland when nothing is lost', () => {
+    const plains = def('plains', 'Plains', 'Basic Land — Plains');
+    const gate = def('gate', 'Gate', 'Land', { faces: [{ name: 'Gate', typeLine: 'Land', oracleText: 'This land enters tapped.\n{T}: Add {G} or {W}.' }] });
+    const knight = beast('Knight', '{1}{W}', '2', '2');
+    const nameOf = (t: ReturnType<typeof guidedTable>) => t.state().defs[pickLand(t.state(), t.bot, newTurnMemo())!.defId].name;
+    const forest = def('forest', 'Forest', 'Basic Land — Forest');
+    expect(nameOf(guidedTable([forest, gate, plains, knight], 1))).to.equal('Plains');
+    expect(nameOf(guidedTable([forest, gate, plains, beast('Titan', '{6}{G}', '9', '9')], 1))).to.equal('Gate');
+  });
+
+  it('lists whole ways to spend the mana, best first, and never one that wastes a castable spell', () => {
+    const t = guidedTable([beast('Two', '{1}{G}', '2', '2'), beast('Three', '{2}{G}', '3', '3'), beast('Four', '{3}{G}', '4', '4')], 5);
+    const lines = spellLines(t.state(), t.bot, newTurnMemo()).map((l) => l.cards.map((c) => t.state().defs[c.defId].name).sort().join('+'));
+    expect(lines[0]).to.equal('Three+Two');
+    expect(lines).to.not.include('Two').and.not.include('Three');
+    expect(closeLines(spellLines(t.state(), t.bot, newTurnMemo())).length).to.equal(2); // Four uses 4 of 5
+  });
+
+  it('only targets what a removal spell can hit and is worth it', () => {
+    const t = botTable();
+    put(t, t.host, 'Rat', 'Creature — Rat', { power: '1', toughness: '1' });
+    expect(targetsFor(t.state(), t.bot, 'Exile target creature.')).to.deep.equal([]);
+    const ogre = put(t, t.host, 'Ogre', 'Creature — Ogre', { power: '4', toughness: '3' });
+    const dragon = put(t, t.host, 'Dragon', 'Creature — Dragon', { power: '5', toughness: '5', oracleText: 'Flying' });
+    put(t, t.host, 'Slippery', 'Creature — Snake', { power: '9', toughness: '9', oracleText: 'Hexproof' });
+    put(t, t.bot, 'Mine', 'Creature — Giant', { power: '8', toughness: '8' });
+    const ids = (text: string) => targetsFor(t.state(), t.bot, text).map((x) => ('card' in x ? x.card.id : x.player));
+    expect(ids('Exile target creature.')).to.deep.equal([dragon, ogre]);
+    expect(ids('Bolt deals 3 damage to any target.')).to.deep.equal([ogre]);
+    expect(ids('Destroy target artifact.')).to.deep.equal([]);
+    t.act(t.host, { type: 'life', player: t.host, delta: -37 });
+    expect(ids('Bolt deals 3 damage to any target.')).to.deep.equal([t.host]); // finishes them
+  });
+
+  it('goes all in for lethal, and keeps blockers home when it could die', () => {
+    const t = botTable();
+    botsTurn(t);
+    const mk = (who: PlayerId, n: string, p: number, tough: number, text = '') => put(t, who, n, 'Creature — T', { power: `${p}`, toughness: `${tough}`, oracleText: text });
+    const a = mk(t.bot, 'A', 3, 3);
+    const b = mk(t.bot, 'B', 4, 4, 'Vigilance');
+    mk(t.host, 'Wall', 0, 8);
+    const go = () => attackChoices(t.state(), t.bot, newTurnMemo());
+    expect(go()[0]).to.include({ target: t.host, lethal: false });
+    expect(go()[0].attackers.map((c) => c.id)).to.have.members([a, b]);
+    t.act(t.host, { type: 'life', player: t.host, delta: -37 }); // at 3: one blocked, the other kills
+    expect(go()[0].lethal).to.equal(true);
+    t.act(t.host, { type: 'life', player: t.host, delta: 37 });
+    const big = mk(t.host, 'Big', 5, 1);
+    t.act(t.host, { type: 'tap', cards: [big], tapped: true });
+    t.act(t.host, { type: 'life', player: t.bot, delta: -36 });
+    expect(go()[0].attackers.map((c) => c.id)).to.deep.equal([b]);
+  });
+
+  it('reads what happened to its cards from chat, but not questions or its own kills', () => {
+    const cards = [{ id: 'a', name: 'Grizzly Bears (2/2)' }, { id: 'b', name: 'Serra Angel (4/4)' }];
+    const f = (text: string) => cardFates(text, cards).map((x) => `${x.id}:${x.to}`);
+    expect(f('Grizzly Bears dies, done')).to.deep.equal(['a:graveyard']);
+    expect(f('I block and kill the angel')).to.deep.equal(['b:graveyard']);
+    expect(f('your Angel is exiled')).to.deep.equal(['b:exile']);
+    expect(f('bounce Serra Angel')).to.deep.equal(['b:hand']);
+    expect(f('did your Angel die?')).to.deep.equal([]);
+    expect(f("the bears don't die")).to.deep.equal([]);
+    expect(f('Serra Angel kills my giant')).to.deep.equal([]);
+    expect(f('done, I took 6')).to.deep.equal([]);
+  });
+
+  it('uses spare mana only on abilities it can carry out in full', () => {
+    const t = botTable();
+    botsTurn(t);
+    put(t, t.bot, 'Tower', 'Artifact', { oracleText: '{T}: Draw a card.' });
+    put(t, t.bot, 'Odd', 'Artifact', { oracleText: '{T}: Draw a card, then discard a card.' });
+    put(t, t.bot, 'Rock', 'Artifact', { oracleText: '{T}: Add {C}.' });
+    expect(spareAbilities(t.state(), t.bot, newTurnMemo()).map((a) => t.state().defs[a.card.defId].name)).to.deep.equal(['Tower']);
+  });
+});
+
+describe('AI players: guided turns', () => {
+  const run = async (t: ReturnType<typeof guidedTable>, provider: Provider | string, extra: Partial<DriverDeps> = {}) => {
+    const { d, errors } = driverFor(t, null as never, { provider: () => provider, ...extra });
+    d.start();
+    await settle();
+    d.stop();
+    expect(t.state().turn.active).to.equal(t.host); // always finishes its turn
+    return errors;
+  };
+
+  it('plays an obvious turn without asking the model anything', async () => {
+    const t = guidedTable([def('forest', 'Forest', 'Basic Land — Forest'), beast('Seer', '{1}{G}', '2', '2', 'When this creature enters, draw a card.')], 1);
+    const { p, asked } = guidedProvider(() => '{"pick":1}');
+    expect(await run(t, p)).to.deep.equal([]);
+    expect(asked).to.deep.equal([]);
+    expect(t.names().sort()).to.deep.equal(['Forest', 'Forest', 'Seer']);
+    expect(t.state().players[t.bot].zones.hand).to.have.length(1);
+  });
+
+  it('asks a short question when there is a choice, and plays the answer', async () => {
+    const hand = [beast('Ox', '{2}{G}', '3', '3'), beast('Elk', '{2}{G}', '3', '2')];
+    const t = guidedTable(hand, 3);
+    const { p, asked } = guidedProvider(() => '{"pick": 2}');
+    await run(t, p);
+    expect(asked).to.have.length(1);
+    expect(asked[0]).to.match(/1\. Ox 3\/3 — 3 mana\n2\. Elk 3\/2 — 3 mana/);
+    expect(asked[0].length).to.be.lessThan(500);
+    expect(t.names()).to.include('Elk').and.not.include('Ox');
+  });
+
+  it('makes the standard play when the answer is nonsense, the server is down, or there is no model', async () => {
+    const hand = [beast('Ox', '{2}{G}', '3', '3'), beast('Elk', '{2}{G}', '3', '2')];
+    const down = () => {
+      throw new ProviderError("Couldn't reach it.");
+    };
+    for (const [provider, errors] of [
+      [guidedProvider(() => 'I like turtles').p, 0],
+      [guidedProvider(() => '{"pick": 9}').p, 0],
+      [guidedProvider(down).p, 1],
+      ['No model set up.', 1],
+    ] as const) {
+      const t = guidedTable(hand, 3);
+      expect(await run(t, provider)).to.have.length(errors);
+      expect(t.names()).to.include('Ox');
+    }
+  });
+
+  it('pays for two spells without stranding a colour', async () => {
+    const plains = def('plains', 'Plains', 'Basic Land — Plains');
+    const forest = def('forest', 'Forest', 'Basic Land — Forest');
+    const t = guidedTable([beast('Monk', '{1}{W}', '2', '1'), beast('Elf', '{1}{G}', '1', '1')], 0, { basics: [forest, plains, plains, plains] });
+    await run(t, 'none');
+    expect(t.names()).to.include.members(['Monk', 'Elf']);
+  });
+
+  it('holds removal with no target, and otherwise names one in chat', async () => {
+    const swords = sorcery('Swords', '{G}', 'Exile target creature.', 'Instant');
+    const t = guidedTable([swords], 1);
+    await run(t, 'none');
+    expect(t.state().players[t.bot].zones.hand).to.have.length(1);
+    const t2 = guidedTable([swords], 1);
+    put(t2, t2.host, 'Ogre', 'Creature — Ogre', { power: '4', toughness: '4' });
+    await run(t2, 'none');
+    expect(chats(t2).join()).to.match(/Swords on Alice's Ogre: Exile target creature\. Alice, please do that/);
+    // the model may say no
+    const t3 = guidedTable([swords], 1);
+    put(t3, t3.host, 'Ogre', 'Creature — Ogre', { power: '4', toughness: '4' });
+    await run(t3, guidedProvider(() => '{"pick":2}').p);
+    expect(t3.state().players[t3.bot].zones.hand).to.have.length(1);
+  });
+
+  it('hands text it cannot read to the model, with few tools, and says so if nothing came of it', async () => {
+    const loot = sorcery('Looting', '{G}', 'Draw two cards, then discard two cards.');
+    const t = guidedTable([loot], 1);
+    const { p } = guidedProvider((prompt, _o, n) => {
+      expect(prompt).to.include('Draw two cards, then discard two cards.');
+      return n === 1 ? call('draw', { because: 'Looting', count: 2 }) : call('done');
+    });
+    const steps: string[] = [];
+    await run(t, p, { trace: (_b, l) => steps.push(l) });
+    expect(steps.join('\n')).to.match(/draw\(.*You drew: .*;/);
+    const t2 = guidedTable([loot], 1);
+    await run(t2, 'none');
+    expect(chats(t2).join()).to.match(/Looting: "Draw two cards.*If I should have, the host can/);
+  });
+
+  it('wipes the board when behind, moving its own creatures too', async () => {
+    const t = guidedTable([sorcery('Wrath', '{G}', 'Destroy all creatures.')], 1);
+    const pet = put(t, t.bot, 'Pet', 'Creature — Cat', { power: '1', toughness: '1' });
+    put(t, t.host, 'Titan', 'Creature — Giant', { power: '6', toughness: '6' });
+    await run(t, 'none');
+    expect(t.state().cards[pet]?.zone).to.not.equal('battlefield');
+    expect(chats(t).join()).to.match(/Everyone, please move yours/);
+  });
+
+  it('puts loyalty on a planeswalker and uses one ability a turn', async () => {
+    const pw = def('garruk', 'Garruk', 'Legendary Planeswalker — Garruk', {
+      faces: [{ name: 'Garruk', typeLine: 'Legendary Planeswalker — Garruk', manaCost: '{G}', loyalty: '3', oracleText: '+1: Draw a card.\n−2: You gain 5 life.\n−7: You win.' }],
+    });
+    const t = guidedTable([pw], 1);
+    const { p, asked } = guidedProvider(() => '{"pick":1}');
+    await run(t, p);
+    expect(asked[0]).to.match(/1\. \+1: Draw a card\.\n2\. -2: You gain 5 life/).and.not.include('You win');
+    expect(asked).to.have.length(1);
+    expect(t.mine().find((c) => c.defId === 'garruk')!.counters.loyalty).to.equal(4);
+  });
+
+  it('moves attackers the defender says died', async () => {
+    const t = guidedTable([], 0);
+    const bear = put(t, t.bot, 'Bear', 'Creature — Bear', { power: '2', toughness: '2' });
+    let said = false;
+    await run(t, 'none', {
+      sleep: async (ms) => {
+        if (ms !== LIMITS.combatPollMs || said) return;
+        said = true;
+        t.act(t.host, { type: 'chat', text: 'I block, Bear dies. done' });
+      },
+    });
+    expect(said).to.equal(true);
+    expect(t.state().cards[bear]?.zone).to.not.equal('battlefield');
+  });
+
+  it('offers a choice of who to attack when there are several opponents', () => {
+    const t = botTable({ start: false });
+    t.engine.apply(t.host, { type: 'addBot', name: 'Tom', via: 'x' });
+    const tom = t.state().order[2];
+    t.engine.apply(tom, { type: 'setDeck', deck: deck('t', 'Tom Bears') });
+    t.engine.apply(t.host, { type: 'start' });
+    for (const id of t.state().order) t.engine.apply(id, { type: 'keep' });
+    botsTurn(t);
+    put(t, t.bot, 'Bear', 'Creature — Bear', { power: '2', toughness: '2' });
+    t.act(t.host, { type: 'life', player: tom, delta: -10 });
+    expect(attackChoices(t.state(), t.bot, newTurnMemo()).map((x) => x.target)).to.deep.equal([tom, t.host]); // lowest life first
+  });
+
+  it("doesn't ask who to attack when there is only one opponent", async () => {
+    const t = guidedTable([], 0);
+    put(t, t.bot, 'Bear', 'Creature — Bear', { power: '2', toughness: '2' });
+    const { p, asked } = guidedProvider(() => '{"pick":1}');
+    await run(t, p);
+    expect(asked).to.deep.equal([]);
+    expect(chats(t).join()).to.match(/I attack Alice with Bear/);
+  });
+});
+
+describe('AI players: guided responses and chat', () => {
+  it("answers on others' turns only when something is worth it", async () => {
+    const swords = sorcery('Swords', '{G}', 'Exile target creature.', 'Instant');
+    const t = guidedTable([swords], 1);
+    t.act(t.host, { type: 'passTurn' });
+    const { p, asked } = guidedProvider(() => '{"pick":1}');
+    const { d } = driverFor(t, p);
+    d.start();
+    const next = async () => {
+      t.act(t.host, t.state().turn.step === 'draw' ? { type: 'draw', n: 1 } : { type: 'nextStep' });
+      await settle();
+    };
+    while (t.state().turn.step !== 'combat') await next();
+    expect(asked).to.deep.equal([]); // nothing to hit
+    put(t, t.host, 'Ogre', 'Creature — Ogre', { power: '4', toughness: '4' });
+    while (t.state().turn.step !== 'end') await next();
+    expect(asked).to.have.length(1);
+    expect(chats(t).join()).to.match(/Swords on Alice's Ogre/);
+    d.stop();
+  });
+
+  it('chats back without ever sending its hand, and does what it is told happened to its cards', async () => {
+    const t = guidedTable([beast('Secret Beast', '{8}{G}', '9', '9')], 0);
+    const bear = put(t, t.bot, 'Bear', 'Creature — Bear', { power: '2', toughness: '2' });
+    t.act(t.host, { type: 'passTurn' });
+    const { p, asked } = guidedProvider(() => '"Well met!"\nmore');
+    const { d } = driverFor(t, p);
+    d.start();
+    t.act(t.host, { type: 'chat', text: 'hi Grimble' });
+    await settle();
+    expect(chats(t).at(-1)).to.equal('Well met!');
+    expect(asked.join()).to.not.include('Secret Beast');
+    t.act(t.host, { type: 'chat', text: 'Grimble, your Bear dies' });
+    await settle();
+    expect(asked).to.have.length(1); // no model needed
+    expect(t.state().cards[bear]?.zone).to.not.equal('battlefield');
+    expect(chats(t).at(-1)).to.match(/^OK: Bear to my graveyard/);
+    d.stop();
+  });
+});
+
+describe('AI players: local model requests', () => {
+  const real = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = real;
+  });
+  const reply = (content: string) => new Response(JSON.stringify({ choices: [{ message: { content }, finish_reason: 'stop' }] }));
+
+  it('turns thinking off, caps the reply, and sends the schema', async () => {
+    let body: Record<string, any> = {};
+    globalThis.fetch = (async (_u: string, init: RequestInit) => ((body = JSON.parse(init.body as string)), reply('<think>hm</think>{"pick":1}'))) as typeof fetch;
+    const res = await openAiCompatProvider().complete('s', [{ role: 'user', text: 'q' }], [], undefined, { schema: { type: 'object' }, maxTokens: 40 });
+    expect(res.text).to.equal('{"pick":1}');
+    expect(body).to.include({ reasoning_effort: 'none', max_tokens: 40 });
+    expect(body.response_format.json_schema.schema).to.deep.equal({ type: 'object' });
+    expect(body).to.not.have.property('tools');
+  });
+
+  it('drops fields an older server refuses, and remembers', async () => {
+    const seen: string[][] = [];
+    globalThis.fetch = (async (_u: string, init: RequestInit) => {
+      const b = JSON.parse(init.body as string);
+      seen.push(['reasoning_effort', 'response_format'].filter((k) => k in b));
+      return 'reasoning_effort' in b ? new Response('unknown field', { status: 400 }) : reply('ok');
+    }) as typeof fetch;
+    const p = openAiCompatProvider();
+    const ask = () => p.complete('s', [{ role: 'user', text: 'q' }], [], undefined, { schema: {} });
+    expect((await ask()).text).to.equal('ok');
+    await ask();
+    expect(seen).to.deep.equal([['reasoning_effort', 'response_format'], ['response_format'], ['response_format']]);
+  });
+});
+
+// ---- blocking ----
+
+describe('AI players: blocks', () => {
+  const mk = (t: ReturnType<typeof botTable>, who: PlayerId, name: string, pt: string, text = '') => {
+    const [power, toughness] = pt.split('/');
+    return put(t, who, name, 'Creature — Test', { power, toughness, oracleText: text });
+  };
+  const names = (t: ReturnType<typeof botTable>, ids: string[]) => ids.map((id) => t.state().defs[t.state().cards[id].defId].name);
+
+  it('works out fights with the combat keywords', () => {
+    const t = botTable();
+    let n = 0;
+    const run = (a: [string, string?], ...bs: [string, string?][]) => {
+      const A = mk(t, t.host, `A${++n}`, a[0], a[1]);
+      const B = bs.map((b) => mk(t, t.bot, `B${++n}`, b[0], b[1]));
+      const o = fight(t.state(), [t.state().cards[A]], bs.length ? [{ attacker: A, blockers: B }] : []);
+      return `${o.damage} dmg, mine ${o.mine.length}, theirs ${o.theirs.length}, gain ${o.gain}/${o.theirGain}`;
+    };
+    expect(run(['3/3'])).to.equal('3 dmg, mine 0, theirs 0, gain 0/0');
+    expect(run(['3/3', 'Double strike'])).to.equal('6 dmg, mine 0, theirs 0, gain 0/0');
+    expect(run(['3/3'], ['3/3'])).to.equal('0 dmg, mine 1, theirs 1, gain 0/0');
+    expect(run(['3/3', 'First strike'], ['3/3'])).to.equal('0 dmg, mine 1, theirs 0, gain 0/0');
+    expect(run(['5/5', 'Trample'], ['1/2'])).to.equal('3 dmg, mine 1, theirs 0, gain 0/0');
+    expect(run(['5/5', 'Trample, deathtouch'], ['1/4'])).to.equal('4 dmg, mine 1, theirs 0, gain 0/0');
+    expect(run(['6/6'], ['1/1', 'Deathtouch'])).to.equal('0 dmg, mine 1, theirs 1, gain 0/0');
+    expect(run(['6/6', 'Indestructible'], ['1/1', 'Deathtouch, lifelink'])).to.equal('0 dmg, mine 1, theirs 0, gain 1/0');
+    expect(run(['4/4', 'Lifelink'], ['0/8'])).to.equal('0 dmg, mine 0, theirs 0, gain 0/4');
+    expect(run(['4/4'], ['2/2'], ['2/2'])).to.equal('0 dmg, mine 2, theirs 1, gain 0/0');
+    // blocked, then the blocker left: still no damage
+    const lone = mk(t, t.host, 'Lone', '4/4');
+    expect(fight(t.state(), [t.state().cards[lone]], [{ attacker: lone, blockers: [] }]).damage).to.equal(0);
+  });
+
+  const plans = (t: ReturnType<typeof botTable>, ids: string[]) => blockPlans(t.state(), t.bot, ids.map((id) => t.state().cards[id]));
+  const show = (t: ReturnType<typeof botTable>, blocks: Block[]) => blocks.map((b) => `${names(t, b.blockers).join('+')}>${names(t, [b.attacker])}`).sort().join(' ');
+
+  it('takes good blocks and leaves bad ones', () => {
+    const t = botTable();
+    mk(t, t.bot, 'Wall', '0/6');
+    mk(t, t.bot, 'Ogre', '4/4');
+    mk(t, t.bot, 'Elf', '1/1');
+    const bear = mk(t, t.host, 'Bear', '2/2');
+    const giant = mk(t, t.host, 'Giant', '5/5');
+    const p = plans(t, [bear, giant]);
+    expect(show(t, p.at(-1)!.blocks)).to.equal('Ogre>Bear Wall>Giant'); // costs nothing
+  });
+
+  it('offers a trade first, and a free alternative', () => {
+    const t = botTable();
+    mk(t, t.bot, 'Mine', '3/3');
+    const p = plans(t, [mk(t, t.host, 'Theirs', '3/3')]);
+    expect(p.map((x) => show(t, x.blocks))).to.deep.equal(['Mine>Theirs', '']);
+  });
+
+  it("respects flying, menace, can't be blocked, tapped creatures and earlier blocks", () => {
+    const t = botTable();
+    const a = mk(t, t.bot, 'Ox', '3/6');
+    const first = (id: string, used?: Set<string>) => show(t, blockPlans(t.state(), t.bot, [t.state().cards[id]], used)[0].blocks);
+    expect(first(mk(t, t.host, 'Bird', '1/1', 'Flying'))).to.equal('');
+    expect(first(mk(t, t.host, 'Ghost', '1/1', "This creature can't be blocked."))).to.equal('');
+    const goblins = mk(t, t.host, 'Goblins', '2/2', 'Menace');
+    expect(first(goblins)).to.equal('');
+    const rat = mk(t, t.host, 'Rat', '1/1');
+    expect(first(rat)).to.equal('Ox>Rat');
+    expect(first(rat, new Set([a]))).to.equal('');
+    mk(t, t.bot, 'Spider', '1/6', 'Reach');
+    expect(first(goblins)).to.include('+');
+    t.act(t.bot, { type: 'tap', cards: [a], tapped: true });
+    expect(first(rat)).to.equal('Spider>Rat');
+  });
+
+  it('chump-blocks only when it would die, with its cheapest creature on the biggest hit', () => {
+    const t = botTable();
+    mk(t, t.bot, 'Elf', '1/1');
+    mk(t, t.bot, 'Prize', '4/4', 'Flying');
+    const dragon = mk(t, t.host, 'Dragon', '7/7');
+    const bear = mk(t, t.host, 'Bear', '2/5');
+    expect(show(t, plans(t, [dragon, bear])[0].blocks)).to.not.include('>Dragon');
+    t.act(t.host, { type: 'life', player: t.bot, delta: -34 }); // at 6
+    const p = plans(t, [dragon, bear]);
+    for (const x of p) {
+      expect(show(t, x.blocks)).to.include('Elf>Dragon');
+      expect(wouldDie(t.state(), t.bot, x.outcome)).to.equal(false);
+    }
+  });
+
+  it("counts commander damage from the owner's commander", () => {
+    const lead = def('lead', 'Leader', 'Legendary Creature — Test', { faces: [{ name: 'Leader', typeLine: 'Legendary Creature — Test', power: '7', toughness: '7' }] });
+    const base = deck('h', 'Secret Tech');
+    const t = botTable({ hostDeck: { ...base, defs: [...base.defs, lead], entries: [...base.entries, { defId: 'lead', qty: 1, section: 'commander' }] } });
+    const id = t.state().players[t.host].zones.command[0];
+    t.act(t.host, { type: 'move', cards: [id], to: { zone: 'battlefield', controller: t.host } });
+    const o = fight(t.state(), [t.state().cards[id]], []);
+    expect(o).to.deep.include({ damage: 0, cmd: { [t.host]: 7 } });
+    t.act(t.host, { type: 'cmdDamage', player: t.bot, source: t.host, delta: 14 });
+    expect(wouldDie(t.state(), t.bot, o)).to.equal(true); // 21, though its life is 26
+  });
+
+  it('reads an attack declared in chat', () => {
+    const t = botTable();
+    const bear = mk(t, t.host, 'Grizzly Bear', '2/2');
+    const giant = mk(t, t.host, 'Hill Giant', '3/3');
+    const said = (text: string) => declaredInChat(t.state(), t.host, text)?.map((c) => c.id) ?? null;
+    expect(said('attack Grimble with Grizzly Bear')).to.deep.equal([bear]);
+    expect(said("I'm attacking you with the bear and the giant")).to.have.members([bear, giant]);
+    expect(said('swing with everything')).to.have.members([bear, giant]);
+    expect(said('attack Grimble')).to.deep.equal([]); // with what?
+    t.act(t.host, { type: 'tap', cards: [giant], tapped: true });
+    expect(said('attack Grimble')).to.deep.equal([giant]);
+    for (const no of ['Grimble why did you attack me', 'should I attack Grimble?', "don't attack Grimble", 'nice attack Grimble', 'hi Grimble']) {
+      expect(said(no), no).to.equal(null);
+    }
+  });
+});
+
+describe('AI players: answering an attack', () => {
+  /** The person's turn; the bot's driver runs with this provider (none by default). */
+  function underAttack(provider: Provider | string = 'none', onPoll: (n: number) => void = () => {}) {
+    const t = guidedTable([], 0);
+    t.act(t.host, { type: 'passTurn' });
+    t.act(t.host, { type: 'draw', n: 1 });
+    let polls = 0;
+    const { d } = driverFor(t, null as never, {
+      provider: () => provider,
+      sleep: async (ms) => {
+        if (ms === LIMITS.combatPollMs) onPoll(++polls);
+      },
+    });
+    const mk = (who: PlayerId, name: string, pt: string, text = '') =>
+      put(t, who, name, 'Creature — Test', { power: pt.split('/')[0], toughness: pt.split('/')[1], oracleText: text });
+    return { t, d, mk, polls: () => polls, life: () => t.state().players[t.bot].life, there: (id: string) => t.state().cards[id]?.zone === 'battlefield' };
+  }
+
+  it('blocks, waits a moment for tricks, then takes its damage and loses its creature', async () => {
+    const { p } = guidedProvider(() => '{"pick":1}');
+    const u = underAttack(p);
+    const ogre = u.mk(u.t.bot, 'Ogre', '3/3');
+    const bear = u.mk(u.t.host, 'Bear', '3/3');
+    const bird = u.mk(u.t.host, 'Bird', '2/2', 'Flying');
+    u.d.start();
+    expect(u.t.act(u.t.host, { type: 'attack', cards: [bear, bird], player: u.t.bot })).to.equal(null);
+    await settle();
+    expect(u.polls()).to.equal(LIMITS.tricksQuietPolls);
+    const said = chats(u.t);
+    expect(said[0]).to.match(/I block Bear with Ogre\. That's 2 damage to me/);
+    expect(said[1]).to.match(/I take 2\. I lose Ogre\. Alice: Your Bear dies\./);
+    expect(u.life()).to.equal(38);
+    expect(u.there(ogre)).to.equal(false);
+    expect(u.there(bear)).to.equal(true); // hands off: Alice moves her own
+    u.d.stop();
+  });
+
+  it('holds damage after "wait", and uses the board as it is after the tricks', async () => {
+    let u!: ReturnType<typeof underAttack>;
+    let bear = '';
+    u = underAttack('none', (n) => {
+      if (n === 1) u.t.act(u.t.host, { type: 'chat', text: 'wait' });
+      if (n === 30) u.t.act(u.t.host, { type: 'counter', cards: [bear], kind: '+3/+3', delta: 1 });
+      if (n === 40) u.t.act(u.t.host, { type: 'chat', text: 'done' });
+    });
+    const wall = u.mk(u.t.bot, 'Wall', '2/4');
+    bear = u.mk(u.t.host, 'Bear', '2/2');
+    u.d.start();
+    u.t.act(u.t.host, { type: 'attack', cards: [bear], player: u.t.bot });
+    await settle();
+    await settle();
+    expect(u.polls()).to.equal(40);
+    expect(u.there(wall)).to.equal(false); // the pumped 5/5 killed it
+    expect(chats(u.t).at(-1)).to.equal('I lose Wall.');
+    expect(u.life()).to.equal(40);
+    u.d.stop();
+  });
+
+  it('does nothing when the attack is undone, but not for some other undo', async () => {
+    for (const other of [false, true]) {
+      let u!: ReturnType<typeof underAttack>;
+      let bear = '';
+      u = underAttack('none', (n) => {
+        if (n !== 2) return;
+        if (other) u.t.act(u.t.host, { type: 'counter', cards: [bear], kind: '+1/+1', delta: 1 });
+        u.t.act(u.t.host, { type: 'undo' });
+      });
+      bear = u.mk(u.t.host, 'Bear', '2/2');
+      u.d.start();
+      u.t.act(u.t.host, { type: 'attack', cards: [bear], player: u.t.bot });
+      await settle();
+      expect(u.life()).to.equal(other ? 38 : 40);
+      expect(u.t.state().cards[bear].tapped).to.equal(other);
+      u.d.stop();
+    }
+  });
+
+  it('still takes the damage when the attacker passes the turn at once', async () => {
+    const u = underAttack();
+    const bear = u.mk(u.t.host, 'Bear', '2/2');
+    u.d.start();
+    u.t.act(u.t.host, { type: 'attack', cards: [bear], player: u.t.bot });
+    u.t.act(u.t.host, { type: 'passTurn' });
+    await settle();
+    expect(u.life()).to.equal(38);
+    u.d.stop();
+  });
+
+  it('asks the model only when there is a real choice', async () => {
+    const { p, asked } = guidedProvider(() => '{"pick":2}');
+    const u = underAttack(p);
+    const mine = u.mk(u.t.bot, 'Mine', '3/3');
+    const theirs = u.mk(u.t.host, 'Theirs', '3/3');
+    u.d.start();
+    u.t.act(u.t.host, { type: 'attack', cards: [theirs], player: u.t.bot });
+    await settle();
+    expect(asked).to.have.length(1);
+    expect(asked[0]).to.match(/1\. Mine 3\/3 blocks Theirs 3\/3; you take 0, you lose Mine, they lose Theirs\n2\. No blocks; you take 3/);
+    expect(u.there(mine)).to.equal(true);
+    expect(u.life()).to.equal(37);
+    u.d.stop();
+  });
+
+  it('answers an attack typed in chat, and asks when it names nothing', async () => {
+    const u = underAttack();
+    u.mk(u.t.host, 'Bear', '2/2');
+    u.d.start();
+    u.t.act(u.t.host, { type: 'chat', text: 'attack Grimble' });
+    await settle();
+    expect(chats(u.t).at(-1)).to.match(/Attack me with what\?/);
+    u.t.act(u.t.host, { type: 'chat', text: 'attack with Bear' }); // the only opponent, so no name needed
+    await settle();
+    expect(u.life()).to.equal(38);
+    u.d.stop();
+  });
+
+  it('blocks another AI player, which then buries its own dead', async () => {
+    const t = botTable({ start: false });
+    t.engine.apply(t.host, { type: 'addBot', name: 'Tom', via: 'x' });
+    const tom = t.state().order[2];
+    t.engine.apply(tom, { type: 'setDeck', deck: deck('t', 'Tom Bears') });
+    t.engine.apply(t.host, { type: 'start' });
+    for (const id of t.state().order) t.engine.apply(id, { type: 'keep' });
+    botsTurn(t);
+    const mk = (who: PlayerId, name: string, pt: string) => put(t, who, name, 'Creature — Test', { power: pt.split('/')[0], toughness: pt.split('/')[1] });
+    const boar = mk(t.bot, 'Boar', '3/3');
+    const ogre = mk(tom, 'Ogre', '3/3');
+    mk(t.host, 'Wall', '0/9');
+    mk(t.host, 'Wall', '0/9'); // more blockers than Tom, who also has less life
+    t.act(t.host, { type: 'life', player: tom, delta: -10 });
+    const { d } = driverFor(t, null as never, { provider: () => 'none' });
+    d.start();
+    await settle();
+    d.stop();
+    expect(t.state().log.some((e) => /Grimble attacks Tom with Boar/.test(e.text))).to.equal(true);
+    expect([boar, ogre].map((id) => t.state().cards[id]?.zone)).to.not.include('battlefield');
+  });
+});
+
+describe('AI players: taking back a play', () => {
+  const forest = def('forest', 'Forest', 'Basic Land — Forest');
+  const inHand = (t: ReturnType<typeof guidedTable>) => t.state().players[t.bot].zones.hand.map((id) => t.state().defs[t.state().cards[id].defId].name).sort();
+  const start = async (t: ReturnType<typeof guidedTable>, provider: Provider | string = 'none', extra: Partial<DriverDeps> = {}) => {
+    const { d } = driverFor(t, null as never, { provider: () => provider, ...extra });
+    d.start();
+    await settle();
+    return d;
+  };
+
+  it('undoes the whole play, and the bot carries on without making it again', async () => {
+    const t = guidedTable([forest, beast('Seer', '{1}{G}', '2', '2', 'When this creature enters, draw a card.'), beast('Cub', '{G}', '1', '1')], 1);
+    const library = t.state().players[t.bot].zones.library.length;
+    const d = await start(t);
+    // it has passed already: still the last thing that happened
+    expect(t.state().turn.active).to.equal(t.host);
+    expect(t.names()).to.include('Seer');
+    expect(d.lastPlay()).to.deep.equal({ bot: t.bot, what: 'Seer' });
+    expect(d.takeBack()).to.equal(null);
+    await settle();
+    // the land stays, Seer's card draw and mana are undone, and Cub is cast instead
+    expect(t.names().sort()).to.deep.equal(['Cub', 'Forest', 'Forest']);
+    expect(inHand(t)).to.deep.equal(['Seer']);
+    expect(t.state().players[t.bot].zones.library).to.have.length(library);
+    expect(t.mine().filter((c) => c.tapped)).to.have.length(1);
+    expect(t.state().turn.active).to.equal(t.host); // and it finished its turn
+    expect(t.state().log.some((e) => e.text === "Alice takes back Grimble's last play: Seer")).to.equal(true);
+    d.stop();
+  });
+
+  it('goes back further when pressed again, and remembers every play that was taken back', async () => {
+    const t = guidedTable([forest, beast('Seer', '{1}{G}', '2', '2'), beast('Cub', '{G}', '1', '1')], 1);
+    const d = await start(t);
+    d.takeBack();
+    await settle();
+    expect(d.lastPlay()!.what).to.equal('Cub');
+    d.takeBack();
+    await settle();
+    expect(t.names()).to.deep.equal(['Forest', 'Forest']);
+    expect(d.lastPlay()!.what).to.equal('Forest');
+    d.takeBack();
+    await settle();
+    // without the second land only Cub could be cast, and that was taken back
+    expect(t.names()).to.deep.equal(['Forest']);
+    expect(inHand(t)).to.deep.equal(['Cub', 'Forest', 'Seer']);
+    expect(d.lastPlay()).to.equal(null);
+    expect(d.takeBack()).to.be.a('string');
+    d.stop();
+  });
+
+  it('may make the play again on a later turn', async () => {
+    const t = guidedTable([beast('Cub', '{G}', '1', '1')], 1);
+    const d = await start(t);
+    d.takeBack();
+    await settle();
+    expect(t.names()).to.deep.equal(['Forest']);
+    t.act(t.host, { type: 'passTurn' });
+    await settle();
+    expect(t.names()).to.include('Cub');
+    d.stop();
+  });
+
+  it('is over once a person acts, but talking does not count', async () => {
+    const t = guidedTable([beast('Cub', '{G}', '1', '1')], 1);
+    const d = await start(t);
+    t.act(t.host, { type: 'chat', text: 'hm' });
+    expect(d.lastPlay()).to.not.equal(null);
+    t.act(t.host, { type: 'life', player: t.host, delta: -1 });
+    expect(d.lastPlay()).to.equal(null);
+    expect(d.takeBack()).to.be.a('string');
+    expect(t.names()).to.include('Cub');
+    d.stop();
+  });
+
+  it('calls off an attack while it waits for blocks', async () => {
+    const t = guidedTable([], 0);
+    const bear = put(t, t.bot, 'Bear', 'Creature — Bear', { power: '2', toughness: '2' });
+    let d!: BotDriver;
+    let polls = 0;
+    ({ d } = driverFor(t, null as never, {
+      provider: () => 'none',
+      sleep: async (ms) => {
+        if (ms === LIMITS.combatPollMs && ++polls === 3) d.takeBack();
+      },
+    }));
+    d.start();
+    await settle();
+    expect(polls).to.be.lessThan(6); // stopped waiting, and didn't attack again
+    expect(t.state().cards[bear].tapped).to.equal(false);
+    expect(t.state().turn.active).to.equal(t.host);
+    expect(chats(t).filter((x) => /I attack/.test(x))).to.have.length(1);
+    d.stop();
+  });
+
+  it('stops a play that is still going on, and ignores what the model answers afterwards', async () => {
+    const t = guidedTable([beast('Cub', '{G}', '1', '1', 'When this creature enters, ponder the orb.')], 1);
+    let answer!: () => void;
+    let asked = 0;
+    const slow: Provider = {
+      label: 'Fake',
+      local: true,
+      guided: true,
+      complete: () => new Promise((done) => {
+        asked++;
+        answer = () => done({ text: '', toolCalls: [{ id: '1', name: 'change_life', input: { player: 'P2', amount: 5 } }], stop: 'tool' });
+      }),
+    };
+    const d = await start(t, slow);
+    expect(asked).to.equal(1);
+    expect(d.takeBack()).to.equal(null);
+    answer();
+    await settle();
+    expect(t.state().players[t.bot].life).to.equal(40);
+    expect(t.names()).to.deep.equal(['Forest']);
+    expect(t.state().turn.active).to.equal(t.host);
+    d.stop();
+  });
+
+  it("doesn't repeat a start-of-turn ability it already used", async () => {
+    const t = guidedTable([beast('Cub', '{G}', '1', '1')], 1);
+    put(t, t.bot, 'Font', 'Enchantment', { oracleText: 'At the beginning of your upkeep, you gain 1 life.' });
+    const d = await start(t);
+    expect(t.state().players[t.bot].life).to.equal(41);
+    d.takeBack();
+    await settle();
+    expect(t.state().players[t.bot].life).to.equal(41);
+    d.takeBack(); // now the ability itself
+    await settle();
+    expect(t.state().players[t.bot].life).to.equal(40);
+    expect(t.names()).to.have.members(['Forest', 'Font']);
+    d.stop();
+  });
+
+  it('takes back its side of an attack on it', async () => {
+    const t = guidedTable([], 0);
+    t.act(t.host, { type: 'passTurn' });
+    t.act(t.host, { type: 'draw', n: 1 });
+    const bear = put(t, t.host, 'Bear', 'Creature — Bear', { power: '2', toughness: '2' });
+    const d = await start(t);
+    t.act(t.host, { type: 'attack', cards: [bear], player: t.bot });
+    await settle();
+    expect(t.state().players[t.bot].life).to.equal(38);
+    expect(d.lastPlay()!.what).to.equal("its side of Alice's attack");
+    d.takeBack();
+    await settle();
+    expect(t.state().players[t.bot].life).to.equal(40); // the table sorts it out by hand
+    expect(t.state().cards[bear].tapped).to.equal(true); // the person's attack stands
+    d.stop();
+  });
+
+  it('takes back one AI player\'s blocks against another, and the attacker plays on', async () => {
+    const t = botTable({ start: false });
+    t.engine.apply(t.host, { type: 'addBot', name: 'Tom', via: 'x' });
+    const tom = t.state().order[2];
+    t.engine.apply(tom, { type: 'setDeck', deck: deck('t', 'Tom Bears') });
+    t.engine.apply(t.host, { type: 'start' });
+    for (const id of t.state().order) t.engine.apply(id, { type: 'keep' });
+    botsTurn(t);
+    t.act(t.host, { type: 'life', player: tom, delta: -10 }); // so Tom is attacked
+    put(t, t.bot, 'Bear', 'Creature — Bear', { power: '2', toughness: '2' });
+    let paused = false;
+    const { d } = driverFor(t, null as never, {
+      provider: () => 'none',
+      paused: () => paused,
+      // stop the moment Tom has taken its damage
+      sleep: async () => void (paused ||= t.state().players[tom].life === 28),
+    });
+    d.start();
+    await settle();
+    expect(t.state().players[tom].life).to.equal(28);
+    while (d.lastPlay() && d.lastPlay()!.bot !== tom) d.takeBack();
+    expect(d.lastPlay()).to.deep.equal({ bot: tom, what: "its side of Grimble's attack" });
+    d.takeBack();
+    await settle();
+    expect(t.state().players[tom].life).to.equal(30);
+    expect(t.state().turn.active).to.equal(t.bot); // paused: nothing moves yet
+    paused = false;
+    d.poke();
+    await settle();
+    expect(t.state().turn.active).to.not.equal(t.bot);
+    expect(t.state().log.filter((e) => e.attack && e.actor === t.bot)).to.have.length(1);
+    d.stop();
+  });
+
+  it('works for a model that plays through the tools', async () => {
+    const t = guidedTable([forest], 0);
+    const results: string[] = [];
+    const p = fakeProvider((_, msgs) => {
+      const last = msgs.at(-1)!;
+      if (last.role === 'tool') results.push(last.results[0].content);
+      return msgs.length === 1 ? call('play_card', { card: 'Forest' }) : call('pass_turn');
+    });
+    const { d } = driverFor(t, p);
+    d.start();
+    await settle();
+    expect(d.lastPlay()!.what).to.equal('Forest');
+    d.takeBack();
+    await settle();
+    expect(t.names()).to.deep.equal([]);
+    expect(results.at(-1)).to.match(/Refused: the host took Forest back/);
+    expect(t.state().turn.active).to.equal(t.host);
+    d.stop();
+  });
+});

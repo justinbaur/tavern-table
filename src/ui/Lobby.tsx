@@ -8,6 +8,7 @@ import { dispatch, useStore } from '../store';
 import { DeckManager, deckSummary } from './DeckManager';
 import { AddBotButton, BotDeckPicker, BotNotice } from './BotUi';
 import { NetDot, NetLabel } from './NetDot';
+import logo from '../assets/logo.webp';
 
 export function Home() {
   const prefs = loadPrefs();
@@ -25,8 +26,13 @@ export function Home() {
   return (
     <div className="home">
       <header className="home-hero">
-        <h1>Tavern Table</h1>
-        <p>A peer-to-peer Magic: The Gathering table for 1–4 players, right in the browser.</p>
+        <div className="lantern">
+          <img src={logo} alt="" width={176} height={176} />
+        </div>
+        <div>
+          <h1>Tavern Table</h1>
+          <p>A peer-to-peer Magic: The Gathering table for 1–4 players, right in the browser.</p>
+        </div>
       </header>
       <div className="home-grid">
         <section className="panel">
@@ -137,7 +143,8 @@ export function Room() {
   return (
     <div className="room">
       <header className="room-head">
-        <div>
+        <img className="room-logo" src={logo} alt="Tavern Table" width={92} height={92} />
+        <div className="room-code-block">
           <span className="muted">Room code</span>
           <button
             className="code-big"

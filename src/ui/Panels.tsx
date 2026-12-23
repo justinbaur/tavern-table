@@ -325,6 +325,7 @@ export function PlanarPanel() {
 const SHORTCUTS: [string, string][] = [
   ['Hover a card +', ''],
   ['T', 'Tap / untap (or click the card)'],
+  ['A', 'Attack a player (select several creatures first; taps them and tells the table)'],
   ['Q', 'Tilt 45° as summoning sick (click or T straightens it)'],
   ['F', 'Turn face down / up'],
   ['X', 'Transform'],
@@ -358,6 +359,9 @@ const SHORTCUTS: [string, string][] = [
   ['Shift+click card', 'Add to selection'],
   ['Alt+drop on library', 'Put on the bottom'],
   ['Right-click', 'Card, pile and battlefield menus'],
+  ['AI players (host only)', ''],
+  ['Right-click its cards', 'Fix a mistake: tap, move, counters… (its library and mat work too)'],
+  ["↶ …'s play", 'In the top bar: take back its last play, until someone else acts'],
 ];
 
 export function HelpOverlay() {

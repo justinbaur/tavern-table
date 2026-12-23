@@ -16,12 +16,22 @@ export interface Completion {
   stop: 'tool' | 'end' | 'refusal' | 'max';
 }
 
+/** Limits for one request. Providers may ignore them. */
+export interface AskOptions {
+  /** JSON Schema the reply must match. */
+  schema?: Record<string, unknown>;
+  maxTokens?: number;
+  temperature?: number;
+}
+
 export interface Provider {
   /** Shown to players in the privacy notice, e.g. "Anthropic (Claude API)". */
   label: string;
   /** True when the model runs on the host's own computer. */
   local: boolean;
-  complete(system: string, messages: ChatMsg[], tools: ToolDef[], signal?: AbortSignal): Promise<Completion>;
+  /** Code plays the turn and asks this model only the open questions (guided.ts), instead of the model playing with tools. */
+  guided?: boolean;
+  complete(system: string, messages: ChatMsg[], tools: ToolDef[], signal?: AbortSignal, opts?: AskOptions): Promise<Completion>;
 }
 
 /** A readable failure for the host (bad key, server not running…). */

@@ -64,6 +64,8 @@ export function resolve(s: GameState, a: Action, actor: PlayerId | null, rng: Rn
       const die = s.dice && Object.hasOwn(s.dice, a.die) ? s.dice[a.die] : undefined;
       return die ? { ...a, value: 1 + Math.floor(rng() * die.sides) } : a;
     }
+    case 'correct':
+      return { ...a, action: resolve(s, a.action, a.player, rng) };
     default:
       return a;
   }

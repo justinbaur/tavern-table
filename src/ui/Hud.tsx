@@ -7,13 +7,14 @@ import { MAX_DICE, MAX_HAND, STEP_LABELS, turnSteps, type CardId } from '../game
 import { largeImage } from '../deck/scryfall';
 import { isOut } from '../game/status';
 import { safeImage } from '../game/validate';
-import { dispatch, useStore, type MenuItem } from '../store';
+import { dispatch, lastBotPlay, takeBackBotPlay, useStore, type MenuItem } from '../store';
 import { CardBack, CardFace } from './CardFace';
 import { beginCardPointer, useDrag } from './drag';
 import { cardMenu, showMenu } from './menus';
 import { askNumber, canSee, cardOps, libraryOps, turnOps } from './ops';
 
 const DICE = [4, 6, 8, 10, 12, 20];
+import logoMark from '../assets/logo-mark.webp';
 import { NetDot, NetLabel } from './NetDot';
 import { findTerm, ruleLabel } from '../rules/glossary';
 import { hoverCard, useClearHoverOnUnmount } from './PlayerArea';
@@ -95,7 +96,10 @@ export function TopBar() {
 
   return (
     <header className="topbar">
-      <div className="brand">Tavern Table</div>
+      <div className="brand">
+        <img src={logoMark} alt="" width={28} height={28} />
+        <span>Tavern Table</span>
+      </div>
       <button className={`room-code status-${status}`} onClick={copy} title={statusMsg ?? `Connection: ${status} — click to copy code`}>
         <span className="status-dot" />
         {copied ? 'Copied!' : code}
@@ -161,6 +165,7 @@ export function TopBar() {
           <button onClick={() => dispatch({ type: 'undo' })} title="Undo your last action (Ctrl+Z)">
             ↶ Undo
           </button>
+          <TakeBackButton />
           <button
             className={tokensOpen ? 'on' : ''}
             onClick={() => set({ tokenPanel: tokensOpen ? null : me ? { controller: me } : null })}
@@ -182,6 +187,19 @@ export function TopBar() {
         ☰
       </button>
     </header>
+  );
+}
+
+/** Host only: undo an AI player's last play, while it's still the last thing that happened. */
+function TakeBackButton() {
+  // the play follows from the game's history, which changes along with `game`
+  const who = useStore((s) => (s.game ? s.game.players[lastBotPlay()?.bot ?? '']?.name : undefined));
+  const what = useStore(() => lastBotPlay()?.what);
+  if (!who || !what) return null;
+  return (
+    <button onClick={takeBackBotPlay} title={`Take back ${who}'s last play: ${what}`}>
+      ↶ {who}'s play
+    </button>
   );
 }
 

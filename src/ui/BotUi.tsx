@@ -75,8 +75,9 @@ export function BotSettingsSection() {
             <input value={s.localModel} onChange={(e) => update({ localModel: e.target.value })} placeholder={DEFAULT_LOCAL_MODEL} />
           </label>
           <p className="muted small">
-            Any OpenAI-compatible server whose model supports tool calls. Ollama must be told to accept this site:{' '}
-            <code>OLLAMA_ORIGINS={location.origin} ollama serve</code>
+            Any OpenAI-compatible server. The game makes the standard plays itself and asks the model only when there's a real
+            choice, so a small, fast model works well. If the server is off, the AI player still plays. Ollama must be told to
+            accept this site: <code>OLLAMA_ORIGINS={location.origin} ollama serve</code>
           </p>
         </>
       )}
@@ -88,7 +89,7 @@ export function BotSettingsSection() {
           <option value="often">Often (every main, combat and end step)</option>
         </select>
       </label>
-      <p className="muted small">AI players only consider responding when they have open mana and an instant, flash card or ability.</p>
+      <p className="muted small">AI players only respond when they have open mana and something worth casting.</p>
       <div className="bot-test">
         <button className="small" disabled={test.busy} onClick={runTest}>
           Test connection
@@ -111,7 +112,7 @@ export function AddBotButton() {
     const err = addBot(name, decks[Math.floor(Math.random() * decks.length)]?.deck ?? null);
     if (err) useStore.getState().toast(err);
     const p = makeProvider(loadBotSettings());
-    if (typeof p === 'string') useStore.getState().toast(`${p} Until then the AI player just passes.`, 'info');
+    if (typeof p === 'string') useStore.getState().toast(`${p} Until then the AI player makes only standard plays.`, 'info');
   };
   return (
     <button className="small add-bot" disabled={full} onClick={add} title={full ? 'The table is full' : 'Seat an AI player run from your browser'}>
@@ -150,10 +151,12 @@ export function BotNotice({ compact = false }: { compact?: boolean }) {
   // a string, so the selector's result is stable between renders
   const botKey = useStore((s) => (s.game ? s.game.order.filter((id) => s.game!.players[id]?.bot).join(',') : ''));
   const game = useStore((s) => s.game);
+  const me = useStore((s) => s.me);
   const bots = botKey ? botKey.split(',') : [];
   const [hidden, setHidden] = useState(false);
   if (!game || !bots.length || hidden) return null;
   const host = game.players[game.hostId]?.name ?? 'the host';
+  const mine = me === game.hostId;
   const vias = [...new Set(bots.map((id) => game.players[id].botVia || 'an AI model'))];
   const local = vias.every((v) => v === "the host's computer");
   return (
@@ -163,6 +166,8 @@ export function BotNotice({ compact = false }: { compact?: boolean }) {
         {local
           ? "The model runs on the host's computer; nothing leaves it."
           : `What it can see of the game, and the table chat, is sent to ${vias.filter((v) => v !== "the host's computer").join(' and ')}.`}
+        {compact && ' To attack it, right-click your creatures and pick Attack (or press A).'}
+        {compact && (mine ? ' If it gets something wrong, right-click its cards to fix them.' : ` If it gets something wrong, ask ${host} to fix it.`)}
       </span>
       {compact && (
         <button className="link small" onClick={() => setHidden(true)} title="Hide">

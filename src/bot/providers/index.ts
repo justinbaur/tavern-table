@@ -6,7 +6,7 @@ import { anthropicProvider, DEFAULT_CLAUDE_MODEL } from './anthropic';
 import { DEFAULT_LOCAL_MODEL, DEFAULT_LOCAL_URL, openAiCompatProvider } from './openaiCompat';
 import type { Provider } from './types';
 
-export type { ChatMsg, Completion, Provider } from './types';
+export type { AskOptions, ChatMsg, Completion, Provider } from './types';
 export { ProviderError } from './types';
 
 export type ReactionLevel = 'off' | 'sometimes' | 'often';

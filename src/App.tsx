@@ -11,6 +11,7 @@ import { Glossary } from './ui/Glossary';
 import { TableFlipBanner, TableFlipWatcher, TurnSoundWatcher } from './ui/TableFlip';
 import { useHotkeys } from './ui/hotkeys';
 import { BotNotice } from './ui/BotUi';
+import logo from './assets/logo.webp';
 
 export function App() {
   const role = useStore((s) => s.role);
@@ -42,7 +43,9 @@ function Connecting({ status, message }: { status: string; message: string | nul
   const outage = useOutageSeconds();
   return (
     <div className="connecting">
-      <div className="spinner" />
+      <div className="lantern waiting">
+        <img src={logo} alt="" width={148} height={148} />
+      </div>
       <p>{message ?? (status === 'reconnecting' ? 'Reconnecting…' : 'Connecting to the table…')}</p>
       {outage !== null && outage >= 5 && <p className="muted small">Still trying… {formatOutage(outage)}</p>}
       <button onClick={leave}>Cancel</button>

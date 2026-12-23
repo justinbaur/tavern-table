@@ -37,6 +37,8 @@ export type Action =
   | { type: 'shuffle'; order?: CardId[] }
   | { type: 'tap'; cards: CardId[]; tapped: boolean }
   | { type: 'untapAll' }
+  /** Declare an attack on a player: taps the attackers (not vigilant ones) and logs who attacks whom. */
+  | { type: 'attack'; cards: CardId[]; player: PlayerId }
   | { type: 'sick'; cards: CardId[]; sick: boolean }
   /** Add (on) or remove an ability marker on battlefield cards. */
   | { type: 'ability'; cards: CardId[]; ability: string; on: boolean }
@@ -86,10 +88,20 @@ export type Action =
   | { type: 'removeDie'; die: DieId }
   /** (╯°□°)╯︵ ┻━┻ — an animation for everyone and a log line; the board is untouched. */
   | { type: 'flipTable' }
+  /**
+   * Host only: put an AI player's mistake right by doing something on its board
+   * for it. Only `CORRECTIONS`, and only to cards everyone can see.
+   */
+  | { type: 'correct'; player: PlayerId; action: Action }
   // ---- host-only meta (never reaches the reducer) ----
   | { type: 'undo' };
 
 export type ActionType = Action['type'];
+
+/** What the host may do on an AI player's board with `correct`. Nothing that shows hidden cards. */
+export const CORRECTIONS: ReadonlySet<string> = new Set<ActionType>([
+  'move', 'tap', 'untapAll', 'transform', 'counter', 'ability', 'clearAbilities', 'sick', 'createToken', 'cloneCard', 'tidy', 'draw', 'mill', 'shuffle',
+]);
 
 /** Envelope broadcast by the host. `actor` and `t` are set by the host. */
 export interface ActionEnvelope {

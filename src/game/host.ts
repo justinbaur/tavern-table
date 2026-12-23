@@ -14,6 +14,8 @@ export type HostResult = { kind: 'action'; env: ActionEnvelope } | { kind: 'snap
 interface HistoryEntry {
   actor: PlayerId | null;
   prev: GameState;
+  /** Which of an AI player's plays this belongs to (tapping, casting and the card's effects are one play). */
+  play?: string;
 }
 
 export class HostEngine {
@@ -33,7 +35,7 @@ export class HostEngine {
    * `raw` is untrusted (it may come straight off the network); it is
    * validated and rebuilt before anything reads it.
    */
-  apply(actor: PlayerId | null, raw: unknown): HostResult {
+  apply(actor: PlayerId | null, raw: unknown, play?: string): HostResult {
     const intent = validateIntent(raw, actor);
     if (intent.type === 'undo') return this.undo(actor);
     const action = resolve(this.state, intent, actor, this.rng);
@@ -41,7 +43,7 @@ export class HostEngine {
     const prev = this.state;
     this.state = reduce(prev, env);
     if (prev.phase !== 'lobby' && !NOT_UNDOABLE.has(intent.type)) {
-      this.history.push({ actor, prev });
+      this.history.push({ actor, prev, play });
       if (this.history.length > HISTORY_LIMIT) this.history.shift();
     }
     return { kind: 'action', env };
@@ -60,7 +62,40 @@ export class HostEngine {
     this.state = {
       ...top.prev,
       seq,
-      log: [...this.state.log, { seq, t: this.now(), actor, text: `${who} undid their last action`, kind: 'system' }],
+      log: [...this.state.log, { seq, t: this.now(), actor, text: `${who} undid their last action`, kind: 'system', undoes: top.prev.seq + 1 }],
+    };
+    return { kind: 'snapshot', state: this.state };
+  }
+
+  /** Where an AI player's last play starts in the history, if nobody else has acted since. */
+  private lastPlayStart(): number {
+    const h = this.history;
+    let i = h.length - 1;
+    // what a bot does between plays (its draw, next step, passing) goes back with the play before it
+    while (i >= 0 && h[i].play === undefined && h[i].actor && this.state.players[h[i].actor!]?.bot) i--;
+    if (i < 0 || h[i].play === undefined) return -1;
+    while (i > 0 && h[i - 1].play === h[i].play) i--;
+    return i;
+  }
+
+  /** The AI play `takeBack` would undo, or null. */
+  lastPlay(): string | null {
+    return this.history[this.lastPlayStart()]?.play ?? null;
+  }
+
+  /** Go back to before an AI player's last play. Like undo, the log keeps everything. */
+  takeBack(what: string): HostResult {
+    const i = this.lastPlayStart();
+    if (i < 0) throw new ActionError('There is no AI play to take back');
+    const { prev, actor } = this.history[i];
+    this.history.length = i;
+    const seq = this.state.seq + 1;
+    const name = (id: PlayerId | null) => (id && this.state.players[id]?.name) || 'Someone';
+    const text = `${name(this.state.hostId)} takes back ${name(actor)}'s last play: ${what}`;
+    this.state = {
+      ...prev,
+      seq,
+      log: [...this.state.log, { seq, t: this.now(), actor: this.state.hostId, text, kind: 'system', undoes: prev.seq + 1 }],
     };
     return { kind: 'snapshot', state: this.state };
   }

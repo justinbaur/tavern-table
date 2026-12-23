@@ -5,11 +5,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { fetchCard, searchCards } from '../deck/scryfall';
 import type { CardDef, PlayerId } from '../game/types';
-import { dispatch, useStore } from '../store';
+import { useStore } from '../store';
 import { CardImage } from './CardFace';
 import { tableDropPoint } from './drag';
 import { beginDieDrag, dieOps } from './BoardDice';
 import { Die } from './Dice';
+import { dispatchFor } from './ops';
 import { BOARD_DIE_SIDES } from '../game/types';
 
 const DRAG_THRESHOLD = 5;
@@ -36,6 +37,7 @@ export function TokenPanel() {
   const [count, setCount] = useState(1);
   const [error, setError] = useState<string | null>(null);
   const [ghost, setGhost] = useState<Ghost | null>(null);
+  const me = useStore((s) => s.me);
   const controller = panel?.controller ?? null;
   const myColor = useStore((s) => (s.me ? s.game?.players[s.me]?.color : undefined) ?? '#e0a33a');
 
@@ -96,7 +98,7 @@ export function TokenPanel() {
     try {
       const def = await resolveDef(src);
       if (!def) return;
-      dispatch({ type: 'createToken', def: { ...def, isToken: true }, controller: at?.controller ?? controller, count, x: at?.x, y: at?.y });
+      dispatchFor(controller, { type: 'createToken', def: { ...def, isToken: true }, controller, count, x: at?.x, y: at?.y });
     } finally {
       setBusy(false);
     }
@@ -126,7 +128,7 @@ export function TokenPanel() {
       const at = tableDropPoint(ev.clientX, ev.clientY);
       if (!at) return;
       // tokens only go on your own battlefield
-      if (at.controller !== controller) toast('Tokens can only go on your own battlefield');
+      if (at.controller !== controller) toast(controller === useStore.getState().me ? 'Tokens can only go on your own battlefield' : `Tokens go on ${game.players[controller]?.name}'s battlefield`);
       else void create(src, at);
     };
     window.addEventListener('pointermove', move);
@@ -160,7 +162,9 @@ export function TokenPanel() {
           <input type="number" min={1} max={20} value={count} onChange={(e) => setCount(Math.min(20, Math.max(1, Number(e.target.value) || 1)))} />
         </label>
       </div>
-      <p className="muted small">Click to create, or drag onto your battlefield.</p>
+      <p className="muted small">
+        {controller === me ? 'Click to create, or drag onto your battlefield.' : `🔧 Fixing ${game.players[controller]?.name}'s board: tokens you create here are theirs.`}
+      </p>
       <div className="token-panel-body">
         <section>
           <h5>Dice</h5>

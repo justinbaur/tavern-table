@@ -131,8 +131,16 @@ let bots: BotDriver | null = null;
  * Host only: run an action as one of this table's AI players. Returns null on
  * success or the reason it was refused (for the bot to read).
  */
-export function actAsBot(botId: PlayerId, action: Action): string | null {
-  return host ? host.runAs(botId, action) : 'Only the host can run AI players';
+export function actAsBot(botId: PlayerId, action: Action, play?: string): string | null {
+  return host ? host.runAs(botId, action, play) : 'Only the host can run AI players';
+}
+
+/** Host only: the AI play that can be taken back right now, if any. */
+export const lastBotPlay = () => bots?.lastPlay() ?? null;
+
+export function takeBackBotPlay() {
+  const err = bots?.takeBack();
+  if (err) useStore.getState().toast(err);
 }
 
 /** Where the configured model runs, for the notice every player sees. */
@@ -245,7 +253,9 @@ export const useStore = create<Store>((set, get) => {
       bots = new BotDriver({
         getState: () => get().game,
         subscribe: (fn) => useStore.subscribe((s, prev) => s.game !== prev.game && fn()),
-        act: (bot, action) => actAsBot(bot, action),
+        act: actAsBot,
+        lastPlay: () => host?.lastPlay() ?? null,
+        takeBack: (what) => host?.takeBack(what) ?? null,
         provider: () => makeProvider(loadBotSettings()),
         reactions: () => loadBotSettings().reactions,
         findToken: async (name) => {

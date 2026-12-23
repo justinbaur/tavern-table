@@ -157,10 +157,24 @@ export class NetHost {
    * a connection's actions always run as the seat it claimed. Returns an error
    * message instead of throwing, for the bot to read.
    */
-  runAs(botId: PlayerId, action: Action): string | null {
+  runAs(botId: PlayerId, action: Action, play?: string): string | null {
     if (!this.engine.state.players[botId]?.bot) return 'Not an AI player';
+    return this.attempt(() => this.engine.apply(botId, action, play));
+  }
+
+  /** The AI play that can still be taken back, or null. */
+  lastPlay(): string | null {
+    return this.engine.lastPlay();
+  }
+
+  /** Take back an AI player's last play. Returns null on success. */
+  takeBack(what: string): string | null {
+    return this.attempt(() => this.engine.takeBack(what));
+  }
+
+  private attempt(run: () => HostResult): string | null {
     try {
-      this.broadcast(this.engine.apply(botId, action));
+      this.broadcast(run());
       this.cb.onState(this.engine.state);
       return null;
     } catch (e) {
