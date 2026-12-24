@@ -4,11 +4,11 @@
 // and spell them out as tool calls. Anything we can't map is quoted, with a
 // reminder to tell the table when it affects other players.
 
-import type { CardDef, CardInstance, GameState, PlayerId } from '../game/types';
+import type { CardDef, CardFace, CardInstance, GameState, PlayerId } from '../game/types';
+import { numberOf, readCondition, readFilter, splitCondition, type Condition, type Filter } from './filter';
 import { frontFace, type HandleBook } from './view';
 
-const NUM: Record<string, number> = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, x: 1 };
-const num = (w: string) => NUM[w.toLowerCase()] ?? (Number(w) || 1);
+const num = (w: string) => numberOf(w) || 1;
 const COLORS = /\b(white|blue|black|red|green|colorless|colourless)\b/gi;
 
 /** The text that matters right after a play: a spell's whole text, a permanent's "enters" abilities. */
@@ -19,14 +19,28 @@ export function playText(def: CardDef, c: CardInstance, spell: boolean): string[
     .map((l) => l.replace(/\([^)]*\)/g, '').trim()) // drop reminder text
     .filter(Boolean);
   // "Whenever another creature enters…" is about later arrivals, not this one
-  return spell ? lines : lines.filter((l) => /^when(ever)?\b[^,]*\benters\b/i.test(l) && !/^whenever (another|an?|one or more)\b/i.test(l));
+  return spell ? lines.filter((l) => !/^when you cast this spell\b/i.test(l)) : lines.filter((l) => /^when(ever)?\b[^,]*\benters\b/i.test(l) && !/^whenever (another|an?|one or more)\b/i.test(l));
+}
+
+/** The line with the card's own name ("Elenda", "Kokusho") replaced by "this creature" (or "this permanent"). */
+export function bySelf(face: CardFace, line: string): string {
+  const names = [face.name, face.name.split(/,| the | of /)[0]].filter((n) => n.length > 2);
+  const self = `$1this ${/\bCreature\b/.test(face.typeLine) ? 'creature' : 'permanent'}`;
+  return names.reduce((l, n) => l.replace(new RegExp(`(^|[^\\p{L}])${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}])`, 'gu'), self), line);
 }
 
 /** One tool call a card's text asks for. */
 export interface EffectCall {
+  /** A tool (`tools.ts`), or one of guided play's own steps: discard, sacrifice, bounce, mill (`OWN_STEPS`). */
   name: string;
   input: Record<string, unknown>;
+  /** Which of its permanents or cards it's about ("each Elf you control", "sacrifice an artifact"). */
+  on?: Filter;
+  each?: boolean;
 }
+
+/** Steps a model has no tool for. */
+const OWN_STEPS = new Set(['discard', 'sacrifice', 'bounce', 'mill']);
 
 /** Stands in for a permanent the text leaves open ("target creature you control"). */
 export const ANY_OF_MINE = '<one of your permanents>';
@@ -52,66 +66,285 @@ function tokenName(desc: string): string {
   return pt && !/X/.test(pt[0]) ? `${name} ${pt[0]}` : name;
 }
 
-/** Where a "search your library" text puts the card. */
-export function searchDest(text: string): 'battlefield_tapped' | 'battlefield' | 'graveyard' | 'hand' {
+// ---- searching ----
+
+export type Place = 'hand' | 'graveyard' | 'battlefield' | 'battlefield_tapped' | 'top';
+
+/** "Search your library for up to two basic land cards, put one onto the battlefield tapped and the other into your hand, then shuffle." */
+export interface Search {
+  count: number;
+  what: Filter;
+  /** Without the word "card", as `search_library` takes it. */
+  find: string;
+  to: Place;
+  /** Where every card after the first goes, when that's somewhere else. */
+  then?: Place;
+  /** The line without the search. */
+  rest: string;
+}
+
+const THEM = '(?:it|them|that card|those cards|the card|both cards)';
+const PLACE = '(onto the battlefield(?: tapped)?|into your hand|into your graveyard)';
+const placeOf = (t: string): Place => (/tapped/i.test(t) ? 'battlefield_tapped' : /battlefield/i.test(t) ? 'battlefield' : /graveyard/i.test(t) ? 'graveyard' : 'hand');
+
+/** Read a line's search. Null when there is none, or it asks for something we can't check ("with the same name as…"). */
+export function searchOf(line: string): Search | null {
+  const m = /^(.*?)\b(?:you may )?search your library for (?:(up to|any number of) )?(?:(a|an|one|two|three|four|five|six|seven|ten|\d+) )?(.+)$/i.exec(line);
+  if (!m) return null;
+  const what = readFilter(m[4]);
+  if (!what?.card || !what.clear) return null;
+  const count = /^any/i.test(m[2] ?? '') ? 10 : num(m[3] ?? 'a');
+  let rest = what.rest;
+  let to: Place | undefined;
+  let then: Place | undefined;
+  const eat = (re: string) => {
+    const x = new RegExp(`^(?:,? and|,|\\.)? ?(?:then )?${re}`, 'i').exec(rest);
+    if (x) rest = rest.slice(x[0].length);
+    return x;
+  };
+  for (;;) {
+    if (eat(`reveal ${THEM}`)) continue;
+    const split = eat(`put one ${PLACE} and the other ${PLACE}`);
+    if (split) {
+      [to, then] = [placeOf(split[1]), placeOf(split[2])];
+      continue;
+    }
+    const put = eat(`put ${THEM} ${PLACE}(?: under your control)?`);
+    if (put) {
+      to = placeOf(put[1]);
+      continue;
+    }
+    if (eat(`shuffle(?: your library)? and put ${THEM} on top(?: of your library)?(?: in any order)?`)) {
+      to = 'top';
+      continue;
+    }
+    if (!eat('shuffle(?: your library)?')) break;
+  }
+  if (!to) return null;
+  const find = what.text.replace(/\bcards?\b/gi, '').replace(/\s+/g, ' ').trim() || 'card';
+  return { count, what, find, to, ...(then ? { then } : {}), rest: `${m[1]}${rest}`.trim() };
+}
+
+/** The card's search this call is about. */
+export function searchFor(text: string, find: string): Search | null {
+  const all = text.split('\n').flatMap((l) => searchOf(clean(l)) ?? []);
+  return all.find((x) => x.find.toLowerCase() === find.toLowerCase()) ?? all[0] ?? null;
+}
+
+/** Where a "search your library" text puts the card, when `searchOf` can't read it. */
+export function searchDest(text: string): Place {
   const t = text.slice(Math.max(0, text.search(/\bsearch(es)? (your|their) library\b/i)));
   if (/onto the battlefield tapped/i.test(t)) return 'battlefield_tapped';
   if (/onto the battlefield/i.test(t)) return 'battlefield';
   return /into your graveyard/i.test(t) ? 'graveyard' : 'hand';
 }
 
-/** Does it come in tapped? Models set `tapped` at random, so the card's text decides ("unless…" leaves it to them). */
-export function entersTapped(def: CardDef, asked: boolean): boolean {
-  const line = (def.faces[0]?.oracleText ?? '').split('\n').find((l) => /\benters( the battlefield)? tapped\b/i.test(l));
-  return !!line && (asked || !/\b(unless|if|may)\b/i.test(line));
+// ---- coming in ----
+
+const stripped = (l: string) => l.replace(/\([^)]*\)/g, '').trim();
+/** Is the line about the card itself: "This land enters…", "Minas Tirith enters…"? */
+const aboutSelf = (def: CardDef, l: string) => /^(as |if [^,]*, )?this \w+\b/i.test(l) || def.faces.some((f) => l.replace(/^As /, '').startsWith(f.name.split(/,/)[0]));
+
+/** How a card says it enters. */
+export interface Entry {
+  /** Always, never, or unless this holds. */
+  tapped: boolean | { unless: Condition };
+  /** Life it may pay to enter untapped. */
+  life?: number;
+  /** A card it may show from its hand to enter untapped. */
+  reveal?: Filter;
+  counters: { kind: string; n: number }[];
+  /** False when part of it can't be read. */
+  clear: boolean;
 }
 
-const TOKENS = /\bcreates? (a|an|one|two|three|four|five|six|seven|x|\d+) (tapped )?((?:\d+|X)\/(?:\d+|X) )?([^.]*?) tokens?\b/gi;
-const DRAW = /\bdraws? (a|an|one|two|three|four|five|x|\d+) cards?\b/i;
-const COUNTERS = /\bput (a|an|one|two|three|four|five|x|\d+) ([+-]\d+\/[+-]\d+|[a-z]+) counters? on ([^.]*)/i;
-const GAIN = /\byou gain (\d+|x|one|two|three|four|five) life\b/i;
-/** Its own life loss: "you lose 2 life", "you draw two cards and lose 2 life". */
-const LOSE = /\byou (?:draw[^.,]* and )?lose (\d+|x|one|two|three|four|five) life\b/i;
-/** Someone else is the one drawing. */
-const NOT_ME = /\b(its (controller|owner)|that (player|opponent)|(target|each|an) opponents?|they) (may )?draws?\b/i;
+export function entryOf(def: CardDef): Entry {
+  const out: Entry = { tapped: false, counters: [], clear: true };
+  for (const raw of (def.faces[0]?.oracleText ?? '').split('\n')) {
+    const l = stripped(raw);
+    if (/\benters?( the battlefield)? tapped\b/i.test(l) && !/^when/i.test(l) && aboutSelf(def, l)) {
+      const unless = /\btapped unless ([^.]*)/i.exec(l)?.[1];
+      const when = /^if ([^,]*), /i.exec(l)?.[1];
+      const pay = /\byou may pay (\d+) life\. If you don't,/i.exec(l)?.[1];
+      const show = /\byou may reveal an? ([^.]*?) from your hand\. If you don't,/i.exec(l)?.[1];
+      const cond = readCondition(unless ?? when ?? '');
+      out.tapped = true;
+      if (pay) out.life = Number(pay);
+      else if (show && readFilter(show)?.clear) out.reveal = readFilter(show)!;
+      else if (cond) out.tapped = { unless: unless ? cond : (s, me, id) => !cond(s, me, id) };
+      else if (unless || when || show) out.clear = false; // it comes in tapped, to be fair to the others
+    }
+    if (/\benters\b[^.]*\bwith\b[^.]*\bcounters? on it\b/i.test(l) && !/^when/i.test(l) && aboutSelf(def, l)) {
+      const c = /\bwith (a|an|\w+) ([+-]\d+\/[+-]\d+|[a-z]+) counters? on it\.?$/i.exec(l.split(/(?<=\.) /)[0]);
+      if (c && !/^if\b/i.test(l) && Number.isFinite(numberOf(c[1])) && !/^additional$/i.test(c[2])) out.counters.push({ kind: c[2], n: numberOf(c[1]) });
+      else out.clear = false;
+    }
+  }
+  return out;
+}
 
-/** "Target player draws two cards and loses 2 life": the bot points it at itself. */
-const forMe = (line: string) =>
-  line.replace(/\btarget player draws\b([^.]*)/i, (_, rest: string) => `you draw${rest.replace(/\bloses\b/i, 'lose').replace(/\bgains\b/i, 'gain')}`);
+// ---- costs ----
+
+/** One thing to pay with: mana isn't here, `mana.ts` does that. */
+export type Payment = EffectCall;
+
+/** "Sacrifice a creature", "Discard a card", "Pay 1 life". Null when it's something else. */
+export function readPayment(text: string): Payment | null {
+  const t = text.trim().replace(/\.$/, '');
+  const life = /^pay (\d+) life$/i.exec(t);
+  if (life) return { name: 'change_life', input: { player: 'me', amount: -Number(life[1]) } };
+  const discard = /^discard (a|an|two|three) cards?$/i.exec(t);
+  if (discard) return { name: 'discard', input: { count: num(discard[1]) } };
+  const sac = /^sacrifice (a|an|another|two|three) (.+)$/i.exec(t);
+  const on = sac && readFilter(sac[2]);
+  if (on && on.clear && !on.rest) return { name: 'sacrifice', input: { count: num(sac[1]) }, on: { ...on, other: on.other || /^another$/i.test(sac[1]) } };
+  return null;
+}
+
+/** "As an additional cost to cast this spell, …": the ways to pay it, or null when there is none it can pay. Undefined without such a cost. */
+export function extraCost(def: CardDef): Payment[] | null | undefined {
+  const m = /^As an additional cost to cast this spell, (.+)$/im.exec(stripped(frontFace(def).oracleText ?? '').split('\n').map(stripped).join('\n'));
+  if (!m || /^you may\b/i.test(m[1])) return undefined;
+  const ways = m[1].split(/ or (?=(?:discard|sacrifice|pay) )/i).flatMap((x) => readPayment(x) ?? []);
+  return ways.length ? ways : null;
+}
+
+// ---- lines ----
+
+const TOKENS = /\bcreates? (a|an|one|two|three|four|five|six|seven|x|\d+) (tapped )?((?:\d+|X)\/(?:\d+|X) )?((?:(?!\btokens?\b)[^.])*?) ?\btokens?\b(?! that's a copy| that are copies)(?: named ([^.,]+?)(?= with\b|[.,]|$))?/gi;
+const DRAW = /\bdraws? (a|an|one|two|three|four|five|six|seven|eight|x|\d+) (?:additional )?cards?\b/i;
+const COUNTERS = /\bput (a|an|one|two|three|four|five|x|\d+) ([+-]\d+\/[+-]\d+|first strike|double strike|[a-z]+) counters? on /i;
+const GAIN = /\bgain (\d+|x|one|two|three|four|five) life\b/i;
+const LOSE = /\blose (\d+|x|one|two|three|four|five) life\b/i;
+const HURT = /\bdeals (\d+) damage to (?:you\b|(?:each creature and )?each player\b)/i;
+const DISCARD = /\bdiscard (?:(a|an|one|two|three|four|x|\d+) cards?(?: at random)?|your hand|all the cards in your hand)(?![\w ]*:)/i;
+const MILL = /\bmill (a|an|one|two|three|four|five|six|seven|eight|ten|x|\d+) cards?\b/i;
+const SACRIFICE = /\bsacrifice (a|an|another|one|two|three) /i;
+const BOUNCE = /\breturn (a|an|another|one|two) (?!card)/i;
+
+/** "Target player draws two cards and loses 2 life": the bot points it at itself. In "each player's upkeep", "that player" is the bot (`turnTriggerLines`). */
+const forMe = (line: string) => (/^at the beginning of each player's\b/i.test(line) ? line.replace(/\bthat player\b(?!')/gi, 'you') : line).replace(/\btarget player (?=(draws|gains|creates)\b)/i, 'you ');
+
+/** The line without reminder text, with quoted abilities emptied (their full stops aren't ends of sentences) and "investigate" spelled out. */
+const clean = (line: string) =>
+  line
+    .replace(/\([^)]*\)/g, '')
+    .replace(/"[^"]*"/g, '""')
+    .replace(/\s+/g, ' ')
+    .replace(/\binvestigate\b(?: (twice))?/gi, (_, two?: string) => `create ${two ? 'two Clue tokens' : 'a Clue token'}`)
+    .trim();
+
+const TRIGGERED = /^(?:[A-Z][\w' ]+ — )?(?:when(?:ever)?|at)\b[^,]*, /i;
+const VERBS = 'draws?|gains?|loses?|discards?|sacrifices?|mills?|creates?|puts?|returns?|shuffles?|search(?:es)?|exiles?|reveals?|chooses?|gets?|skips?|has|have|can|can\'t|takes?|adds?|pays?|may|also|then|then each|each';
+const WHO = new RegExp(
+  `\\b(you and (?:target|that) \\w+(?: each)?|each player|each (?:other player|opponent)|(?:another )?(?:target|that|defending) (?:player|opponent)|an opponent|(?:its|that [\\w' ]{1,30}?'s) (?:controller|owner)|their (?:controllers|owners)|they|you)(?= (?:${VERBS})\\b)`,
+  'gi',
+);
+
+/**
+ * The parts of a line that happen to the bot itself, as sentences about "you":
+ * "Each player discards their hand, then draws seven cards" is one, "its
+ * controller creates a token" isn't.
+ */
+export function ownParts(line: string): string[] {
+  const text = forMe(clean(line)).replace(TRIGGERED, '');
+  return text.split(/(?<=\.) /).map((sentence) => {
+    let mine = true;
+    let from = 0;
+    let out = '';
+    const keep = (to: number) => {
+      if (mine) out += sentence.slice(from, to);
+      from = to;
+    };
+    for (const m of sentence.matchAll(WHO)) {
+      keep(m.index);
+      mine = /^(you|each player)\b/i.test(m[1]);
+      if (mine) {
+        out += 'you';
+        from = m.index + m[0].length;
+      }
+    }
+    keep(sentence.length);
+    return out
+      .replace(/\b(draw|gain|lose|discard|sacrifice|mill|create|put|return)s\b/gi, '$1')
+      .replace(/\btheir (hand|library|graveyard)\b/gi, 'your $1')
+      .replace(/\bthey control\b/gi, 'you control')
+      .trim();
+  });
+}
 
 /**
  * Lines that do nothing for the bot when the card is played: costs and options
  * it never uses (flashback, kicker), and notes about casting it.
  */
 const IDLE =
-  /^(flashback|(multi)?kicker|\w*cycling|split second|convoke|delve|improvise|affinity for|undaunted|entwine|escalate|buyback|overload|retrace|jump-start|foretell|madness|miracle|suspend|spectacle|surge|if this spell was kicked,)(?![^.]*\binstead\b)|^(strive — )?this spell (can't be countered|costs)\b/i;
-const SEARCH = /\bsearch your library for ([^.,]*)/i;
-
+  /^as an additional cost to cast this spell,|^(flashback|(multi)?kicker|\w*cycling|split second|convoke|delve|improvise|affinity for|undaunted|entwine|escalate|buyback|overload|retrace|jump-start|foretell|madness|miracle|suspend|spectacle|surge|if this spell was kicked,)(?![^.]*\binstead\b)|^(strive — )?this spell (can't be countered|costs)\b/i;
 /**
  * Do the calls from `callsFor` cover the whole line? True only when nothing but
  * filler is left once the recognised phrases are gone, so "draw two cards, then
  * discard a card" or "…if you control a Forest" is not mistaken for a plain draw.
  */
 export function fullyCovered(line: string): boolean {
-  if (/\bx\b/i.test(line)) return false;
-  const rest = forMe(line)
-    .replace(/\([^)]*\)/g, '')
-    .replace(/^when(ever)? [^,]*\benters( the battlefield)?,/i, '')
-    .replace(/^at the beginning of [^,]*,/i, '')
-    .replace(TOKENS, '')
-    .replace(/\bwith (flying|haste|trample|vigilance|lifelink|deathtouch|reach|menace|first strike|defender)((,| and) (flying|haste|trample|vigilance|lifelink|deathtouch|reach|menace|first strike|defender))*/gi, '')
-    .replace(COUNTERS, '')
-    .replace(LOSE, (m) => (/\bdraw/i.test(m) ? m.replace(/ and lose .*/i, '') : ''))
+  const search = searchOf(clean(line));
+  let text = search ? search.rest : clean(line);
+  if (/\bx\b/i.test(text)) return false;
+  text = forMe(text).replace(TRIGGERED, '');
+  if (/\btarget player\b/i.test(line) && /\byou /.test(text)) text = text.replace(/\b(draw|gain|lose)s\b/gi, '$1');
+  const took = (re: RegExp, on: boolean) => {
+    const m = re.exec(text);
+    if (!m) return;
+    // the words saying which permanent, too
+    const f = on ? readFilter(text.slice(m.index + m[0].length).replace(/^(?:each |up to one |target )+/i, '')) : null;
+    if (on && !f?.clear) return;
+    const after = f ? text.slice(m.index).length - f.rest.length : m[0].length;
+    text = text.slice(0, m.index) + text.slice(m.index + after);
+  };
+  const hadTokens = new RegExp(TOKENS.source, 'i').test(text);
+  text = text.replace(TOKENS, '').replace(/\bwith (flying|haste|trample|vigilance|lifelink|deathtouch|reach|menace|first strike|defender)((,| and) (flying|haste|trample|vigilance|lifelink|deathtouch|reach|menace|first strike|defender))*/gi, '');
+  // the token's own card says what it can do
+  if (hadTokens) text = text.replace(/\bwith ""(,? and "")*/g, '').replace(/\b(it has|they have) ""/gi, '');
+  const c = counterOn(text);
+  if (c?.self) text = text.replace(new RegExp(`${COUNTERS.source}(it|this \\w+|that (?:creature|permanent|token|artifact)|~)`, 'i'), '');
+  else if (c?.on) took(COUNTERS, true);
+  if (SACRIFICE.test(text) && stepOf(text, SACRIFICE)) took(SACRIFICE, true);
+  if (BOUNCE.test(text) && stepOf(text, BOUNCE)) {
+    took(BOUNCE, true);
+    text = text.replace(/\bto (its|their) owner's hands?\b/i, '');
+  }
+  const rest = text
     .replace(DRAW, '')
+    .replace(DISCARD, '')
+    .replace(MILL, '')
     .replace(GAIN, '')
-    .replace(SEARCH, '')
+    .replace(LOSE, '')
     .replace(/\b(scry|surveil) \d+\b/gi, '') // it leaves the cards where they are, which is allowed
-    .replace(/\b(reveal|put) (it|them|that card|those cards)\b/gi, '')
-    .replace(/\b(onto the battlefield( tapped)?|into your (hand|graveyard))\b/gi, '')
-    .replace(/\bshuffle( your library)?\b/gi, '')
     .replace(/\b(you may|you|then|and|do so)\b/gi, '')
-    .replace(/[\s.,]/g, '');
+    .replace(/[\s.,"]/g, '');
   return rest === '';
+}
+
+/** What a "put a +1/+1 counter on …" goes on: the card itself ("it"), or permanents of its own. */
+function counterOn(text: string): { kind: string; n: number; self: boolean; it: boolean; on?: Filter; each: boolean } | null {
+  const m = COUNTERS.exec(text);
+  if (!m) return null;
+  const where = text.slice(m.index + m[0].length);
+  const base = { kind: m[2], n: num(m[1]), each: /^each /i.test(where) };
+  if (/^(it|this \w+|that (creature|permanent|token|artifact)|~)\b/i.test(where)) return { ...base, self: true, it: /^(it|that)\b/i.test(where) };
+  const on = readFilter(where.replace(/^(?:each |up to one |target )+/i, ''));
+  if (!on || on.card || on.spell || !on.clear || on.whose === 'theirs') return null;
+  // a bad counter isn't meant for its own creatures, unless the card says so
+  if (on.whose === 'any' && (base.each || !/^(\+|shield|indestructible|hexproof|flying|lifelink|deathtouch|trample|reach|vigilance|charge|loyalty)/i.test(m[2]))) return null;
+  return { ...base, self: false, it: false, on };
+}
+
+/** "sacrifice a creature", "return a land you control to its owner's hand": what, or null when it can't be read. */
+function stepOf(text: string, re: RegExp): { n: number; on: Filter } | null {
+  const m = re.exec(text);
+  if (!m) return null;
+  const on = readFilter(text.slice(m.index + m[0].length));
+  if (!on || on.card || on.spell || !on.clear || on.whose === 'theirs') return null;
+  if (re === BOUNCE && (on.whose !== 'mine' || !/^ to (its|their) owner's hands?\b/i.test(on.rest))) return null;
+  return { n: num(m[1]), on: { ...on, other: on.other || /^another$/i.test(m[1]) } };
 }
 
 /** Nothing to do for this line: an unused option or cost, or only a scry. */
@@ -158,9 +391,13 @@ export const spellModes = (def: CardDef): Modes | null => {
 export function ownHalf(line: string, h: string, foes = 1): EffectCall[] {
   const same = /\beach opponent loses (\d+) life\b[^.]*\. you gain life equal to the (?:total )?life lost this way/i.exec(line);
   if (same) return [{ name: 'change_life', input: { player: 'me', amount: Number(same[1]) * foes } }];
-  if (/\b(if|unless|instead|equal to|for each|x)\b/i.test(line)) return [];
-  const all = /\beach player loses (\d+) life\b/i.exec(line);
-  return [...callsFor(line, h).filter((c) => c.name === 'change_life' || c.name === 'draw'), ...(all ? [{ name: 'change_life', input: { player: 'me', amount: -Number(all[1]) } }] : [])];
+  // sentence by sentence, without those it can't work out or needn't do
+  const text = clean(line);
+  const sentences = text.replace(TRIGGERED, '').split(/(?<=\.) /);
+  // "sacrifice a creature. If you do, …": not without the rest
+  const sure = sentences.filter((x, i) => !/^if you do\b/i.test(sentences[i + 1] ?? '') && (!/\b(if|unless|instead|otherwise|equal to|for each|x|where|that many|when you do|at the beginning of|secretly|starting with you|each player who|vote|may (sacrifice|discard|pay|put))\b/i.test(x) || /^search your library/i.test(x)));
+  const out = sure.length === sentences.length ? callsFor(text, h) : sure.flatMap((x) => callsFor(x, h));
+  return out;
 }
 
 /** "…for each creature you control": what is counted, and the line without it. */
@@ -170,38 +407,69 @@ export function forEach(line: string): { other: boolean; what: string; rest: str
 }
 
 /** "return target creature card from your graveyard to your hand": which cards, and where to. */
-export function recursion(line: string): { type: string; to: 'hand' | 'battlefield' } | null {
-  const m = /\breturn (?:up to one )?target ([a-z ]*?)\s*card from your graveyard to (your hand|the battlefield)\b/i.exec(line);
-  return m ? { type: m[1].toLowerCase(), to: /hand/i.test(m[2]) ? 'hand' : 'battlefield' } : null;
+export function recursion(line: string): { type: string; filter: Filter; to: 'hand' | 'battlefield' } | null {
+  if (/\bif\b/i.test(line)) return null; // it depends
+  const m = /\breturn (?:up to one )?(another )?target ([^.]*?\bcard\b[^.]*?) from your graveyard to (your hand|the battlefield)\b/i.exec(line);
+  const filter = m && readFilter(m[2]);
+  return m && filter?.clear && !filter.rest ? { type: m[2].toLowerCase(), filter, to: /hand/i.test(m[3]) ? 'hand' : 'battlefield' } : null;
 }
 
-/** Tool calls for one line of card text (`h`: the card's handle). */
-export function callsFor(line: string, h: string): EffectCall[] {
+/** What one line of card text has the bot do (`h`: the card's handle; `about`: the card a trigger speaks of as "it"). */
+export function callsFor(line: string, h: string, about = h): EffectCall[] {
   const out: EffectCall[] = [];
-  const t = forMe(line.replace(/\s+/g, ' '));
-  for (const m of t.matchAll(TOKENS)) {
-    const name = tokenName(`${m[3] ?? ''}${m[4]}`);
-    if (name) out.push({ name: 'create_token', input: { name, count: num(m[1]) } });
+  const parts = ownParts(line);
+  const search = searchOf(clean(line));
+  // in the order of the text: "discard your hand, then draw seven cards"
+  const add = (at: number, call: EffectCall) => out.push(Object.assign(call, { at }));
+  let start = 0;
+  for (const t of parts) {
+    for (const m of t.matchAll(TOKENS)) {
+      const name = m[5] ? `${m[5]}${m[3] && !/X/.test(m[3]) ? ` ${m[3].trim()}` : ''}` : tokenName(`${m[3] ?? ''}${m[4]}`);
+      if (name) add(start + m.index, { name: 'create_token', input: { name, count: num(m[1]) } });
+    }
+    const draw = DRAW.exec(t);
+    if (draw) add(start + draw.index, { name: 'draw', input: { because: h, count: num(draw[1]) } });
+    const c = counterOn(t);
+    if (c) add(start + COUNTERS.exec(t)!.index, { name: 'add_counter', input: { card: c.self ? (c.it ? about : h) : ANY_OF_MINE, kind: c.kind, amount: c.n }, ...(c.on ? { on: c.on, each: c.each } : {}) });
+    const gain = GAIN.exec(t);
+    if (gain) add(start + gain.index, { name: 'change_life', input: { player: 'me', amount: num(gain[1]) } });
+    const lose = LOSE.exec(t);
+    if (lose) add(start + lose.index, { name: 'change_life', input: { player: 'me', amount: -num(lose[1]) } });
+    const hurt = HURT.exec(t);
+    if (hurt) add(start + hurt.index, { name: 'change_life', input: { player: 'me', amount: -Number(hurt[1]) } });
+    const mill = MILL.exec(t);
+    if (mill) add(start + mill.index, { name: 'mill', input: { count: num(mill[1]) } });
+    const discard = DISCARD.exec(t);
+    if (discard) add(start + discard.index, { name: 'discard', input: { count: discard[1] ? num(discard[1]) : 99, ...(/random/i.test(discard[0]) ? { random: true } : {}) } });
+    for (const [name, re] of [['sacrifice', SACRIFICE], ['bounce', BOUNCE]] as const) {
+      const step = stepOf(t, re);
+      if (step) add(start + re.exec(t)!.index, { name, input: { count: step.n }, on: step.on });
+    }
+    if (search && /\bsearch your library for\b/i.test(t)) {
+      add(start + t.search(/\bsearch your library for\b/i), { name: 'search_library', input: { because: h, find: search.find, ...(search.count > 1 ? { count: search.count } : {}) } });
+    }
+    start += t.length + 1;
   }
-  const draw = DRAW.exec(t);
-  if (draw && !NOT_ME.test(t)) out.push({ name: 'draw', input: { because: h, count: num(draw[1]) } });
-  const counters = COUNTERS.exec(t);
-  if (counters) {
-    const self = /\b(it|this creature|this artifact|this permanent|this enchantment)\b|~/i.test(counters[3]) || /^(it|that creature)$/i.test(counters[3].trim());
-    out.push({ name: 'add_counter', input: { card: self ? h : ANY_OF_MINE, kind: counters[2], amount: num(counters[1]) } });
-  }
-  const gain = GAIN.exec(t);
-  if (gain) out.push({ name: 'change_life', input: { player: 'me', amount: num(gain[1]) } });
-  const lose = LOSE.exec(t);
-  if (lose) out.push({ name: 'change_life', input: { player: 'me', amount: -num(lose[1]) } });
-  const search = SEARCH.exec(t);
-  if (search) {
-    const what = search[1].replace(/\b(up to )?(a|an|one|two|three|\d+)\b/i, '').replace(/\bcards?\b/gi, '').trim();
-    const count = /\b(two|2)\b/i.test(search[1]) ? 2 : 1;
-    out.push({ name: 'search_library', input: { because: h, find: what, ...(count > 1 ? { count } : {}) } });
-  }
-  return out;
+  return (out as (EffectCall & { at: number })[]).sort((a, b) => a.at - b.at).map(({ at: _, ...call }) => call);
 }
+
+/** "You may sacrifice a creature. If you do, draw two cards.": what to pay, and for what. Null for anything else. */
+export function optionOf(line: string): { pay: Payment; then: string } | null {
+  const m = /^(?:when(?:ever)?\b[^,]*, |at\b[^,]*, )?you may ([^.]+)\. (?:if|when) you do, (.+)$/i.exec(clean(line));
+  const pay = m && readPayment(m[1]);
+  return m && pay ? { pay, then: m[2].charAt(0).toUpperCase() + m[2].slice(1) } : null;
+}
+
+/** "Each player sacrifices …": something the bot has to do too, but can't read. */
+export function unreadShare(line: string): boolean {
+  return clean(line)
+    .replace(TRIGGERED, '')
+    .split(/(?<=\.) /)
+    .some((x) => /\beach player\b/i.test(x) && !/\b(damage|counters?) (to|on) (each|every)\b/i.test(x) && !ownParts(x).every((p) => fullyCovered(p)));
+}
+
+/** The line without an "if …" the bot can check, and the check. */
+export const conditionOf = splitCondition;
 
 /** Does this line affect other players (so the table needs telling)? */
 export const touchesOthers = (line: string) =>
@@ -209,7 +477,7 @@ export const touchesOthers = (line: string) =>
 
 /** The tool calls a just-played card asks for. */
 export const effectCalls = (def: CardDef, c: CardInstance, h: string, spell: boolean): string[] =>
-  playText(def, c, spell).flatMap((l) => callsFor(l, h).map(callText));
+  playText(def, c, spell).flatMap((l) => callsFor(l, h).filter((x) => !OWN_STEPS.has(x.name)).map(callText));
 
 /**
  * What to do now that card `c` (handle `h`) has been played: tool calls for the
@@ -254,7 +522,7 @@ export function turnTriggers(s: GameState, me: PlayerId, book: HandleBook): stri
   return turnTriggerLines(s, me).map(({ card: c, line }) => {
     let k = book.num.get(c.id);
     if (k === undefined) book.num.set(c.id, (k = ++book.next));
-    const calls = callsFor(line, `B${k}`).map(callText);
+    const calls = callsFor(line, `B${k}`).filter((x) => !OWN_STEPS.has(x.name)).map(callText);
     return `B${k} ${frontFace(s.defs[c.defId], c.transformed).name}: "${line}"${calls.length ? ` → ${calls.join('; ')}` : ''}`;
   });
 }

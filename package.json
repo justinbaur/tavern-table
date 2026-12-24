@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "test": "mocha",
     "ai:coverage": "tsx tools/ai-coverage.ts",
-    "ai:sim": "tsx tools/ai-sim.ts"
+    "ai:sim": "tsx tools/ai-sim.ts",
+    "ai:survey": "tsx tools/ai-survey.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.20.0",

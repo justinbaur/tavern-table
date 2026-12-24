@@ -4,9 +4,9 @@
 // tools/ai-coverage.ts.
 
 import { lineRoute, roleOf, spareAbility, type LineRoute } from '../../src/bot/autopilot';
-import { entersTapped, isTurnTrigger, modesOf, ownHalf, playText, spellModes, type Modes } from '../../src/bot/effects';
-import { deathTrigger } from '../../src/bot/triggers';
-import { manaCostOf, tapManaAbility } from '../../src/bot/mana';
+import { bySelf, entryOf, extraCost, isTurnTrigger, modesOf, ownHalf, playText, spellModes, type Modes } from '../../src/bot/effects';
+import { attackEffect, castTrigger, deathTrigger, enterTrigger } from '../../src/bot/triggers';
+import { manaAbility, manaCostOf, tapManaAbility } from '../../src/bot/mana';
 import { frontFace, isLand } from '../../src/bot/view';
 import type { CardDef, CardInstance, Deck } from '../../src/game/types';
 
@@ -59,7 +59,7 @@ function triggerKind(line: string): string {
   return 'trigger: other';
 }
 
-const ROUTE: Record<LineRoute, Handling> = { skip: 'code', code: 'code', count: 'code', regrow: 'code', target: 'announces', wipe: 'announces', announce: 'announces', model: 'model' };
+const ROUTE: Record<LineRoute, Handling> = { skip: 'code', code: 'code', count: 'code', regrow: 'code', option: 'code', target: 'announces', wipe: 'announces', announce: 'announces', model: 'model' };
 
 /** A line the bot does carry out, by the route it takes. */
 function routed(text: string): LineReport {
@@ -82,11 +82,21 @@ function lineOf(def: CardDef, line: string, spell: boolean, played: string[]): L
   const text = line.replace(/\([^)]*\)/g, '').trim();
   if (!text) return null;
   const say = (how: Handling, why?: string): LineReport => ({ text, how, why });
+  const own = (t: string): LineReport => ({ ...routed(bySelf(frontFace(def), t)), text: t });
   if (spell) return routed(text); // every line of an instant or sorcery is carried out when it's cast
   const type = frontFace(def).typeLine;
 
   const dies = deathTrigger(frontFace(def), text);
   if (dies) return routed(dies.effect);
+  const sets = enterTrigger(frontFace(def), text) ?? castTrigger(frontFace(def), text);
+  // the bot leaves these alone rather than ask the model each time
+  if (sets) return routed(sets.effect).how === 'model' ? say('ignored', triggerKind(text)) : routed(sets.effect);
+
+  const attacks = attackEffect(frontFace(def), text);
+  if (attacks && !played.includes(text)) {
+    const r = routed(attacks.effect);
+    return r.how === 'model' ? say('ignored', triggerKind(text)) : r;
+  }
 
   const words = text.replace(/\.$/, '').split(/[,;]\s*/).map((w) => w.trim().toLowerCase());
   if (words.every((w) => KNOWN.has(w))) return say('code');
@@ -94,21 +104,28 @@ function lineOf(def: CardDef, line: string, spell: boolean, played: string[]): L
   if (odd && words.every((w) => KNOWN.has(w) || KEYWORD.test(w))) return say('ignored', `keyword: ${KEYWORD.exec(odd)![1].toLowerCase()}`);
   if (/^enchant\b/i.test(text)) return say('code');
 
-  if (/\benters( the battlefield)? tapped\b/i.test(text)) return entersTapped(def, false) ? say('code') : say('ignored', 'may enter tapped (always comes in untapped)');
-  if (played.includes(text)) return routed(text);
+  if (/\benters( the battlefield)? tapped\b/i.test(text) && !TRIGGER.test(text)) {
+    const e = entryOf(def);
+    return e.tapped ? (e.clear ? say('code') : say('static', 'enters tapped unless… (always comes in tapped)')) : say('static', 'always-on effect');
+  }
+  if (/^(?!when)[^.]*\benters\b[^.]*\bwith\b[^.]*\bcounters? on it\b/i.test(text) && entryOf(def).counters.length) return say(entryOf(def).clear ? 'code' : 'static', 'enters with more counters');
+  if (played.includes(text)) return own(text);
   if (isTurnTrigger(text)) {
-    const r = routed(text);
+    const r = own(text);
     return r.how === 'code' && !/^at the beginning of [^,]*\b(upkeep|draw step)\b/i.test(text) ? say('wrong', 'done at the start of the turn, not in its step') : r;
   }
   if (TRIGGER.test(text)) return say('ignored', triggerKind(text));
 
   const loyalty = /^\[?[+−–-]?\d+\]?:\s*(.+)/.exec(text);
-  if (loyalty && /\bPlaneswalker\b/.test(type)) return routed(loyalty[1]);
+  if (loyalty && /\bPlaneswalker\b/.test(type)) return own(loyalty[1]);
   if (/^\[?[+−–-]X\]?:/.test(text)) return say('ignored', 'loyalty ability with X');
   if (/^[^"]*?:\s/.test(text) && !/^[^:]*\b(when|whenever|as long as)\b/i.test(text)) {
     if (/:\s*Add\b/.test(text) && /\bfor each\b/i.test(text) && tapManaAbility(text)) return say('ignored', 'mana that grows (counted as one)');
-    if (/:\s*Add\b/.test(text)) return isLand(def) || tapManaAbility(text) ? say('code') : say('ignored', 'mana ability with a cost');
-    return spareAbility(text) ? say('code') : say('ignored', 'activated ability');
+    if (/:\s*Add\b/.test(text)) return isLand(def) || manaAbility(text) ? say('code') : say('ignored', 'mana ability with a cost');
+    {
+      const a = spareAbility(bySelf(frontFace(def), text));
+      return a ? routed(a.text) : say('ignored', 'activated ability');
+    }
   }
   if (/^[^.,:]*\bcan't (be blocked|(attack or )?block)\b/i.test(text)) return say('code');
   return say('static', 'always-on effect');
@@ -141,7 +158,7 @@ export function cardReport(def: CardDef, qty = 1): CardReport {
     const cost = manaCostOf(def);
     if (!cost) lines.push({ text: face.typeLine, how: 'never', why: 'no mana cost' });
     else if (roleOf(def) === 'hold') {
-      const why = /\{[XYZ]\}/.test(cost) ? 'X spell' : /\bcounter target\b/i.test(face.oracleText ?? '') ? 'counterspell' : 'pump or protection spell';
+      const why = extraCost(def) === null ? 'additional cost it can’t pay' : /\{[XYZ]\}/.test(cost) ? 'X spell' : /\bcounter target\b/i.test(face.oracleText ?? '') ? 'counterspell' : /^Spree\b/m.test(face.oracleText ?? '') ? 'spree' : /\b(destroy|exile) (all|each)\b|\bcreatures? gets? -/i.test(face.oracleText ?? '') ? 'board wipe it can’t read' : /\beach player\b/i.test(face.oracleText ?? '') ? 'its own share can’t be read' : 'pump or protection spell';
       lines.push({ text: cost, how: 'never', why });
     }
   }

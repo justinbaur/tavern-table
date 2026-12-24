@@ -7,7 +7,7 @@ Each folder below has its own CLAUDE.md with the details and the reasons behind 
 ## Commands
 - `source ~/.nvm/nvm.sh && nvm use` first (Node 24, from `.nvmrc`)
 - `npm run dev` · `npm test` (Mocha + Chai via tsx) · `npm run typecheck` · `npm run build`
-- AI player tools: `npm run ai:coverage` · `npm run ai:sim` (see `src/bot/CLAUDE.md`)
+- AI player tools: `npm run ai:coverage` · `npm run ai:survey` · `npm run ai:sim` (see `src/bot/CLAUDE.md`)
 
 ## Map
 - `src/game/`: the game state and the only code that changes it (`Action` → `resolve` on the host → `reduce`). Pure and deterministic.

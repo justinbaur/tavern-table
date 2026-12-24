@@ -6,8 +6,10 @@
 import type { Action, Dest } from '../game/actions';
 import type { CardDef, CardId, CardInstance, GameState, PlayerId } from '../game/types';
 import { lastSeq } from './combat';
-import { effectCalls, effectHints, entersTapped, searchDest } from './effects';
-import { costNow, manaCostOf, manaSources, manaTotal, payWith, taxOf } from './mana';
+import { bestFinds, comesIn } from './autopilot';
+import { effectCalls, effectHints, searchDest, searchFor, type Place } from './effects';
+import { readFilter, thingDef } from './filter';
+import { costNow, manaCostOf, manaSources, manaTotal, painWith, payWith, spentWith, taxOf, usable } from './mana';
 import { briefing, canAttack, castableNow, isCreature, movesLeft, optionsText, type TurnMemo } from './options';
 import { botCanSee, frontFace, isLand, ptLabel, type HandleBook } from './view';
 
@@ -31,6 +33,8 @@ export interface ToolCtx {
   act(a: Action): string | null;
   /** A new play starts: everything until the next one is taken back together. `ban` keeps it from being made again this turn. */
   begin?(what: string, ban?: string): void;
+  /** It cast this card: abilities that trigger on casting. */
+  cast?(card: CardId): void;
   book: HandleBook;
   /** Look a token up by name (Scryfall). */
   findToken(name: string): Promise<CardDef | null>;
@@ -238,6 +242,27 @@ export function unfinished(s: GameState, ctx: Pick<ToolCtx, 'me' | 'book' | 'tur
   return `Not yet: you can still ${left.map((m) => m.text).join('; ')}. Do that now with ${tools}. (If you really want to skip it, call pass_turn again.)`;
 }
 
+/**
+ * What a card says about how it enters: tapped (`asked`: a model wants it
+ * tapped), paying life not to, with counters. The card's text decides, never a
+ * model. `how` is worked out before it moves, when "two or more other lands" is
+ * still about the others.
+ */
+export function arrive(ctx: Pick<ToolCtx, 'me' | 'act'>, id: CardId, how: ReturnType<typeof comesIn>, asked = false) {
+  if (how.tapped || (asked && how.life > 0)) ctx.act({ type: 'tap', cards: [id], tapped: true });
+  else if (how.life) ctx.act({ type: 'life', player: ctx.me, delta: -how.life });
+  else if (how.reveal) ctx.act({ type: 'reveal', cards: [how.reveal] });
+  for (const c of how.counters) ctx.act({ type: 'counter', cards: [id], kind: c.kind, delta: c.n });
+}
+
+/** Tap sources for mana; Treasures are sacrificed, and painlands hurt. */
+export function tapFor(ctx: Pick<ToolCtx, 'me' | 'act'>, tap: CardId[], spent: CardId[], pain = 0): string | null {
+  const err = tap.length ? ctx.act({ type: 'tap', cards: tap, tapped: true }) : null;
+  if (!err && spent.length) ctx.act({ type: 'move', cards: spent, to: { zone: 'graveyard' } });
+  if (!err && pain) ctx.act({ type: 'life', player: ctx.me, delta: -pain });
+  return err;
+}
+
 /** Run one tool call. Always resolves to text for the model. */
 export async function runTool(call: Pick<ToolCall, 'name' | 'input'>, ctx: ToolCtx): Promise<string> {
   const owedBefore = [...ctx.turn.owed];
@@ -293,10 +318,11 @@ async function run(call: Pick<ToolCall, 'name' | 'input'>, ctx: ToolCtx): Promis
         if (!myMain) return 'Refused: play lands in a main step.';
         if (ctx.turn.landPlayed) return 'Refused: you already played a land this turn (one per turn).';
         ctx.begin?.(def.name, def.name);
+        const how = comesIn(s, ctx.me, def, c.id);
         const err = ctx.act({ type: 'move', cards: [c.id], to: { zone: 'battlefield', controller: ctx.me } });
         if (err) return `Refused: ${err}`;
         ctx.turn.landPlayed = true;
-        if (entersTapped(def, input.tapped === true)) ctx.act({ type: 'tap', cards: [c.id], tapped: true });
+        arrive(ctx, c.id, how, input.tapped === true);
         return `${label(ctx.state(), ctx.state().cards[c.id], ctx)} is on the battlefield.\n\n${optionsText(ctx.state(), ctx.me, ctx.book, ctx.turn)}`;
       }
       if (!castableNow(def, myMain)) {
@@ -309,7 +335,7 @@ async function run(call: Pick<ToolCall, 'name' | 'input'>, ctx: ToolCtx): Promis
       const fromCommand = c.zone === 'command';
       ctx.begin?.(def.name, def.name);
       if (input.already_paid !== true) {
-        const sources = manaSources(s, ctx.me, ctx.turn.entered);
+        const sources = usable(manaSources(s, ctx.me, ctx.turn.entered), def);
         const pay = payWith(costNow(s, c), sources, ctx.turn.later);
         if (!pay) {
           const hint =
@@ -318,19 +344,19 @@ async function run(call: Pick<ToolCall, 'name' | 'input'>, ctx: ToolCtx): Promis
               : ' Pick something cheaper, or pass_turn.';
           return `Refused: not enough mana. ${def.name} costs ${cost} and you have ${manaTotal(sources)} mana available.${hint}`;
         }
-        if (pay.length) {
-          const err = ctx.act({ type: 'tap', cards: pay, tapped: true });
-          if (err) return `Refused: ${err}`;
-        }
+        const err = tapFor(ctx, pay, spentWith(sources, pay), painWith(costNow(s, c), sources, pay));
+        if (err) return `Refused: ${err}`;
       }
       // each cast from the command zone makes the next one cost {2} more
       const taxed = () => fromCommand && ctx.act({ type: 'playerCounter', player: ctx.me, kind: 'tax', delta: 1 });
       if (isPermanentDef(def)) {
+        const how = comesIn(ctx.state(), ctx.me, def, c.id);
         const err = ctx.act({ type: 'move', cards: [c.id], to: { zone: 'battlefield', controller: ctx.me } });
         if (err) return `Refused: ${err}`;
         taxed();
         ctx.turn.entered.add(c.id);
-        if (entersTapped(def, input.tapped === true)) ctx.act({ type: 'tap', cards: [c.id], tapped: true });
+        arrive(ctx, c.id, how, input.tapped === true);
+        ctx.cast?.(c.id);
         const s2 = ctx.state();
         const sick = isCreature(def) && !canAttack(s2, s2.cards[c.id], ctx.turn) ? ' It just arrived, so it cannot attack this turn.' : '';
         const name = label(s2, s2.cards[c.id], ctx);
@@ -342,6 +368,7 @@ async function run(call: Pick<ToolCall, 'name' | 'input'>, ctx: ToolCtx): Promis
       const err = ctx.act({ type: 'move', cards: [c.id], to: { zone: 'graveyard' } });
       if (err) return `Refused: ${err}`;
       taxed();
+      ctx.cast?.(c.id);
       const s3 = ctx.state();
       const handle = label(s3, s3.cards[c.id], ctx).split(' ')[0];
       const hints = effectHints(def, s3.cards[c.id], handle, true);
@@ -356,30 +383,45 @@ async function run(call: Pick<ToolCall, 'name' | 'input'>, ctx: ToolCtx): Promis
       const query = str(input.find).toLowerCase().slice(0, 60);
       if (!query) return 'Say what to look for, e.g. "basic land".';
       // the card's text decides where it goes; models often leave this out
-      const to = searchDest(text);
-      const count = int(input.count, 1, 1, 3);
+      const says = searchFor(text, query);
+      const to: Place = says?.to ?? searchDest(text);
+      const count = int(input.count, 1, 1, 10);
+      const lib = me.zones.library.map((id) => s.cards[id]).filter((c) => c && s.defs[c.defId]);
+      // "creature with mana value 3 or less"; a model's own words are looked for in the name and type
+      const own = readFilter(str(input.find));
+      const asked = says && says.find.toLowerCase() === str(input.find).toLowerCase() ? says.what : own?.clear && !own.rest.trim() ? own : null;
       const words = (alt: string) => alt.split(/\s+/).filter((w) => w && !['a', 'an', 'card', 'cards', 'the', 'with'].includes(w));
       const alts = query.split(/\s+or\s+|,/).map(words).filter((w) => w.length);
-      const lib = me.zones.library.map((id) => s.cards[id]).filter((c) => c && s.defs[c.defId]);
       const matches = lib.filter((c) => {
         const def = s.defs[c.defId];
+        if (asked) return asked.test(thingDef(def));
         const hay = `${def.name} ${def.typeLine}`.toLowerCase();
         return alts.some((ws) => ws.every((w) => hay.includes(w.replace(/s$/, ''))));
       });
-      const picked = matches.slice(0, count);
+      const names = new Set<string>();
+      const sorted = bestFinds(s, ctx.me, matches, to).filter((c) => !asked?.distinct || (!names.has(s.defs[c.defId].name) && names.add(s.defs[c.defId].name)));
+      const picked = sorted.slice(0, count);
       if (!picked.length) return `No card matching "${query}" in your library. Try simpler type words like "creature" or "basic land", or move on.`;
-      const dest: Dest =
-        to === 'battlefield' || to === 'battlefield_tapped' ? { zone: 'battlefield', controller: ctx.me } : to === 'graveyard' ? { zone: 'graveyard' } : { zone: 'hand' };
-      const err = ctx.act({ type: 'move', cards: picked.map((c) => c.id), to: dest });
-      if (err) return `Refused: ${err}`;
-      if (dest.zone === 'battlefield') {
-        picked.forEach((c) => ctx.turn.entered.add(c.id));
-        if (to === 'battlefield_tapped') ctx.act({ type: 'tap', cards: picked.map((c) => c.id), tapped: true });
+      const groups: [Place, CardInstance[]][] = says?.then ? [[to, picked.slice(0, 1)], [says.then, picked.slice(1)]] : [[to, picked]];
+      if (to === 'top') ctx.act({ type: 'shuffle' });
+      for (const [place, got] of groups.filter(([, g]) => g.length)) {
+        const onto = place.startsWith('battlefield');
+        const how = got.map((c) => comesIn(ctx.state(), ctx.me, s.defs[c.defId], c.id));
+        const dest: Dest = onto ? { zone: 'battlefield', controller: ctx.me } : place === 'top' ? { zone: 'library', index: 'top' } : { zone: place as 'hand' | 'graveyard' };
+        const err = ctx.act({ type: 'move', cards: got.map((c) => c.id), to: dest });
+        if (err) return `Refused: ${err}`;
+        if (!onto) continue;
+        got.forEach((c, i) => {
+          ctx.turn.entered.add(c.id);
+          arrive(ctx, c.id, place === 'battlefield_tapped' ? { ...how[i], tapped: true } : how[i]);
+        });
       }
-      ctx.act({ type: 'shuffle' });
+      if (to !== 'top') ctx.act({ type: 'shuffle' });
       const s2 = ctx.state();
       number(ctx, picked.map((c) => c.id));
-      return `Found ${picked.map((c) => label(s2, s2.cards[c.id], ctx)).join('; ')} and put ${picked.length === 1 ? 'it' : 'them'} ${dest.zone === 'battlefield' ? `onto the battlefield${to === 'battlefield_tapped' ? ' tapped' : ''}` : `into your ${dest.zone}`}. Library shuffled.`;
+      const where: Record<Place, string> = { battlefield: 'onto the battlefield', battlefield_tapped: 'onto the battlefield tapped', hand: 'into your hand', graveyard: 'into your graveyard', top: 'on top of your library' };
+      const put = groups.filter(([, g]) => g.length).map(([place, got]) => `${says?.then ? got.map((c) => label(s2, s2.cards[c.id], ctx)).join(', ') : picked.length === 1 ? 'it' : 'them'} ${where[place]}`);
+      return `Found ${picked.map((c) => (to === 'top' ? s2.defs[c.defId].name : label(s2, s2.cards[c.id], ctx))).join('; ')} and put ${put.join(' and ')}. Library shuffled.`;
     }
 
     case 'tap':
