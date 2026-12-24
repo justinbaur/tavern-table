@@ -13,7 +13,7 @@ import { isTurnTrigger, playText } from '../../src/bot/effects';
 import { ptNums } from '../../src/bot/options';
 import { deathTrigger } from '../../src/bot/triggers';
 import { frontFace, isLand } from '../../src/bot/view';
-import { expected, noFacts, wanted, type Fact, type Facts } from './facts';
+import { expected, grows, noFacts, wanted, type Fact, type Facts } from './facts';
 import { madeUpToken, seeded } from './sim';
 
 export type Phase = 'cast' | 'later' | 'dies';
@@ -65,6 +65,52 @@ const THEIRS = [
   make('Their Shrine', 'Enchantment', { manaCost: '{7}{R}' }, 8),
 ];
 
+// Castable things for its second turn, to set off what triggers on arrivals and casting.
+const FRIENDS = [
+  make('Friend Elf', 'Creature — Elf Warrior', { power: '1', toughness: '1', manaCost: '{G}', oracleText: 'Defender' }, 1),
+  make('Friend Bauble', 'Artifact', { manaCost: '{1}' }, 1),
+];
+
+/** One of the bot's permanents arriving, or a spell of its. */
+interface Event {
+  what: 'enters' | 'cast' | 'attack';
+  self: boolean;
+  type: string;
+  colors: string;
+  power: number;
+  cmc: number;
+  /** Things that arrived together share one. */
+  batch: number;
+}
+
+/** How often a "whenever …" line should have triggered, read without the bot's help. Null when the line is another kind, NaN when it can't be told. */
+function times(line: string, events: Event[], name: string): number | null {
+  // its own attacks, and the turn's attack for "whenever you attack"
+  const attack = /^(?:[A-Z][\w' ]+ — )?whenever (?:(this \w+|.+?) (?:enters or )?attacks(?: or \w+)?|you attack), /i.exec(line);
+  if (attack && (!attack[1] || /^this /i.test(attack[1]) || name.startsWith(attack[1]))) return events.filter((e) => e.what === 'attack' && (e.self || !attack[1])).length;
+  const m = /^(?:[A-Z][\w' ]+ — )?whenever (?:this \w+ or )?(?:(another|an?|one or more) (.+?) enters?(?: the battlefield)?|you cast(?: or copy)? an? (.+?))(?: or (?:attacks|dies))?, /i.exec(line);
+  if (!m) return null;
+  const words = (m[2] ?? m[3]).replace(/ you control\b/, '');
+  if (/\b(with|of|from|that|during|opponents?|your|don't|under|tapped|legendary|historic|colorless|multicolored)\b/i.test(words) || /\b(this ability|do this) (triggers )?only\b/i.test(line)) return NaN;
+  const fits = (e: Event) =>
+    e.what === (m[2] ? 'enters' : 'cast') &&
+    !((/^another$/i.test(m[1] ?? '') || /\bother\b/.test(words)) && e.self) &&
+    // a permanent sees its own arrival but not its own casting
+    !(e.what === 'cast' && e.self) &&
+    words.split(/ or |, /).some((alt) =>
+      alt.split(' ').every((w) => {
+        const x = w.replace(/^Elves$/, 'Elf').replace(/s$/, '');
+        const non = /^non-?(\w+)$/i.exec(x)?.[1];
+        const color = { white: 'W', blue: 'U', black: 'B', red: 'R', green: 'G' }[x.toLowerCase()];
+        if (/^(permanent|spell|other|and\/or|and)$/i.test(x)) return true;
+        if (color) return e.colors.includes(color);
+        return non ? !new RegExp(`\\b${non}\\b`, 'i').test(e.type) : new RegExp(`\\b${x}\\b`, 'i').test(e.type);
+      }),
+    );
+  const hits = events.filter(fits);
+  return /^one/i.test(m[1] ?? '') ? new Set(hits.map((e) => e.batch)).size : hits.length;
+}
+
 const deckOf = (name: string, cards: [CardDef, number][]): Deck => ({ name, defs: cards.map(([d]) => d), entries: cards.map(([d, qty]) => ({ defId: d.id, qty, section: 'main' })) });
 /** Awaits before a run counts as going round in circles. */
 const MAX_WAITS = 4000;
@@ -79,7 +125,7 @@ export async function tryCard(def: CardDef): Promise<Tryout> {
   const bot = engine.state.order[1];
   const many = <T,>(xs: T[], qty: number) => xs.map((x): [T, number] => [x, qty]);
   engine.apply(host, { type: 'setDeck', deck: deckOf('h', [...many(THEIRS, 1), [BASICS[0], 40]]) });
-  engine.apply(bot, { type: 'setDeck', deck: deckOf('b', [[def, 1], ...many(BASICS, 12), ...many(OWN, 1), ...many(PILE, 5)]) });
+  engine.apply(bot, { type: 'setDeck', deck: deckOf('b', [[def, 1], ...many(BASICS, 12), ...many(OWN, 1), ...many(FRIENDS, 1), ...many(PILE, 5)]) });
   engine.apply(host, { type: 'start' });
   engine.apply(host, { type: 'keep' });
   engine.apply(bot, { type: 'keep' });
@@ -107,6 +153,8 @@ export async function tryCard(def: CardDef): Promise<Tryout> {
   const facts: Record<Phase, Facts> = { cast: noFacts(), later: noFacts(), dies: noFacts() };
   const chats: { phase: Phase; text: string }[] = [];
   const errors: string[] = [];
+  const events: Record<Phase, Event[]> = { cast: [], later: [], dies: [] };
+  let batch = 0;
   const listeners = new Set<() => void>();
 
   const note = (before: GameState, a: Action, what: string) => {
@@ -142,8 +190,9 @@ export async function tryCard(def: CardDef): Promise<Tryout> {
         f.found += ids.filter((id) => from(id) === 'library').length;
         if (a.to.zone === 'graveyard') {
           f.discard += ids.filter((id) => from(id) === 'hand').length;
-          f.sacrifice += ids.filter((id) => from(id) === 'battlefield').length;
         }
+        // out and back in again is no loss
+        if (a.to.zone === 'graveyard' || (a.to.zone !== 'hand' && /\bexiles? (all|each)\b/i.test(face.oracleText ?? ''))) f.sacrifice += ids.filter((id) => from(id) === 'battlefield').length;
         return say(`moves ${ids.map((id) => `${nameOf(before, id)} (${from(id)})`).join(', ')} to ${a.to.zone}`);
       }
       case 'tap':
@@ -169,6 +218,18 @@ export async function tryCard(def: CardDef): Promise<Tryout> {
         return e.message;
       }
       note(before, a, what);
+      batch++;
+      const seen = new Set(before.battlefield);
+      const event = (what: Event['what'], id: CardId) => {
+        // nobody is there to see it yet
+        if (id !== card && !before.battlefield.includes(card)) return;
+        const x = s().cards[id];
+        const d = s().defs[x.defId];
+        events[phase].push({ what, self: id === card, type: `${x.isToken && !/\bToken\b/.test(d.typeLine) ? 'Token ' : ''}${frontFace(d).typeLine}`, colors: frontFace(d).manaCost ?? '', power: ptNums(s(), x).p, cmc: d.cmc, batch });
+      };
+      if (a.type === 'attack') event('attack', a.cards.includes(card) ? card : a.cards[0]);
+      for (const id of s().battlefield) if (!seen.has(id) && s().cards[id].controller === bot) event('enters', id);
+      if (a.type === 'move' && a.cards.length === 1 && before.cards[a.cards[0]].zone === 'hand' && !isLand(before.defs[before.cards[a.cards[0]].defId]) && frontFace(before.defs[before.cards[a.cards[0]].defId]).name === what) event('cast', a.cards[0]);
       listeners.forEach((l) => l());
       return null;
     },
@@ -210,6 +271,8 @@ export async function tryCard(def: CardDef): Promise<Tryout> {
     if (s().turn.active === bot) errors.push('never passed its turn');
     if (onBoard()) {
       phase = 'later';
+      // a creature, an artifact and a land to go on with
+      engine.apply(bot, { type: 'move', cards: [...FRIENDS.filter((d) => Object.values(s().cards).some((c) => c.zone === 'library' && s().defs[c.defId].name === d.name)).flatMap((d) => take(bot, d, 1)), ...take(bot, BASICS[4], 1)], to: { zone: 'hand' } });
       engine.apply(host, { type: 'passTurn' });
       listeners.forEach((l) => l());
       await settle();
@@ -242,7 +305,7 @@ export async function tryCard(def: CardDef): Promise<Tryout> {
   const read = playText(def, { transformed: false } as never, spell);
   const text: Record<Phase, string[]> = {
     // its own idea of what happens on arrival, plus the lines the bot's reader leaves out
-    cast: lines.filter((l) => read.includes(l) || /^(?!when).*\benters with\b|^as an additional cost\b/i.test(l)),
+    cast: lines.filter((l) => read.includes(l) || /^(?!when)[^,—]*\benters\b[^.]*\bwith\b|^as an additional cost\b|^when you cast this spell\b/i.test(l)),
     later: lines.filter(isTurnTrigger),
     dies: lines.flatMap((l) => {
       const t = deathTrigger(face, l);
@@ -252,14 +315,29 @@ export async function tryCard(def: CardDef): Promise<Tryout> {
   const spare = lines.some(spareAbility) || /\bPlaneswalker\b/.test(face.typeLine);
   for (const p of ['cast', 'later', 'dies'] as const) {
     if (modal || (p !== 'dies' && spare) || (p !== 'cast' && spell)) continue; // it can't be told which line did what
+    if (p === 'dies' && phase !== 'dies') continue; // gone before that
     const all = text[p].map((l) => ({ l, e: expected(l) }));
+    for (const l of lines) {
+      const n = times(l, events[p], face.name);
+      if (n === null || (p === 'cast' && read.includes(l)) || n === 0) continue;
+      const e = expected(l.replace(/^[^,]*, /, ''));
+      for (const k of Object.keys(e.facts) as Fact[]) {
+        if (e.facts[k] && Number.isNaN(n)) e.depends.add(k);
+        e.facts[k] *= Number.isNaN(n) ? 1 : n;
+      }
+      all.push({ l, e });
+    }
     for (const k of Object.keys(facts[p]) as Fact[]) {
       const want = all.reduce((n, x) => n + x.e.facts[k], 0);
       const got = facts[p][k];
       const is = (set: 'depends' | 'optional') => all.some((x) => x.e[set].has(k));
-      const from = all.filter((x) => x.e.facts[k]).map((x) => x.l).join(' / ') || text[p].join(' / ');
+      const from = all.filter((x) => x.e.facts[k]).map((x) => x.l).join(' / ') || all.map((x) => x.l).join(' / ');
       if (got === want && !is('depends')) continue;
+      if (got && all.some((x) => x.e.facts[k] && grows(x.l))) continue;
       if (!got && !want) continue;
+      // paid so a land needn't come in tapped, and a cost with a choice
+      if (k === 'life' && lines.some((l) => l.includes(`you may pay ${-got} life. If you don't`))) continue;
+      if (lines.some((l) => /^as an additional cost\b.* or /i.test(l)) && ['discard', 'sacrifice', 'life'].includes(k)) continue;
       // its own creatures in a board wipe, and one ability that triggered on each of two deaths
       if (k === 'sacrifice' && !want && /\b(destroy|exile) all\b/i.test(from)) continue;
       if (p === 'dies' && got === want * 2) continue;
@@ -276,7 +354,7 @@ export async function tryCard(def: CardDef): Promise<Tryout> {
   for (const c of chats) {
     const line = /^[^:]+?: (.+)$/.exec(c.text)?.[1] ?? '';
     const add = (problem: Problem, detail: string) => out.findings.push({ problem, phase: c.phase, detail, line });
-    if (/please do that\.$|I didn't do anything|^[^:]+: I choose "/.test(c.text)) continue;
+    if (/please do that\.$|I didn't do anything|^[^:]+: I choose "|^[^:]+? on my /.test(c.text)) continue;
     // the table can't carry out "target creature" when nobody says which
     if (/\btarget (?!player|opponent|spell|[^.]*\bspell\b|[^.]*\bcards?\b)/i.test(line)) add('missed', 'names no target');
     const all = /\b(?:destroy|exile|return|sacrifices?) (?:all|each) (?!other)([^.,]*)/i.exec(line)?.[1] ?? '';
@@ -290,28 +368,33 @@ export async function tryCard(def: CardDef): Promise<Tryout> {
     out.findings.push({ problem: 'illegal target', phase: 'cast', detail: "a helpful Aura on an opponent's creature", line: lines.at(-1)! });
   }
 
-  // did it point at something legal?
+  // did it point at something legal, and at one thing for every "target"?
   for (const c of chats) {
-    const ask = /^(.+?) on (?:Hana's )?(.+?): (.+?) Hana, please do that\.$/.exec(c.text);
+    const ask = /^(.+?) on ((?:my |Hana).+?): (.+)$/.exec(c.text);
     if (!ask) continue;
-    const target = [...THEIRS, ...OWN].find((d) => d.name === ask[2]);
-    const w = wanted(ask[3]);
-    if (/\btarget\b.*\btarget\b/i.test(ask[3]) && !/\b(kicked|"|copy|target player)\b|"/i.test(ask[3])) out.findings.push({ problem: 'missed', phase: c.phase, detail: 'names one target of several', line: ask[3] });
-    if (!w || !target) continue;
-    const id = Object.values(s().cards).find((x) => x.defId === target.id)!;
-    const pt = ptNums(s(), id);
-    const wrong = w.wrong({
-      type: target.typeLine,
-      colors: [...new Set([...(frontFace(target).manaCost ?? '').matchAll(/[WUBRG]/g)].map((x) => x[0]))],
-      power: pt.p,
-      toughness: pt.t,
-      manaValue: target.cmc,
-      keywords: ['Flying', 'Defender'].filter((k) => hasKeyword(target, id, k as 'Flying')).map((k) => k.toLowerCase()),
-      tapped: false,
-      mine: id.owner === bot,
-      commander: isCommander(s(), id),
-    });
-    if (wrong.length) out.findings.push({ problem: 'illegal target', phase: c.phase, detail: `picked ${target.name}, needs: ${w.text} (${wrong.join(', ')})`, line: ask[3] });
+    const effect = ask[3].replace(/ Hana, please do that\.$/, '');
+    const picked = [...THEIRS, ...OWN, ...FRIENDS].filter((d) => new RegExp(`\\b(my|Hana's) ${d.name}\\b`).test(ask[2]));
+    const phrases = [...effect.replace(/"[^"]*"/g, '""').matchAll(/\btarget (?!player|opponent)/gi)].map((m) => wanted(effect.slice(m.index)));
+    const needs = phrases.filter((w) => w !== null);
+    if (needs.length > 1 && picked.length < needs.length && !/\b(kicked|copy|up to)\b/i.test(effect)) out.findings.push({ problem: 'missed', phase: c.phase, detail: 'names one target of several', line: effect });
+    if (!needs.length) continue;
+    for (const target of picked) {
+      const id = Object.values(s().cards).find((x) => x.defId === target.id)!;
+      const pt = ptNums(s(), id);
+      const card = {
+        type: target.typeLine,
+        colors: [...new Set([...(frontFace(target).manaCost ?? '').matchAll(/[WUBRG]/g)].map((x) => x[0]))],
+        power: pt.p,
+        toughness: pt.t,
+        manaValue: target.cmc,
+        keywords: ['Flying', 'Defender'].filter((k) => hasKeyword(target, id, k as 'Flying')).map((k) => k.toLowerCase()),
+        tapped: false,
+        mine: id.owner === bot,
+        commander: isCommander(s(), id),
+      };
+      const wrong = needs.map((w) => w.wrong(card));
+      if (wrong.every((x) => x.length)) out.findings.push({ problem: 'illegal target', phase: c.phase, detail: `picked ${target.name}, needs: ${needs[0].text} (${wrong[0].join(', ')})`, line: effect });
+    }
   }
   return out;
 }

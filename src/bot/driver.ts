@@ -20,7 +20,7 @@ import type { ChatMsg, Provider, ReactionLevel } from './providers';
 import { ProviderError } from './providers/types';
 import { cloneMemo, newTurnMemo, briefing, optionsText, type PendingAttack, type TurnMemo } from './options';
 import { runTool, toolsFor, unfinished, type ToolCtx } from './tools';
-import { deaths, deathTriggers, type Trigger } from './triggers';
+import { arrivals, castTriggers, deaths, deathTriggers, enterTriggers, type Trigger } from './triggers';
 import { combatFingerprint, describeCombat, lastSeq, saidDone } from './combat';
 import { turnTriggers } from './effects';
 import { manaSources } from './mana';
@@ -67,7 +67,7 @@ export const LIMITS = {
   waiting: 5,
   /** Chat lines one person can have answered per minute, since each can be a model run on the host's computer or bill. */
   chatPerMinute: 10,
-  /** Death triggers waiting to be carried out, for all bots together. */
+  /** Triggers waiting to be carried out, for all bots together. */
   triggers: 40,
   /** Guided play: how long one question may take before the standard play is used. */
   askMs: 20_000,
@@ -81,7 +81,7 @@ type Job = {
   | { key: string; kind: 'chat'; bot: PlayerId; from: string; text: string }
   | { key: string; kind: 'react'; bot: PlayerId; turn: number; step: string }
   | { key: string; kind: 'block'; bot: PlayerId; attack: IncomingAttack }
-  /** Something of its triggered on creatures dying. */
+  /** Something of its triggered. */
   | { key: string; kind: 'trigger'; bot: PlayerId }
   /** It lost on its own turn: pass, or everyone waits for it. */
   | { key: string; kind: 'out'; bot: PlayerId; turn: number }
@@ -293,8 +293,8 @@ export class BotDriver {
     return true;
   }
 
-  /** Creatures that died since the last look, and what that sets off for the bots. */
-  private watchDeaths(s: GameState, fresh: LogEntry[], bots: PlayerId[]) {
+  /** What died or arrived since the last look, and what that sets off for the bots. */
+  private watchBoard(s: GameState, fresh: LogEntry[], bots: PlayerId[]) {
     const prev = this.prev;
     this.prev = s;
     if (!prev || prev === s || s.phase !== 'playing') return;
@@ -305,7 +305,8 @@ export class BotDriver {
       return;
     }
     const dead = deaths(prev, s, fresh);
-    for (const bot of bots) this.triggers.push(...deathTriggers(prev, bot, dead, s.seq));
+    const came = arrivals(prev, s);
+    for (const bot of bots) this.triggers.push(...deathTriggers(prev, bot, dead, s.seq), ...enterTriggers(s, bot, came, s.seq));
     this.triggers = this.triggers.filter((t) => bots.includes(t.bot)).slice(0, LIMITS.triggers);
   }
 
@@ -330,7 +331,7 @@ export class BotDriver {
     // chat mentions (from people only, so two bots can't talk forever)
     const fresh = s.log.filter((e) => e.seq > this.lastLogSeq);
     if (s.log.length) this.lastLogSeq = Math.max(this.lastLogSeq, s.log[s.log.length - 1].seq);
-    this.watchDeaths(s, fresh, bots);
+    this.watchBoard(s, fresh, bots);
     for (const bot of new Set(this.triggers.map((t) => t.bot))) this.blockFirst({ key: `trigger:${bot}`, kind: 'trigger', bot });
     if (s.phase !== 'lobby') {
       for (const e of fresh) {
@@ -590,6 +591,10 @@ export class BotDriver {
         play = `play${++this.playSeq}`;
         this.plays.set(play, { bot: job.bot, what, ban, memos: new Map([...this.memos].map(([k, m]) => [k, cloneMemo(m)])) });
         if (this.plays.size > MAX_PLAYS) this.plays.delete(this.plays.keys().next().value!);
+      },
+      cast: (id) => {
+        const s = this.deps.getState()!;
+        if (job.epoch === this.epoch) this.triggers.push(...castTriggers(s, job.bot, id, s.seq));
       },
       book: newBook(),
       findToken: this.deps.findToken,

@@ -10,6 +10,7 @@ export interface Facts {
   found: number;
   counters: number;
   discard: number;
+  /** Its own permanents gone, exiled ones too. */
   sacrifice: number;
   mill: number;
 }
@@ -22,16 +23,17 @@ const COUNT = '(a|an|another|one|two|three|four|five|six|seven|eight|nine|ten|\\
 const n = (w: string) => N[w.toLowerCase()] ?? Number(w);
 
 /** Words that make the amount, or whether it happens at all, depend on the game. */
-const DEPENDS = /\b(if|unless|instead|for each|equal to|x|where|choose|when you do|that many|that much|any number|half|twice|random|otherwise|as long as|flip|roll|vote|pay|may sacrifice|may discard|may reveal|repeat)\b/i;
+const DEPENDS = /\b(if|unless|instead|for each|equal to|x|where|choose|when you do|that many|that much|any number|half|twice|otherwise|as long as|flip|roll|vote|pay|may sacrifice|may discard|may reveal|repeat)\b/i;
 
 const SUBJECT = '(?<who>you and (?:target|that) (?:opponent|player) each|each player|each (?:other player|opponent)|(?:target|that|defending|chosen|another target) (?:player|opponent)|an opponent|its (?:controller|owner)|their controllers?|they|you)\\b';
 const DOES: [Fact, string][] = [
   ['draw', `draws? ${COUNT} (?:additional )?cards?\\b`],
   ['life', `gains? (\\d+) life\\b`],
   ['life', `loses? (\\d+) life\\b`],
+  ['life', `deals (\\d+) damage to (?:you|each player|each creature and each player)\\b`],
   ['tokens', `creates? [^.]*?\\btokens?\\b[^.]*`],
   ['found', `search(?:es)? (?:your|their) library for (?:up to )?${COUNT}\\b`],
-  ['counters', `(?:puts?|enters with) ${COUNT} (?:additional )?[^.]{1,30}? counters? on\\b`],
+  ['counters', `(?:puts?|enters(?: tapped)? with) ${COUNT} (?:additional )?[^.]{1,30}? counters? on\\b`],
   ['discard', `discards? ${COUNT} cards?\\b`],
   ['discard', `discards? (?:your|their) hand\\b`],
   ['sacrifice', `sacrifices? (?:${COUNT}|this|it)\\b`],
@@ -50,7 +52,7 @@ export interface Expected {
 /** Read one line. The subject carries on through a sentence: "target player draws two cards and loses 2 life". */
 export function expected(line: string): Expected {
   const out: Expected = { facts: noFacts(), depends: new Set(), optional: new Set() };
-  const text = line.replace(/\([^)]*\)/g, '').replace(/"[^"]*"/g, '""');
+  const text = line.replace(/\([^)]*\)/g, '').replace(/"[^"]*"/g, '""').replace(/\binvestigate\b/gi, 'create a Clue token');
   for (const sentence of text.split(/(?<=\.)\s+/)) {
     // "That creature's controller creates…", and a cost it never pays
     let who = /^(that|the) [\w' ]*controller\b/i.test(sentence) ? 'its controller' : 'you';
@@ -73,11 +75,14 @@ export function expected(line: string): Expected {
         continue;
       }
       const amount = n(new RegExp(re, 'i').exec(does)?.[1] ?? '1');
-      out.facts[fact] += fact === 'life' && /^lose/i.test(does) ? -amount : amount;
+      out.facts[fact] += fact === 'life' && /^(lose|deals)/i.test(does) ? -amount : amount;
     }
   }
   return out;
 }
+
+/** Amounts that grow with something counted: only whether it happened can be checked. */
+export const grows = (line: string) => /\bfor each\b|\bcounters? on each\b|\b(your|their) hand,/i.test(line);
 
 /** What a target must be, from "target nonblack creature with mana value 3 or less". Null when the line has no such target. */
 export interface Wanted {
@@ -93,6 +98,7 @@ export function wanted(line: string): Wanted | null {
   if (!m || /\bcards?\b/i.test(m[1] + m[2].slice(0, 12))) return null;
   const what = m[1].toLowerCase();
   const rest = m[2].toLowerCase();
+  const lastOnly = /,? (or|and) creatures?$/.test(what); // "artifact or creature with flying"
   return {
     text: `${m[1]}${m[2]}`,
     wrong(c) {
@@ -114,15 +120,16 @@ export function wanted(line: string): Wanted | null {
         if (w === 'untapped' && c.tapped) out.push(w);
         if (/^(attacking|blocking)$/.test(w)) out.push(w); // nobody is in combat in the bot's main step
       }
+      const spared = lastOnly && !isType('creature');
       const num = (re: RegExp, have: number) => {
-        const x = re.exec(rest);
+        const x = spared ? null : re.exec(rest);
         if (x && (x[2] === 'less' ? have > Number(x[1]) : have < Number(x[1]))) out.push(x[0]);
       };
       num(/\bpower (\d+) or (less|greater)/, c.power);
       num(/\btoughness (\d+) or (less|greater)/, c.toughness);
       num(/\bmana value (\d+) or (less|greater)/, c.manaValue);
       const kw = /\bwith (flying|defender|trample|haste|deathtouch|reach)\b/.exec(rest)?.[1];
-      if (kw && !c.keywords.includes(kw)) out.push(`with ${kw}`);
+      if (kw && !spared && !c.keywords.includes(kw)) out.push(`with ${kw}`);
       const not = /\bwithout (flying|defender)\b/.exec(rest)?.[1];
       if (not && c.keywords.includes(not)) out.push(`without ${not}`);
       if (/^ you (control|own)\b/.test(rest) && !c.mine) out.push('its own');

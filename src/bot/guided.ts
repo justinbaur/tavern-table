@@ -9,16 +9,22 @@
 
 import type { CardDef, CardId, CardInstance, GameState, PlayerId } from '../game/types';
 import {
+  aimsOf,
+  priceOf,
   attackChoices,
   castable,
   closeLines,
   controlledBy,
+  comesIn,
   creaturesOf,
+  discards,
+  giveUp,
   goodModes,
   instantOnly,
   lineRoute,
   loyaltyAbilities,
   opponentsOf,
+  ownTargets,
   pickLand,
   powerOf,
   regrowable,
@@ -27,21 +33,25 @@ import {
   spellLines,
   targetsFor,
   threat,
+  wayToPay,
   wiped,
+  wipeOf,
   wipeWorthIt,
+  type AbilityUse,
   type GoodMode,
   type SpellLine,
   type Target,
 } from './autopilot';
 import { isCommander } from '../game/keywords';
 import { blockPlans, fight, totalDamage, type Block, type BlockPlan } from './blocks';
-import { cardFates, responses, type Fate } from './combat';
-import { ANY_OF_MINE, callsFor, forEach, modesOf, ownHalf, playText, recursion, spellModes, turnTriggerLines, type Modes } from './effects';
+import { cardFates, responses } from './combat';
+import { ANY_OF_MINE, bySelf, callsFor, conditionOf, extraCost, forEach, modesOf, optionOf, ownHalf, playText, recursion, spellModes, turnTriggerLines, type EffectCall, type Modes } from './effects';
+import { thingOf } from './filter';
 import { costNow } from './mana';
 import { isCreature, ptNums, type PendingAttack } from './options';
 import type { AskOptions, ChatMsg, Completion } from './providers';
-import { runTool, TOOLS, type ToolCall, type ToolCtx, type ToolDef } from './tools';
-import type { Trigger } from './triggers';
+import { arrive, runTool, tapFor, TOOLS, type ToolCall, type ToolCtx, type ToolDef } from './tools';
+import { attackTriggers, type Trigger } from './triggers';
 import { frontFace, isLand } from './view';
 
 export interface GuidedDeps {
@@ -73,8 +83,10 @@ export const calledOff = (s: GameState, a: IncomingAttack) => a.seq !== undefine
 
 /** The model gets at most this many tool calls to work out one unusual card. */
 const HARD_CARD_STEPS = 3;
-/** Death triggers carried out in a row; the driver comes back for the rest. */
+/** Triggers carried out in a row; the driver comes back for the rest. */
 const TRIGGERS_AT_ONCE = 20;
+/** How often one ability may trigger in a turn, so two cards that set each other off come to an end. */
+const SAME_TRIGGER = 10;
 const HARD_CARD_TOOLS = ['draw', 'create_token', 'add_counter', 'change_life', 'search_library', 'move_card', 'done'];
 
 const nameOf = (s: GameState, c: CardInstance) => (s.defs[c.defId] && !c.faceDown ? frontFace(s.defs[c.defId], c.transformed).name : 'a face-down card');
@@ -181,28 +193,40 @@ export class GuidedPlay {
       if (this.d.ctx.act({ type: 'nextStep' })) break;
     }
     await this.main();
-    for (const a of spareAbilities(this.s, this.me, this.d.ctx.turn)) {
-      // an earlier one may have used the mana
-      if (!this.d.live() || a.tap.some((id) => this.s.cards[id]?.tapped)) continue;
-      const key = `${a.card.id}:${a.text}`;
-      if (used.has(key)) continue;
-      await this.d.pace();
-      this.use(a.card, key);
-      if (!this.d.ctx.act({ type: 'tap', cards: a.tap, tapped: true })) await this.resolve(a.card.id, a.text);
-    }
+    await this.abilities();
     await this.triggers();
   }
 
-  /** Carry out what triggered on creatures dying. */
+  /** Use abilities with the mana that's left; `early`: only fetch lands. */
+  private async abilities(early = false) {
+    const used = this.d.ctx.turn.activated;
+    const key = (a: AbilityUse) => `${a.card.id}:${a.text}`;
+    while (this.d.live()) {
+      const a = spareAbilities(this.s, this.me, this.d.ctx.turn, early).find((x) => !used.has(key(x)));
+      if (!a) return;
+      await this.d.pace();
+      const name = nameOf(this.s, a.card);
+      this.use(a.card, key(a));
+      if (tapFor(this.d.ctx, a.tap, a.spent ?? [], a.pain)) continue;
+      if (a.pay?.length) await this.run(a.pay, 1, a.card.id);
+      if (a.gone) this.toGraveyard([a.card.id]);
+      await this.resolve(a.card.id, a.text, undefined, undefined, name);
+    }
+  }
+
+  /** Carry out what triggered on creatures dying, cards arriving and spells cast. */
   async triggers() {
     for (let i = 0; i < TRIGGERS_AT_ONCE && this.d.live(); i++) {
       const t = this.d.nextTrigger();
       if (!t) return;
-      const key = t.once ? `${t.card}:${t.effect}` : `${t.card}:${t.effect}:${t.seq}`;
-      if (this.d.ctx.turn.activated.has(key)) continue;
+      const { activated } = this.d.ctx.turn;
+      let n = 1;
+      while (activated.has(`${t.card}:${t.effect}#${n}`)) n++;
+      if (n > (t.once ? 1 : SAME_TRIGGER)) continue;
+      const key = `${t.card}:${t.effect}#${n}`;
       await this.d.pace();
       this.d.ctx.begin?.(`${t.name}'s ability`, `use:${key}`);
-      this.d.ctx.turn.activated.add(key);
+      activated.add(key);
       await this.resolve(t.card, t.effect, undefined, t);
     }
   }
@@ -256,9 +280,15 @@ export class GuidedPlay {
   }
 
   private async land() {
-    if (this.d.ctx.turn.landPlayed || !this.d.live()) return;
-    const land = pickLand(this.s, this.me, this.d.ctx.turn);
-    if (land) await this.tool('play_card', { card: this.h(land.id) });
+    if (!this.d.live()) return;
+    const land = this.d.ctx.turn.landPlayed ? null : pickLand(this.s, this.me, this.d.ctx.turn);
+    if (land) {
+      await this.tool('play_card', { card: this.h(land.id) });
+      this.d.ctx.turn.owed.length = 0;
+      const now = this.s.cards[land.id];
+      if (now?.zone === 'battlefield') for (const line of playText(this.s.defs[now.defId], now, false)) await this.resolve(land.id, line);
+    }
+    await this.abilities(true);
   }
 
   private async pickLine(lines: SpellLine[]): Promise<SpellLine> {
@@ -271,7 +301,7 @@ export class GuidedPlay {
     const def = this.s.defs[c.defId];
     const what = `${frontFace(def).name} (${oneLine((frontFace(def).oracleText ?? '').trim())})`;
     if (roleOf(def) === 'wipe') {
-      if (wipeWorthIt(this.s, this.me) && (await this.choose(`Cast ${what} now?`, ['Cast it', 'Hold it for later'])) === 0) await this.cast(c);
+      if (wipeWorthIt(this.s, this.me, frontFace(def).oracleText) && (await this.choose(`Cast ${what} now?`, ['Cast it', 'Hold it for later'])) === 0) await this.cast(c);
       return;
     }
     if (roleOf(def) === 'modal') return this.castModal(c);
@@ -303,7 +333,7 @@ export class GuidedPlay {
   }
 
   private targetLabel(t: Target): string {
-    if ('player' in t) return `${this.s.players[t.player].name} (this finishes them)`;
+    if ('player' in t) return `${this.s.players[t.player].name} (life ${this.s.players[t.player].life})`;
     return `${this.s.players[t.card.controller]?.name}'s ${describe(this.s, t.card)}`;
   }
 
@@ -311,121 +341,223 @@ export class GuidedPlay {
     const def = this.s.defs[c.defId];
     const face = frontFace(def);
     const spell = /\b(Instant|Sorcery)\b/.test(face.typeLine);
+    const extra = extraCost(def);
     const out = await this.tool('play_card', { card: this.h(c.id) });
     const now = this.s.cards[c.id];
     if (now?.zone !== (spell ? 'graveyard' : 'battlefield')) return this.d.trace(`couldn't cast ${face.name}: ${out.split('\n')[0]}`);
     this.d.ctx.turn.owed.length = 0; // its text is carried out right here
+    const way = extra && wayToPay(this.s, this.me, extra, c.id);
+    if (way) await this.run([way], 1, c.id);
     if (!spell && face.loyalty && /^\d+$/.test(face.loyalty)) this.d.ctx.act({ type: 'counter', cards: [c.id], kind: 'loyalty', delta: Number(face.loyalty) });
     if (/\bAura\b/.test(face.typeLine)) {
       const mine = creaturesOf(this.s, this.me).sort((a, b) => threat(this.s, b) - threat(this.s, a))[0];
-      if (target) this.announce(face.name, face.oracleText ?? '', target);
+      if (target) this.announce(face.name, face.oracleText ?? '', [target]);
       else if (mine) this.say(`${face.name} goes on my ${nameOf(this.s, mine)}.`);
-      return;
     }
     for (const line of playText(def, now, spell)) {
       if (line.startsWith('•')) continue; // an option of the "choose one" line above it
       if (modes && /^choose\b/i.test(line)) await this.modes(c.id, face.name, modes);
-      else await this.resolve(c.id, line, target);
+      else await this.resolve(c.id, line, /\bAura\b/.test(face.typeLine) ? undefined : target);
     }
   }
 
   private async modes(id: CardId, name: string, modes: GoodMode[], t?: Trigger) {
     this.say(`${name}: I choose "${modes.map((m) => oneLine(m.text, 120)).join('" and "')}"`);
-    for (const m of modes) await this.resolve(id, m.text, m.target, t);
+    for (const m of modes) {
+      // "destroy target artifact" and "destroy target creature": not the same artifact creature twice
+      const again = m.target && !this.fresh([m.target]).length;
+      await this.resolve(id, m.text, again ? (this.fresh(targetsFor(this.s, this.me, m.text, 0))[0] ?? m.target) : m.target, t);
+    }
   }
 
   // ---- card text ----
 
   /** Carry out one line of a card's text: in code when it's fully understood, by telling the table when it's theirs to do, otherwise by asking the model. */
-  private async resolve(id: CardId, line: string, target?: Target, trigger?: Trigger) {
+  private async resolve(id: CardId, text: string, target?: Target, trigger?: Trigger, called?: string): Promise<void> {
     if (!this.d.live()) return;
     const c = this.s.cards[id];
-    const name = trigger?.name ?? (c ? nameOf(this.s, c) : 'My card');
+    const name = trigger?.name ?? called ?? (c ? nameOf(this.s, c) : 'My card');
     const times = trigger?.times ?? 1;
     const title = times > 1 ? `${name} (${times} times)` : name;
+    const depends = conditionOf(text);
+    if (depends && !depends.holds(this.s, this.me, id)) return this.d.trace(`${name}: "${oneLine(text, 80)}" doesn't apply`);
     const def = c && this.s.defs[c.defId];
-    const modal = def && modesOf(frontFace(def, c.transformed).oracleText ?? '', line);
+    // "put a counter on Elenda" is about the card itself
+    const said = depends ? depends.rest : text;
+    const line = def && !c.faceDown && !/\b(Instant|Sorcery)\b/.test(frontFace(def, c.transformed).typeLine) ? bySelf(frontFace(def, c.transformed), said) : said;
+    const modal = def && modesOf(frontFace(def, c.transformed).oracleText ?? '', said);
     if (modal) {
       const good = goodModes(this.s, this.me, modal.modes, true);
       if (good.length) await this.modes(id, name, await this.pickModes(name, modal, good), trigger);
       return;
     }
-    const calls = callsFor(line, this.h(id));
+    const calls = callsFor(line, this.h(id), trigger?.about && this.h(trigger.about));
     const route = lineRoute(line);
     if (route === 'skip') return;
-    if (route === 'code' && trigger && !c) {
-      // a token that died is gone, and the draw tool wants to see the card that says so
-      for (const x of calls.filter((k) => k.name === 'draw')) this.d.ctx.act({ type: 'draw', n: Math.min(10, times * Number(x.input.count)) });
-      return this.run(calls.filter((k) => k.name !== 'draw'), line, times);
-    }
-    if (route === 'code') return this.run(calls, line, times);
+    if (route === 'code') return this.run(calls, times, id);
     if (route === 'count') {
       const each = forEach(line)!;
       const type = new RegExp(`\\b${each.what}\\b`, 'i');
       const n = controlledBy(this.s, this.me).filter((x) => (!each.other || x.id !== id) && (each.what === 'permanent' || type.test(this.s.defs[x.defId]?.typeLine ?? ''))).length;
       const key = 'count' in calls[0].input ? 'count' : 'amount';
-      if (n) await this.run([{ ...calls[0], input: { ...calls[0].input, [key]: n * Number(calls[0].input[key]) } }], each.rest, times);
+      if (n) await this.run([{ ...calls[0], input: { ...calls[0].input, [key]: n * Number(calls[0].input[key]) } }], times, id);
       return;
     }
-    if (route === 'regrow') return this.regrow(name, line, id, recursion(line)!);
-    if (route === 'target' || target) {
-      let t = target;
-      if (!t) {
-        // an ability that's happening anyway: take the best target there is, however small
-        const every = targetsFor(this.s, this.me, line, 0);
-        const all = this.fresh(every).length ? this.fresh(every) : every;
-        t = all[await this.choose(`${name}: "${oneLine(line)}" On what?`, all.map((x) => this.targetLabel(x)))];
-      }
-      if (t) this.announce(title, line, t);
-      return this.run(ownHalf(line, this.h(id)), line, times);
+    if (route === 'option') {
+      const { pay, then } = optionOf(line)!;
+      const way = wayToPay(this.s, this.me, [pay], id);
+      const worth = goodModes(this.s, this.me, [then])[0]?.value ?? 0;
+      if (!way || worth <= priceOf(this.s, this.me, way, id)) return this.d.trace(`${name}: it leaves "${oneLine(line, 80)}"`);
+      await this.run([way], 1, id);
+      return this.resolve(id, then, undefined, trigger ? { ...trigger, times: 1 } : undefined, name);
     }
+    if (route === 'regrow') {
+      await this.regrow(name, line, id, recursion(line)!);
+      // "…to your hand. Create a Food token."
+      const more = line.split(/(?<=\.) /).filter((x) => !recursion(x));
+      const rest = more.filter((x) => ['announce', 'wipe', 'target'].includes(lineRoute(x))).join(' ');
+      if (rest) this.say(`${name}: ${oneLine(rest)}`);
+      return this.run(more.flatMap((x) => ownHalf(x, this.h(id))), times, id);
+    }
+    if (route === 'target' || target) return this.target(id, title, line, times, target);
     if (route === 'wipe') {
-      const to: Fate = /\bexile all/i.test(line) ? 'exile' : 'graveyard';
-      const mine = wiped(this.s, this.me, line).map((x) => x.id);
+      const { exile } = wipeOf(line)!;
+      // before the wipe: "return a creature you control to its owner's hand, then destroy all creatures"
+      const [first, ...after] = line.split(/(?<=\.) /);
+      await this.run(ownHalf(first, this.h(id)), 1, id);
+      const mine = wiped(this.s, this.me, line, this.me, id).map((x) => x.id);
       this.say(`${name}: ${line} Everyone, please move yours.`);
-      if (to === 'graveyard') this.toGraveyard(mine);
-      else if (mine.length) this.d.ctx.act({ type: 'move', cards: mine, to: { zone: to } });
+      if (!exile) this.toGraveyard(mine);
+      else if (mine.length) this.d.ctx.act({ type: 'move', cards: mine, to: { zone: 'exile' } });
+      for (const x of after) {
+        const then = x.replace(/^Then (.)/, (_, y: string) => y.toUpperCase());
+        if (['code', 'count'].includes(lineRoute(then))) await this.resolve(id, then, undefined, undefined, name);
+      }
       return;
     }
     if (route === 'announce') {
-      // "target player loses 1 life": whoever is closest to losing
-      const foe = /\btarget (player|opponent)\b/i.test(line) && opponentsOf(this.s, this.me).sort((a, b) => this.s.players[a].life - this.s.players[b].life)[0];
-      if (foe) this.announce(title, line, { player: foe });
-      else this.say(`${title}: ${effectOnly(line)}`);
-      return this.run(ownHalf(line, this.h(id), opponentsOf(this.s, this.me).length), line, times);
+      const best = [...opponentsOf(this.s, this.me)].sort((a, b) => this.s.players[a].life - this.s.players[b].life)[0];
+      // "target player loses 1 life": whoever is closest to losing; but good things are for itself
+      const good = /\btarget player('s life total| gains| draws| creates)/i.test(line);
+      const foe = /\b(target (player|opponent)|any target)\b/i.test(line) && !good && best;
+      if (foe) this.announce(title, line, [{ player: foe }]);
+      else this.say(`${title}${good ? ' on me' : ''}: ${effectOnly(line)}`);
+      return this.run(ownHalf(line, this.h(id), opponentsOf(this.s, this.me).length), times, id);
     }
     await this.hardCard(title, line, id);
   }
 
+  /** Text that targets permanents: choose each of them, say which, and do the bot's own part. */
+  private async target(id: CardId, title: string, line: string, times: number, given?: Target) {
+    const picks: Target[] = [];
+    const taken = (t: Target) => 'card' in t && picks.some((p) => 'card' in p && p.card.id === t.card.id);
+    let mine: CardInstance | undefined;
+    let first = given;
+    const aims = aimsOf(line);
+    for (const aim of aims.length ? aims : [null]) {
+      if (aim?.mine) {
+        mine = ownTargets(this.s, this.me, aim, id).find((c) => !taken({ card: c }));
+        if (mine) picks.push({ card: mine });
+        continue;
+      }
+      let t = first;
+      first = undefined;
+      if (!t) {
+        // an ability that's happening anyway: take the best target there is, however small
+        const every = targetsFor(this.s, this.me, line, 0, aim ?? undefined).filter((x) => !taken(x));
+        const all = this.fresh(every).length ? this.fresh(every) : every;
+        t = all[await this.choose(`${title}: "${oneLine(line)}" On what?`, all.map((x) => this.targetLabel(x)))];
+      }
+      if (t) picks.push(t);
+      if (t && 'player' in t) break;
+    }
+    if (picks.length) this.announce(title, line, picks);
+    const face = /\btarget (player|opponent)\b/i.test(line) && !picks.length;
+    const foe = face && [...opponentsOf(this.s, this.me)].sort((a, b) => this.s.players[a].life - this.s.players[b].life)[0];
+    if (foe) this.announce(title, line, [{ player: foe }]);
+    // a token of its own; "except it has haste" is for the table to remember
+    if (mine && /\bcreate a (?:tapped )?token that's a copy of target\b/i.test(line) && this.s.cards[mine.id]?.zone === 'battlefield') this.d.ctx.act({ type: 'cloneCard', card: mine.id });
+    // "exile target creature you control, then return it to the battlefield"
+    if (mine && !mine.isToken && /\bexile (another )?target [^.]*\byou (control|own)\b[^.]*[.,] (then )?return (it|that card|them) to the battlefield/i.test(line)) await this.blink(mine);
+    else if (mine && /\breturn (another )?target [^.]*\byou (control|own)\b[^.]* to (its|their) owner's hand/i.test(line)) this.d.ctx.act({ type: 'move', cards: [mine.id], to: { zone: 'hand' } });
+    if (mine && mine.tapped && /\buntap (it|that creature|(another |up to one )?target)\b/i.test(line)) this.d.ctx.act({ type: 'tap', cards: [mine.id], tapped: false });
+    return this.run(ownHalf(line, this.h(id)), times, id, mine);
+  }
+
+  /** Out and back in: it enters anew. */
+  private async blink(c: CardInstance) {
+    const { ctx } = this.d;
+    if (ctx.act({ type: 'move', cards: [c.id], to: { zone: 'exile' } })) return;
+    const def = this.s.defs[c.defId];
+    const how = comesIn(this.s, this.me, def, c.id);
+    if (ctx.act({ type: 'move', cards: [c.id], to: { zone: 'battlefield', controller: this.me } })) return;
+    ctx.turn.entered.add(c.id);
+    arrive(ctx, c.id, how);
+    for (const line of playText(def, this.s.cards[c.id], false)) await this.resolve(c.id, line);
+  }
+
   /** Bring back a card from its own graveyard. */
-  private async regrow(name: string, line: string, id: CardId, back: { type: string; to: 'hand' | 'battlefield' }) {
-    const picks = regrowable(this.s, this.me, back, id).slice(0, 3);
+  private async regrow(name: string, line: string, id: CardId, back: NonNullable<ReturnType<typeof recursion>>) {
+    // Reanimate
+    const costly = /\byou lose life equal to (its|that card's|that creature's) mana value/i.test(line);
+    const price = (c: CardInstance) => (costly ? (this.s.defs[c.defId]?.cmc ?? 0) : 0);
+    const picks = regrowable(this.s, this.me, back, id).filter((c) => !costly || this.s.players[this.me].life - price(c) >= 5).slice(0, 3);
     if (!picks.length) return;
     const c = picks[await this.choose(`${name}: "${oneLine(line)}" Which card?`, picks.map((x) => describe(this.s, x)))];
     await this.d.pace();
     const to = back.to === 'hand' ? ({ zone: 'hand' } as const) : ({ zone: 'battlefield', controller: this.me } as const);
-    if (!this.d.ctx.act({ type: 'move', cards: [c.id], to }) && back.to === 'battlefield') this.d.ctx.turn.entered.add(c.id);
+    const def = this.s.defs[c.defId];
+    const how = comesIn(this.s, this.me, def, c.id);
+    const pay = price(c);
+    if (this.d.ctx.act({ type: 'move', cards: [c.id], to })) return;
+    if (pay) this.d.ctx.act({ type: 'life', player: this.me, delta: -pay });
+    if (back.to !== 'battlefield') return;
+    this.d.ctx.turn.entered.add(c.id);
+    arrive(this.d.ctx, c.id, how);
+    if (def) for (const text of playText(def, this.s.cards[c.id], false)) await this.resolve(c.id, text);
   }
 
-  private async run(calls: { name: string; input: ToolCall['input'] }[], line: string, times = 1) {
+  /** Carry out calls from `callsFor`. `self`: the card they come from; `chosen`: its own permanent already picked as the target. */
+  private async run(calls: EffectCall[], times = 1, self?: CardId, chosen?: CardInstance) {
     for (const one of calls) {
+      if (!this.d.live()) return;
       const n = 'count' in one.input ? 'count' : 'amount';
       const call = times > 1 && n in one.input ? { ...one, input: { ...one.input, [n]: times * Number(one.input[n]) } } : one;
-      if (call.input.card !== ANY_OF_MINE) {
-        await this.tool(call.name, call.input);
-        continue;
-      }
-      // counters on a creature of its choice: the biggest, or all of them when the card says so
-      const mine = creaturesOf(this.s, this.me).sort((a, b) => threat(this.s, b) - threat(this.s, a));
-      for (const c of /\beach creature you control\b/i.test(line) ? mine : mine.slice(0, 1)) await this.tool(call.name, { ...call.input, card: this.h(c.id) });
+      const { ctx } = this.d;
+      const count = Number(call.input.count);
+      if (call.name === 'mill') {
+        ctx.act({ type: 'mill', n: Math.min(count, this.s.players[this.me].zones.library.length) });
+      } else if (call.name === 'discard') {
+        const hand = discards(this.s, this.me, self);
+        // "at random": not the ones it can best do without
+        const at = call.input.random ? this.s.seq % Math.max(1, hand.length) : 0;
+        const cards = [...hand.slice(at), ...hand.slice(0, at)].slice(0, count).map((c) => c.id);
+        if (cards.length) ctx.act({ type: 'move', cards, to: { zone: 'graveyard' } });
+      } else if (call.name === 'sacrifice' || call.name === 'bounce') {
+        const cards = giveUp(this.s, this.me, call.on!, self).slice(0, count).map((c) => c.id);
+        if (call.name === 'sacrifice') this.toGraveyard(cards);
+        else if (cards.length) ctx.act({ type: 'move', cards, to: { zone: 'hand' } });
+      } else if (call.name === 'draw' && !(self && this.s.cards[self])) {
+        // a token that's gone: the draw tool wants to see the card that says so
+        ctx.act({ type: 'draw', n: Math.min(10, count) });
+      } else if (call.input.card === ANY_OF_MINE) {
+        // counters on a creature of its choice: the biggest, or all of them when the card says so
+        const fits = (c: CardInstance) => (call.on ? !(call.on.other && c.id === self) && call.on.test(thingOf(this.s, c, this.me)) : isCreature(this.s.defs[c.defId], c));
+        const mine = controlledBy(this.s, this.me).filter(fits).sort((a, b) => threat(this.s, b) - threat(this.s, a));
+        if (String(call.input.kind).startsWith('-')) mine.reverse();
+        for (const c of call.each ? mine : chosen ? [chosen] : mine.slice(0, 1)) await this.tool(call.name, { ...call.input, card: this.h(c.id) });
+      } else await this.tool(call.name, call.input);
     }
   }
 
-  private announce(name: string, line: string, t: Target) {
-    if ('card' in t) this.aimed.add(t.card.id);
-    const who = 'player' in t ? t.player : t.card.controller;
-    const p = this.s.players[who]?.name ?? 'someone';
-    this.say(`${name} on ${'player' in t ? p : `${p}'s ${nameOf(this.s, t.card)}`}: ${oneLine(effectOnly(line), 180)} ${p}, please do that.`);
+  /** "Murder on Bram's Bear: destroy target creature. Bram, please do that." Names everything it picked, whoever's it is. */
+  private announce(name: string, line: string, ts: Target[]) {
+    const who = (t: Target) => ('player' in t ? t.player : t.card.controller);
+    const p = (id: PlayerId) => this.s.players[id]?.name ?? 'someone';
+    for (const t of ts) if ('card' in t && who(t) !== this.me) this.aimed.add(t.card.id);
+    const on = ts.map((t) => ('player' in t ? p(t.player) : `${who(t) === this.me ? 'my' : `${p(who(t))}'s`} ${nameOf(this.s, t.card)}`));
+    const others = [...new Set(ts.map(who))].filter((id) => id !== this.me).map(p);
+    this.say(`${name} on ${on.join(' and ')}: ${oneLine(effectOnly(line), 180)}${others.length ? ` ${others.join(' and ')}, please do that.` : ''}`);
   }
 
   /** Text the code can't read: a short tool run about this one card, with only the tools that could matter. */
@@ -493,6 +625,12 @@ export class GuidedPlay {
     const a = ctx.turn.pendingAttack;
     ctx.turn.pendingAttack = null;
     if (!a) return;
+    for (const t of attackTriggers(this.s, this.me, a.attackers.map((x) => x.id))) {
+      const c = this.s.cards[t.card];
+      if (!this.d.live() || c?.zone !== 'battlefield') continue;
+      this.use(c, `${t.card}:${t.effect}`);
+      await this.resolve(t.card, t.effect);
+    }
     await this.d.combat(a);
     this.casualties(a);
   }

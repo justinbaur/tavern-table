@@ -25,7 +25,10 @@ describe('AI tools: the coverage report', () => {
     expect(lineRoute('Each opponent loses 2 life.')).to.equal('announce');
     expect(lineRoute('Scry 2.')).to.equal('skip');
     expect(lineRoute('Flashback {2}{U}')).to.equal('skip');
-    expect(lineRoute('Draw two cards, then discard a card.')).to.equal('model');
+    expect(lineRoute('Draw two cards, then discard a card.')).to.equal('code');
+    expect(lineRoute('You may sacrifice a creature. If you do, draw two cards.')).to.equal('option');
+    expect(lineRoute('Take an extra turn after this one.')).to.equal('model');
+    expect(lineRoute('Target player draws X cards, where X is the number of Elves they control.')).to.equal('model');
   });
 
   it('counts what the code does in full', () => {
@@ -39,8 +42,10 @@ describe('AI tools: the coverage report', () => {
 
   it('says why a card falls short', () => {
     const why = (r: ReturnType<typeof creature>) => [r.how, r.lines.find((l) => l.why)?.why];
-    expect(why(creature('Whenever this creature attacks, draw a card.'))).to.deep.equal(['ignored', 'trigger: attacking or blocking']);
-    expect(why(creature('Landfall — Whenever a land you control enters, you gain 1 life.'))).to.deep.equal(['ignored', 'trigger: landfall']);
+    expect(why(creature('Whenever this creature blocks, draw a card.'))).to.deep.equal(['ignored', 'trigger: attacking or blocking']);
+    expect(creature('Whenever this creature attacks, draw a card.').how).to.equal('code');
+    expect(creature('Landfall — Whenever a land you control enters, you gain 1 life.').how).to.equal('code');
+    expect(why(creature('Landfall — Whenever a land you control enters, this creature gets +2/+2 until end of turn.'))).to.deep.equal(['ignored', 'trigger: landfall']);
     expect(why(creature('Whenever equipped creature dies, draw a card.'))).to.deep.equal(['ignored', 'trigger: something dies']);
     expect(creature('Whenever another creature you control dies, draw a card.').how).to.equal('code');
     expect(creature('Afterlife 2').how).to.equal('code');
@@ -61,7 +66,7 @@ describe('AI tools: the coverage report', () => {
   });
 
   it('leaves out basics, sideboard and tokens, and ranks the reasons', () => {
-    const defs = [card('Forest', 'Basic Land — Forest', undefined), card('A', 'Creature — Elf', '{G}', 'Whenever you cast a spell, draw a card.'), card('B', 'Creature — Elf', '{G}', 'Ward {2}'), card('C', 'Creature — Elf', '{G}')];
+    const defs = [card('Forest', 'Basic Land — Forest', undefined), card('A', 'Creature — Elf', '{G}', 'Whenever you cast a spell, untap all lands you control.'), card('B', 'Creature — Elf', '{G}', 'Ward {2}'), card('C', 'Creature — Elf', '{G}')];
     const r = deckReport({
       name: 'd',
       defs,
@@ -188,14 +193,14 @@ describe('AI tools: the survey', () => {
 
   it('groups wordings and counts the cards each would finish', () => {
     const defs = [
-      card('Elf Caller', 'Creature — Elf', '{G}', 'Whenever you cast an Elf spell, draw a card.'),
-      card('Goblin Caller', 'Creature — Goblin', '{R}', 'Whenever you cast a Goblin spell, create a Treasure token.'),
-      card('Both', 'Creature — Elf', '{G}', 'Whenever you cast an Elf spell, draw a card.\nWard {2}'),
+      card('Elf Caller', 'Creature — Elf', '{G}', 'Whenever an opponent casts an Elf spell, draw a card.'),
+      card('Goblin Caller', 'Creature — Goblin', '{R}', 'Whenever an opponent casts a Goblin spell, create a Treasure token.'),
+      card('Both', 'Creature — Elf', '{G}', 'Whenever an opponent casts an Elf spell, draw a card.\nWard {2}'),
     ];
     expect(template(defs[0], '{2}{G}: Elf Caller gets +2/+2.', new Set(['Elf']))).to.equal('{M}: ~ gets +N/+N.');
     const ranked = rankPatterns(defs.map((def) => ({ def, report: cardReport(def) })), (l) => l.how);
-    expect(ranked[0]).to.deep.include({ key: 'whenever you cast an type spell, …', cards: ['Elf Caller', 'Both'], finishes: ['Elf Caller'] });
-    expect(rankGroups(ranked)[0]).to.deep.include({ key: 'trigger: it casts a spell', finishes: ['Elf Caller', 'Goblin Caller'] });
+    expect(ranked[0]).to.deep.include({ key: 'whenever an opponent casts an type spell, …', cards: ['Elf Caller', 'Both'], finishes: ['Elf Caller'] });
+    expect(rankGroups(ranked)[0]).to.deep.include({ key: 'trigger: an opponent does something', finishes: ['Elf Caller', 'Goblin Caller'] });
   });
 
   it('plays a card and compares what happened with its text', async () => {
@@ -204,7 +209,8 @@ describe('AI tools: the survey', () => {
     expect(good.findings).to.deep.equal([]);
     const held = await tryCard(card('No', 'Instant', '{U}{U}', 'Counter target spell.'));
     expect(held.findings.map((f) => f.problem)).to.deep.equal(['never played']);
-    const vague = await tryCard(card('Escort', 'Creature — Bird', '{1}{U}', 'When this creature enters, target creature you control gains hexproof until end of turn.'));
-    expect(vague.findings.map((f) => f.detail)).to.deep.equal(['names no target']);
+    const escort = await tryCard(card('Escort', 'Creature — Bird', '{1}{U}', 'When this creature enters, target creature you control gains hexproof until end of turn.'));
+    expect(escort.did[0].text).to.match(/Escort on my Own/);
+    expect(escort.findings).to.deep.equal([]);
   });
 });

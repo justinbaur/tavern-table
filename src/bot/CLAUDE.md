@@ -9,13 +9,22 @@ They run only in the host's browser.
   - **Options must all be reasonable, best first.** Measured on qwen3.5:2b, a tiny model picks option 1 most of the time and gets clear-cut questions wrong about as often as chance. So never list a bad option, and put the standard play first: option 1 is also what happens when the model is down, slow (`LIMITS.askMs`) or answers nonsense.
   - Card text: `fullyCovered` lines run in code. Lines that need an opponent's card are announced in chat with a target. Anything else goes to `hardCard`, a tool loop of at most 3 steps about that one card. If nothing came of it, the bot says so in chat.
     - `lineRoute` (`autopilot.ts`) decides which of these a line gets. A new kind of text belongs there.
+    - **`filter.ts` reads which cards a text means** ("nonartifact creature with power 2 or less you control") for everything that picks cards: targets, wipes, searches, costs, triggers. `clear: false` means there was a condition it can't read, and then nothing may act on it: a filter that ignores one is how the bot once sacrificed 40 permanents. `readCondition` does the same for "if you control two or more lands".
+    - `aimsOf` finds every "target …" and whether it's meant for the bot's own permanent (`mine`): "you control", or an effect that helps. Chat names every pick ("on my Bear and Bram's Ogre").
+    - A wipe it can't read, or a "each player …" share it can't work out (`unreadShare`), makes a spell `hold`: it would leave the table guessing about its own cards.
+    - Costs that aren't mana (`readPayment`): additional costs, ability costs and "you may sacrifice a creature. If you do, …" (`optionOf`). `wayToPay` finds the cheapest and refuses one that's too dear.
+    - Steps a model has no tool for (discard, sacrifice, bounce, mill: `OWN_STEPS`) are carried out by `GuidedPlay.run` only.
     - The bot's own part of an effect on others ("…and you gain 2 life") is `ownHalf` (`effects.ts`). It returns nothing when the amount depends on something it can't work out.
   - **Choosing modes.** `modesOf` reads the options under a "choose one —" line, and `goodModes` rates those worth taking now. Casting a modal spell needs one good option; an ability that must choose (`any`) also takes small targets and text for the model. The bot says what it chose. A modal spell without a target to hit is cast after everything else.
-  - **When creatures die** (`triggers.ts`). Nobody announces deaths, so the driver compares the board before and after each change (`watchDeaths`) and queues what triggers on them (`deathTriggers`), including for cards that died together.
+  - **When creatures die** (`triggers.ts`). Nobody announces deaths, so the driver compares the board before and after each change (`watchBoard`) and queues what triggers on them (`deathTriggers`), including for cards that died together.
     - Tokens are deleted wherever they go, so the reducer logs where they were headed (`LogEntry.tokensTo`).
     - An undo or take-back isn't a death, and drops triggers from what was undone that haven't been carried out.
     - Several deaths at once are one play ("Blood Artist (3 times)"). `GuidedPlay.triggers` runs them between the bot's own plays; otherwise they get a `trigger` job. For a bot on the Claude API, code does them too.
     - `deathTrigger` returns null for conditions it can't check ("with power 4 or greater", "equipped creature"), and then nothing happens.
+  - **When cards arrive, are cast or attack** (`triggers.ts`). Arrivals (landfall too) are read from the board like deaths (`watchBoard`), casts come from the bot's own `play_card` (`ToolCtx.cast`), and attack abilities run once attackers are declared.
+    - Only text the code can carry out is queued: asking a model on every arrival would take about 7 s each time.
+    - One ability triggers at most `SAME_TRIGGER` times a turn, so two cards that set each other off come to an end.
+    - Other people's casts aren't seen, so "whenever a player casts" counts only the bot's own.
   - A permanent the bot has asked someone to deal with isn't targeted again in the same run (`aimed`), since they may take a while to move it.
   - `cardFates` (`combat.ts`) reads "your Bear dies" from chat and moves the card, since only the bot may move its own cards.
   - **Blocking** (`blocks.ts`, `GuidedPlay.block`): triggered by an `attack` log entry on the bot, or by chat from the active player (`declaredInChat`: "attack Grimble with Bear"; no names means their tapped creatures).
@@ -23,7 +32,7 @@ They run only in the host's browser.
     - The bot announces its blocks, leaves time for tricks (`trickWindow`: about 5 s, or until "done" after someone says "wait"), then works the fight out again from the board as it is and applies only its own side: its life, commander damage and dead creatures. It tells the attacker which of theirs die.
     - A bot attacking a bot is answered inside `combatResult`, because only one job runs at a time.
     - Every AI player blocks this way. One on the Claude API uses the standard block and is never asked.
-  - Known gaps: it can't see bonuses that aren't on the card (an anthem's +1/+1, unless marked with counters), and never casts counterspells, pump spells or X spells, or uses abilities it can't fully read. Of "whenever" abilities it only knows deaths: attacking, casting, landfall and other arrivals are still ignored (`npm run ai:coverage` lists them).
+  - Known gaps: it can't see bonuses that aren't on the card (an anthem's +1/+1, unless marked with counters), and never casts counterspells, pump spells or X spells, or uses abilities it can't fully read. "Up to three targets" gets one, amounts it would have to work out ("equal to its power") are left to the model, and end-step abilities run at the start of the turn (`npm run ai:coverage` lists the rest).
   - Prompts are around 150 tokens and never include the hand, except for the spells on offer and in `hardCard`.
 - **Seats.** The `addBot` action (host only, lobby only) seats a `Player` with `bot: true`, a `bot:<id>` seat key that no connection can claim, and `botVia`, which says where its model runs for the notice every player sees (`ui/BotUi.tsx` `BotNotice`). Remove a bot with `kick`.
 - **Acting.** The host acts for a bot through `NetHost.runAs` (store `actAsBot`), so its actions get the usual validation, hands-off rules, log and undo. Bots count as online.
@@ -34,12 +43,12 @@ They run only in the host's browser.
   - Errors come back as text for the model.
   - Combat is chat only: `attack` taps the attackers and announces it, and defenders handle blocks and damage. The driver then waits for them (`combatResult`): until they say "done", go quiet after acting, or `LIMITS.combatWaitPolls` runs out. `combat.ts` describes the result from the life change, lost attackers and log. An unanswered attack is reported at the start of the bot's next run. Find log entries by `seq`, never by index, because the log is trimmed.
   - `attackPlan` (`options.ts`) picks the target and sorts attackers into safe and risky (a blocker would kill it and survive). It only knows P/T, flying/reach, deathtouch and defender.
-  - `effects.ts` reads a played card's text and suggests tool calls (tokens, draws, counters, life, library searches). `turnTriggers` lists the bot's own beginning-of-step abilities in the turn intro. Where a searched card goes and whether a card enters tapped come from its text, never from the model.
+  - `effects.ts` reads a played card's text and suggests tool calls (tokens, draws, counters, life, library searches). `turnTriggers` lists the bot's own beginning-of-step abilities in the turn intro. Where a searched card goes (`searchOf`) and how a card enters (`entryOf`, `comesIn`: tapped, unless…, paying life, counters) come from its text, never from the model.
   - Instants and sorceries go to the graveyard.
   - **The tools enforce the basics for the bot only**, because small models can't keep the rules in their heads. Each turn's `TurnMemo` (`options.ts`, shared by every run in that turn) tracks the land drop and new arrivals. The checks:
     - one land per turn, in its own main step;
     - creatures and sorceries only in its main steps, and only instant-speed cards off-turn;
-    - `play_card` pays by tapping lands and permanents with a plain `{T}: Add …` ability (`mana.ts` `manaSources` / `payWith`; X = 0, creatures that just arrived are left out) and refuses what it can't afford, unless `already_paid`. From the command zone it adds the commander tax (`costNow`) and raises the player's `tax` counter, which people keep by hand;
+    - `play_card` pays by tapping lands and permanents with a mana ability (`mana.ts` `manaSources` / `payWith`; X = 0, creatures that just arrived are left out). Signets need another source (`fed`), Treasures are sacrificed and used last (`once`), painlands cost life (`painWith`), and "spend this mana only to cast …" is respected (`usable`: call it before every `payWith`). It refuses what it can't afford, unless `already_paid`. From the command zone it adds the commander tax (`costNow`) and raises the player's `tax` counter, which people keep by hand;
     - creatures that arrived this turn can't attack unless they have haste, and there is one attack per turn;
     - `draw` and `search_library` need a `because` card whose text says to do that (the turn's draw is done in code);
     - `move_card` won't put cards onto the battlefield.
@@ -83,4 +92,5 @@ Command line only, never imported by the site. They run the bot's own code, so t
   - `tools/ai/tryout.ts` has the bot really play each card on a prepared board: cast it, play another turn, then the card dies. There is no model, so text left to the model shows up as "I didn't do anything".
   - `tools/ai/facts.ts` reads the text a second time to check the result. Never import the bot's own readers there, or both make the same mistake.
   - A finding is a hint, not proof: look at the card. No finding isn't proof either.
-  - Measured 2026-12-23 on 5000 cards: coverage marks 19% as `code` or `announces`, but reading 120 of those by hand found 45 played wrongly, and the checks catch 28 of the 45. So treat those two labels as "tries to", not "gets right", and read a `--sample` after teaching the bot something.
+  - Measured 2026-12-23 on 5000 cards: coverage marks 27% as `code` or `announces` (44% of the top 1000). Reading 120 of those by hand found about 12 played wrongly (45 of 120 before the text reader was rewritten), and the automatic checks catch few of those that are left. So treat the two labels as "tries to", not "gets right", and read a `--sample` after teaching the bot something.
+  - Better coverage did win games: the bot after that rewrite beat the one before it in 57% (± 3) of 1,446 games with random two-colour decks from the top 3000 cards.

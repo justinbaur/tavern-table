@@ -12,7 +12,7 @@ import { createInitialState } from '../../src/game/reducer';
 import type { Rng } from '../../src/game/resolve';
 import { isOut } from '../../src/game/status';
 import type { CardDef, CardId, Deck, GameState, PlayerId } from '../../src/game/types';
-import { creaturesOf, threat, wiped } from '../../src/bot/autopilot';
+import { creaturesOf, threat, wiped, wipeOf } from '../../src/bot/autopilot';
 import { BotDriver } from '../../src/bot/driver';
 import { manaSources, manaTotal } from '../../src/bot/mana';
 import { ptNums } from '../../src/bot/options';
@@ -92,12 +92,19 @@ export function judge(s: GameState, from: PlayerId, text: string, act: (as: Play
   const times = Number(/^[^:]*? \((\d+) times\)/.exec(text)?.[1] ?? 1);
   const tough = (id: CardId) => hasKeyword(s.defs[s.cards[id].defId], s.cards[id], 'Indestructible');
 
-  const ask = /^(.+?) on (.+): (.+) (\S+), please do that\.$/.exec(text);
+  const ask = /^(.+?) on (.+): (.+?) (\S+(?: and \S+)*), please do that\.$/.exec(text);
   if (ask) {
-    const [, , on, effect, who] = ask;
+    const [, , all, effect] = ask;
+    // "Ada's Bear and my Elf": the bot sees to its own
+    const parts = all.split(/ and (?=my |\S+'s )/).filter((x) => !x.startsWith('my '));
+    if (parts.length > 1) return parts.map((x) => judge(s, from, `It on ${x}: ${effect} ${/^\S+?(?='s )/.exec(x)?.[0] ?? x}, please do that.`, act)).every(Boolean);
+    const on = parts[0] ?? '';
+    const who = ask[4].split(' and ')[0];
     const pid = s.order.find((id) => s.players[id].name === who);
     if (!pid) return false;
-    const dmg = Number(/\bdeals? (\d+) damage\b/i.exec(effect)?.[1] ?? /\bgets -\d+\/-(\d+)/i.exec(effect)?.[1] ?? 0);
+    // a fight: as much as the bot's creature has
+    const fist = /\b(damage equal to its power|fights?)\b/i.test(effect) && s.battlefield.find((id) => s.cards[id].controller === from && all.split(/ and (?=my |\S+'s )/).includes(`my ${nameOf(s, id)}`));
+    const dmg = fist ? ptNums(s, s.cards[fist]).p : Number(/\bdeals? (\d+) damage\b/i.exec(effect)?.[1] ?? /\bgets -\d+\/-(\d+)/i.exec(effect)?.[1] ?? 0);
     if (on === who) {
       const loss = dmg || Number(/\bloses (\d+) life\b/i.exec(effect)?.[1] ?? 0);
       if (!loss) return false;
@@ -116,7 +123,7 @@ export function judge(s: GameState, from: PlayerId, text: string, act: (as: Play
   }
 
   if (/Everyone, please move yours\.$/.test(text)) {
-    bury(others.flatMap((id) => wiped(s, id, text).map((c) => c.id)), /\bexile all/i.test(text) ? 'exile' : 'graveyard');
+    bury(others.flatMap((id) => wiped(s, id, text, from).map((c) => c.id)), wipeOf(text)?.exile ? 'exile' : 'graveyard');
     return true;
   }
 
