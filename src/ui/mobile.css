@@ -1,0 +1,766 @@
+/*
+ * The touch version. Every rule here must stay inside this one media query (the
+ * same one as MOBILE_QUERY in src/mobile.ts): that's what keeps the browser
+ * version untouched. test/mobile.test.ts checks it.
+ */
+@media (pointer: coarse) {
+  html,
+  body {
+    overscroll-behavior: none; /* pulling down mustn't reload the page mid-game */
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+  #root {
+    height: 100dvh;
+  }
+  * {
+    -webkit-tap-highlight-color: transparent;
+  }
+  /* iOS zooms the page into any field with smaller text */
+  input:not([type='checkbox']),
+  select,
+  textarea {
+    font-size: 16px;
+  }
+  button {
+    touch-action: manipulation;
+  }
+
+  /* ---------- home, lobby and dialogs ---------- */
+  .home,
+  .room {
+    padding: 16px 12px 32px;
+  }
+  .panel {
+    padding: 18px 16px;
+  }
+  .panel button,
+  .dialog button,
+  .room-head button,
+  .panel select {
+    min-height: 42px;
+  }
+  .panel label.check {
+    min-height: 36px;
+  }
+  .panel input[type='checkbox'] {
+    width: 20px;
+    height: 20px;
+    flex: none;
+  }
+  .join {
+    flex-wrap: wrap;
+  }
+  .join input {
+    flex: 1 0 100%;
+  }
+  .join button {
+    flex: 1;
+  }
+  .saves li,
+  .deck-list li,
+  .players li {
+    flex-wrap: wrap;
+  }
+  .saves li > span:first-child {
+    flex: 1 0 100%;
+    white-space: normal;
+  }
+  .deck-info {
+    flex: 1 0 60%;
+  }
+  .players .pname {
+    flex: 1;
+    min-width: 0;
+  }
+  .players .muted {
+    flex: 1 0 100%;
+  }
+  .room-head {
+    flex-wrap: wrap;
+  }
+  .room-logo {
+    width: 60px;
+    height: 60px;
+  }
+  .code-big {
+    font-size: 28px;
+    letter-spacing: 5px;
+  }
+  .review > .row {
+    flex-wrap: wrap;
+  }
+  .review .deck-name {
+    flex: 1 0 100%;
+  }
+  .review-sections {
+    max-height: none;
+  }
+  .review-sections ul {
+    columns: 1;
+  }
+  .review-row button {
+    min-width: 42px;
+  }
+  .modal-backdrop {
+    padding: 8px;
+  }
+  .dialog {
+    padding: 16px;
+    max-height: calc(100dvh - 16px);
+  }
+  .settings-body .row-label {
+    flex-wrap: wrap;
+  }
+  .sound-previews {
+    margin-left: 0;
+  }
+  .help dl {
+    columns: 1;
+  }
+  .help dl > div {
+    flex-direction: column;
+    gap: 3px;
+    padding: 6px 0;
+  }
+  .help dt kbd {
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .glossary-cats {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+  .glossary-cats button {
+    flex: none;
+  }
+
+  /* ---------- game layout: bars and hand around the table, not over it ---------- */
+  .game {
+    touch-action: none;
+    -webkit-touch-callout: none;
+  }
+  .game-main {
+    position: relative;
+  }
+  .m-top {
+    flex: none;
+    background: var(--panel);
+    border-bottom: 1px solid var(--brass-dark);
+    position: relative;
+    z-index: 5;
+  }
+  .m-seats,
+  .m-turn {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 8px;
+    min-width: 0;
+  }
+  .m-turn {
+    padding-top: 0;
+    font-variant-numeric: tabular-nums;
+  }
+  .m-turn .step.on {
+    font-size: 13px;
+  }
+  .m-top button {
+    min-height: 38px;
+    flex: none;
+  }
+  .m-icon {
+    width: 42px;
+    padding: 0;
+    font-size: 18px;
+  }
+  .m-seats nav {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    gap: 5px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    touch-action: pan-x;
+  }
+  .m-seats nav button {
+    touch-action: pan-x;
+  }
+  .m-seat {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 9px;
+    border-left: 4px solid var(--pc, var(--line));
+  }
+  .m-seat .name {
+    max-width: 92px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .m-seat small {
+    color: var(--accent);
+    font-style: italic;
+  }
+  .m-seat .presence {
+    width: 7px;
+    height: 7px;
+  }
+  .m-seat b {
+    font-size: 16px;
+    font-variant-numeric: tabular-nums;
+  }
+  .m-seat.active {
+    background: color-mix(in srgb, var(--pc) 34%, var(--panel-2));
+    border-color: var(--pc);
+  }
+  .m-seat.out {
+    text-decoration: line-through;
+    opacity: 0.6;
+  }
+
+  .m-tools {
+    flex: none;
+    display: flex;
+    background: var(--panel);
+    border-top: 1px solid var(--brass-dark);
+    position: relative;
+    z-index: 5;
+  }
+  .m-tools button {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 50px;
+    padding: 3px 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1px;
+    border: none;
+    border-radius: 0;
+    background: none;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .m-tools button.on {
+    color: var(--accent);
+  }
+  .m-tools .icon {
+    position: relative;
+    font-size: 18px;
+    line-height: 22px;
+    color: var(--text);
+  }
+  .m-tools .dot {
+    position: absolute;
+    top: 0;
+    right: -7px;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--danger);
+  }
+
+  /* ---------- hand ---------- */
+  .m-hand {
+    flex: none;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 0 8px;
+    background: #140c07;
+    border-top: 1px solid var(--line);
+  }
+  .m-hand-scroll {
+    width: 100%;
+    display: flex;
+    overflow: hidden;
+    padding: 0 8px;
+  }
+  .m-hand-scroll .hand-cards {
+    flex: none;
+    margin: 0 auto;
+    height: calc(var(--hand-w) * 1.4);
+  }
+  /* sideways scrolls the hand; pulling a card up still picks it up */
+  .m-hand-scroll.scrolls {
+    overflow-x: auto;
+    scrollbar-width: none;
+    touch-action: pan-x;
+  }
+  .m-hand-scroll.scrolls .hand-card {
+    touch-action: pan-x;
+  }
+  .hand-card {
+    width: var(--hand-w);
+    height: calc(var(--hand-w) * 1.4);
+  }
+  /* no hovering: it would stick to the last card touched */
+  .hand-card:hover {
+    transform: none;
+    z-index: var(--i) !important;
+  }
+  .hand-card.selected {
+    outline-offset: -4px;
+  }
+  .hand-empty {
+    bottom: 40%;
+  }
+  .m-hand .mulligan-bar {
+    margin: 0 8px;
+    padding: 6px 10px;
+    font-size: 13px;
+  }
+  .m-hand .mulligan-bar button {
+    min-height: 40px;
+  }
+  .m-over {
+    font-size: 12px;
+    font-weight: 600;
+    color: #ffb3a8;
+  }
+
+  /* ---------- over the table ---------- */
+  .zoom-controls {
+    display: none;
+  }
+  .m-picked {
+    position: absolute;
+    left: 50%;
+    bottom: 8px;
+    transform: translateX(-50%);
+    z-index: 12;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    max-width: calc(100% - 12px);
+    padding: 5px 6px 5px 12px;
+    background: var(--panel);
+    border: 1px solid var(--accent);
+    border-radius: 12px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
+    white-space: nowrap;
+    font-size: 13px;
+  }
+  .m-picked button {
+    min-height: 40px;
+  }
+  .viewer,
+  .log-panel,
+  .token-panel {
+    position: absolute;
+    inset: 0;
+    transform: none;
+    width: 100%;
+    max-height: none;
+    border: none;
+    border-radius: 0;
+    z-index: 40;
+  }
+  .viewer {
+    background: #1c1713;
+  }
+  .viewer header {
+    padding: 8px 10px;
+  }
+  /* with a filter box: title, then the box, then the buttons */
+  .viewer header:has(input) strong {
+    flex: 1 0 65%;
+  }
+  .viewer header input {
+    flex: 1 0 100%;
+  }
+  .viewer button,
+  .token-panel button:not(.token-result),
+  .planar button {
+    min-height: 40px;
+  }
+  .viewer-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+    align-content: start;
+    padding: 10px;
+    touch-action: pan-y;
+  }
+  .viewer-card {
+    width: auto;
+  }
+  .viewer-card .card {
+    width: 100%;
+    height: auto;
+    aspect-ratio: 5 / 7;
+    touch-action: pan-y;
+  }
+  .viewer-actions button {
+    font-size: 13px;
+    padding: 2px 4px;
+  }
+  .viewer-split,
+  .log-entries,
+  .token-panel-body {
+    touch-action: pan-y;
+    overscroll-behavior: contain;
+  }
+  .log-entries {
+    font-size: 14px;
+  }
+  .log-cards {
+    gap: 6px;
+  }
+  .log-card {
+    font-size: 13px;
+    padding: 5px 10px;
+  }
+  .token-result,
+  .dice-tray-die {
+    touch-action: pan-y;
+  }
+  .planar {
+    left: 8px;
+    right: 8px;
+    top: 8px;
+    width: auto;
+    max-width: 320px;
+  }
+  .planar.collapsed {
+    right: auto;
+  }
+  .banner {
+    top: 98px;
+    max-width: calc(100% - 16px);
+  }
+  .toasts {
+    top: 104px;
+    bottom: auto;
+    width: calc(100% - 24px);
+    align-items: center;
+  }
+  .bot-notice.compact {
+    max-width: none;
+    width: calc(100% - 16px);
+  }
+  .dice-card {
+    max-width: calc(100% - 24px);
+    padding: 14px 16px;
+  }
+  .flip-face {
+    font-size: 13vw;
+  }
+
+  /* ---------- sheets ---------- */
+  .m-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 2400; /* under the number prompt (2500) */
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    background: rgba(0, 0, 0, 0.55);
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    animation: m-fade 0.15s ease-out;
+  }
+  .m-sheet {
+    width: min(560px, 100%);
+    max-height: calc(100dvh - 28px);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    padding: 10px 12px 12px;
+    background: var(--panel);
+    border: 2px solid var(--brass);
+    border-bottom: none;
+    border-radius: 16px 16px 0 0;
+    animation: m-rise 0.18s ease-out;
+  }
+  @keyframes m-fade {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes m-rise {
+    from {
+      transform: translateY(40px);
+    }
+  }
+  .m-items,
+  .m-player-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    touch-action: pan-y;
+    overscroll-behavior: contain;
+  }
+  .m-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    min-height: 46px;
+    padding: 6px 10px;
+    text-align: left;
+    white-space: normal;
+    font-size: 16px;
+    background: none;
+    border: none;
+    border-radius: 8px;
+    touch-action: pan-y;
+  }
+  .m-item:active:not(:disabled) {
+    background: var(--panel-2);
+  }
+  .m-item.back {
+    position: sticky;
+    top: 0;
+    background: var(--panel);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .m-foot {
+    flex: none;
+    position: sticky;
+    bottom: 0;
+    display: flex;
+    gap: 6px;
+    padding-top: 6px;
+    background: var(--panel);
+  }
+  .m-foot .m-item {
+    justify-content: center;
+    background: var(--panel-2);
+  }
+  .m-items hr {
+    margin: 4px 10px;
+    border: none;
+    border-top: 1px solid var(--line);
+  }
+  .m-card {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--line);
+  }
+  .m-card-face {
+    position: relative;
+    height: min(46dvh, 420px);
+    aspect-ratio: 488 / 680;
+    border-radius: 12px;
+    overflow: hidden;
+  }
+  .m-card-face > img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+  }
+  .m-card-face.landscape {
+    height: auto;
+    width: min(100%, 360px);
+    aspect-ratio: 7 / 5;
+  }
+  .m-card-face.landscape > img {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 71.43%;
+    height: auto;
+    transform: translate(-50%, -50%) rotate(90deg);
+  }
+  .m-card-face .preview-text {
+    height: 100%;
+    overflow: auto;
+    touch-action: pan-y;
+  }
+  .m-big {
+    position: fixed;
+    inset: 0;
+    z-index: 3100;
+    display: grid;
+    place-items: center;
+    background: rgba(0, 0, 0, 0.88);
+    padding: 6px;
+  }
+  .m-big > img {
+    max-width: 100%;
+    max-height: calc(100dvh - 12px);
+    border-radius: 14px;
+  }
+
+  /* ---------- player sheet ---------- */
+  .m-tabs {
+    flex: none;
+    display: flex;
+    gap: 6px;
+    padding-bottom: 8px;
+  }
+  .m-tabs button {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 42px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    border-bottom: 3px solid var(--pc);
+  }
+  .m-tabs button.on {
+    background: color-mix(in srgb, var(--pc) 34%, var(--panel-2));
+    font-weight: 600;
+  }
+  .m-life {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+  }
+  .m-life button {
+    width: 50px;
+    height: 50px;
+    padding: 0;
+    font-size: 19px;
+    border-radius: 50%;
+  }
+  .m-life .value {
+    min-width: 92px;
+    text-align: center;
+    font-family: 'Cinzel', Georgia, serif;
+    font-size: 54px;
+    font-weight: 700;
+    line-height: 1.1;
+    font-variant-numeric: tabular-nums;
+  }
+  .m-life .value.dead {
+    color: #ff7a72;
+  }
+  .m-meta {
+    margin: 4px 0 10px;
+    text-align: center;
+  }
+  .m-piles {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+  .m-piles button {
+    min-height: 44px;
+  }
+  .m-player h5 {
+    margin: 14px 0 4px;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--accent);
+  }
+  .m-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 48px;
+  }
+  .m-line > span:not(.m-stepper) {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .m-line > span:not(.m-stepper)::first-letter {
+    text-transform: uppercase;
+  }
+  .m-line .dot {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+  }
+  .m-stepper {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .m-stepper b {
+    min-width: 34px;
+    text-align: center;
+    font-size: 18px;
+    font-variant-numeric: tabular-nums;
+  }
+  .m-stepper button {
+    width: 44px;
+    height: 42px;
+    padding: 0;
+    font-size: 20px;
+  }
+}
+
+/* a phone on its side: tools down the right, one bar on top, a smaller hand */
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 500px) {
+  .game {
+    display: grid;
+    grid-template: 'top top' auto 'main tools' minmax(0, 1fr) 'hand tools' auto / minmax(0, 1fr) 62px;
+  }
+  .game-main {
+    grid-area: main;
+  }
+  .m-top {
+    grid-area: top;
+    display: flex;
+  }
+  .m-seats {
+    flex: 1;
+  }
+  .m-turn {
+    flex: none;
+    padding: 5px 8px;
+  }
+  .m-top button {
+    min-height: 34px;
+  }
+  .m-tools {
+    grid-area: tools;
+    flex-direction: column;
+    border-top: none;
+    border-left: 1px solid var(--brass-dark);
+    overflow-y: auto;
+  }
+  .m-tools button {
+    min-height: 40px;
+    padding: 0;
+    font-size: 10px;
+  }
+  .m-hand {
+    grid-area: hand;
+    padding: 4px 0;
+  }
+  .banner,
+  .toasts {
+    top: 52px;
+  }
+  .m-sheet {
+    max-height: calc(100dvh - 10px);
+  }
+  .m-sheet.with-card {
+    width: min(760px, 100%);
+    flex-direction: row;
+    gap: 12px;
+  }
+  .with-card .m-card {
+    border: none;
+    padding: 0;
+    max-width: 45%;
+    overflow-y: auto;
+  }
+  .m-card-face {
+    height: calc(100dvh - 44px);
+    flex: none;
+  }
+  .m-card-face.landscape {
+    height: auto;
+    width: 300px;
+  }
+}

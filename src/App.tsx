@@ -11,6 +11,9 @@ import { Glossary } from './ui/Glossary';
 import { TableFlipBanner, TableFlipWatcher, TurnSoundWatcher } from './ui/TableFlip';
 import { useHotkeys } from './ui/hotkeys';
 import { BotNotice } from './ui/BotUi';
+import { MobileHand, MobileMenu, MobileTools, MobileTopBar, PlayerSheet, SelectionBar } from './ui/Mobile';
+import { useTouchGestures, useWakeLock } from './ui/touch';
+import { useMobile } from './mobile';
 import logo from './assets/logo.webp';
 
 export function App() {
@@ -18,6 +21,7 @@ export function App() {
   const phase = useStore((s) => s.game?.phase);
   const status = useStore((s) => s.status);
   const statusMsg = useStore((s) => s.statusMsg);
+  const mobile = useMobile();
 
   let body;
   if (role === 'none') body = <Home />;
@@ -29,7 +33,7 @@ export function App() {
     <>
       {body}
       <ConnectionBanner />
-      <ContextMenu />
+      {mobile ? <MobileMenu /> : <ContextMenu />}
       <NumberPromptDialog />
       <SettingsPanel />
       <Glossary />
@@ -55,26 +59,36 @@ function Connecting({ status, message }: { status: string; message: string | nul
 
 function GameScreen() {
   useHotkeys();
+  useTouchGestures();
+  useWakeLock();
+  const mobile = useMobile();
   const flipping = useStore((s) => !!s.flipFx);
   const spectating = useStore((s) => s.spectating);
   return (
     <div className={`game${spectating ? ' spectating' : ''}`}>
-      <TopBar />
+      {mobile ? <MobileTopBar /> : <TopBar />}
       <div className="game-main">
         <div className={`table-wrap${flipping ? ' shaking' : ''}`}>
           <Table />
-          <HandBar />
+          {mobile ? <SelectionBar /> : <HandBar />}
           <PlanarPanel />
           <ZoneViewer />
           <DiceOverlay />
           <DieGhost />
           <TableFlipBanner />
           <BotNotice compact />
-          <Preview />
+          {!mobile && <Preview />}
         </div>
         <TokenPanel />
         <LogPanel />
       </div>
+      {mobile && (
+        <>
+          <MobileHand />
+          <MobileTools />
+          <PlayerSheet />
+        </>
+      )}
       <RollWatcher />
       <TableFlipWatcher />
       <TurnSoundWatcher />

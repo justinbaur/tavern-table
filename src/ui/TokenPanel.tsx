@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { fetchCard, searchCards } from '../deck/scryfall';
 import type { CardDef, PlayerId } from '../game/types';
+import { isMobile } from '../mobile';
 import { useStore } from '../store';
 import { CardImage } from './CardFace';
 import { tableDropPoint } from './drag';
@@ -112,15 +113,20 @@ export function TokenPanel() {
     let dragging = false;
     const move = (ev: PointerEvent) => {
       if (!dragging && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < DRAG_THRESHOLD) return;
+      if (isMobile()) return cancel(); // the panel covers the table there: tap only
       dragging = true;
       document.body.classList.add('dragging');
       setGhost({ x: ev.clientX, y: ev.clientY, source: src });
     };
-    const up = (ev: PointerEvent) => {
+    const cancel = () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', cancel);
       document.body.classList.remove('dragging');
       setGhost(null);
+    };
+    const up = (ev: PointerEvent) => {
+      cancel();
       if (!dragging) {
         void create(src);
         return;
@@ -133,6 +139,7 @@ export function TokenPanel() {
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', cancel); // scrolling the panel by touch
   };
 
   const tile = (src: TokenSource, title: string) => (
@@ -163,7 +170,7 @@ export function TokenPanel() {
         </label>
       </div>
       <p className="muted small">
-        {controller === me ? 'Click to create, or drag onto your battlefield.' : `🔧 Fixing ${game.players[controller]?.name}'s board: tokens you create here are theirs.`}
+        {controller === me ? (isMobile() ? 'Tap to create.' : 'Click to create, or drag onto your battlefield.') : `🔧 Fixing ${game.players[controller]?.name}'s board: tokens you create here are theirs.`}
       </p>
       <div className="token-panel-body">
         <section>
@@ -184,8 +191,9 @@ export function TokenPanel() {
             ))}
           </div>
           <p className="muted small">
-            Drag to move a die; it keeps its number. Double-click or R rolls it, the wheel or +/− turns it, right-click for more. Drop one on a card to
-            use it as a counter.
+            {isMobile()
+              ? 'Tap one to put it on your mat. There, drag to move it (it keeps its number), or tap it to roll it or turn it. Drop one on a card to use it as a counter.'
+              : 'Drag to move a die; it keeps its number. Double-click or R rolls it, the wheel or +/− turns it, right-click for more. Drop one on a card to use it as a counter.'}
           </p>
         </section>
         {deckTokens.length > 0 && (

@@ -8,7 +8,9 @@ import { create } from 'zustand';
 import { isMine } from '../game/reducer';
 import { CARD_H, CARD_W, areaRects, snap as snapTo, worldToArea } from '../game/geometry';
 import type { CardId, PileZone, PlayerId } from '../game/types';
+import { isMobile } from '../mobile';
 import { dispatch, useStore } from '../store';
+import { cardTapped, claimFinger, DRAG_LIFT, TOUCH_SLOP } from './touch';
 
 export interface DragInfo {
   cards: CardId[];
@@ -36,7 +38,12 @@ export function beginCardPointer(
   // (e.g. to view their graveyard), and click actions only touch your own cards
   const s0 = useStore.getState();
   const primary = s0.game?.cards[opts.primary];
-  const canDrag = !!primary && isMine(primary, s0.me);
+  const touch = isMobile();
+  // on touch the zone viewer scrolls instead: its cards have buttons and a sheet
+  const canDrag = !!primary && isMine(primary, s0.me) && !(touch && (e.target as Element).closest('.viewer'));
+  if (touch && canDrag) claimFinger(e.pointerId);
+  const threshold = touch ? TOUCH_SLOP : THRESHOLD;
+  const lift = touch ? DRAG_LIFT : 0;
   opts = { ...opts, cards: opts.cards.filter((id) => s0.game!.cards[id] && isMine(s0.game!.cards[id], s0.me)) };
   const el = e.currentTarget as HTMLElement;
   const rect = el.getBoundingClientRect();
@@ -46,7 +53,7 @@ export function beginCardPointer(
   let active = false;
 
   const move = (ev: PointerEvent) => {
-    if (!active && (!canDrag || Math.hypot(ev.clientX - startX, ev.clientY - startY) < THRESHOLD)) return;
+    if (!active && (!canDrag || Math.hypot(ev.clientX - startX, ev.clientY - startY) < threshold)) return;
     if (!active) {
       active = true;
       document.body.classList.add('dragging');
@@ -60,9 +67,10 @@ export function beginCardPointer(
         cards: opts.cards,
         primary: opts.primary,
         x: ev.clientX,
-        y: ev.clientY,
-        grabX: (startX - rect.left) * scale,
-        grabY: (startY - rect.top) * scale,
+        y: ev.clientY - lift,
+        // on touch the card is held by its middle, above the finger
+        grabX: touch ? width / 2 : (startX - rect.left) * scale,
+        grabY: touch ? width * 0.7 : (startY - rect.top) * scale,
         width,
       },
     });
@@ -74,8 +82,15 @@ export function beginCardPointer(
     document.body.classList.remove('dragging');
     const drag = useDrag.getState().drag;
     useDrag.setState({ drag: null });
-    if (active && drag) drop(ev, drag);
-    else if (!active) opts.onClick?.(ev);
+    if (active && drag) drop({ clientX: ev.clientX, clientY: ev.clientY - lift, altKey: ev.altKey }, drag);
+    else if (!active) {
+      if (touch) {
+        // a finger that panned from someone else's card didn't tap it
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) > TOUCH_SLOP) return;
+        if (cardTapped(opts.primary, !!opts.onClick)) return;
+      }
+      opts.onClick?.(ev);
+    }
   };
   const cancel = () => {
     window.removeEventListener('pointermove', move);
@@ -120,7 +135,7 @@ export function tableDropPoint(clientX: number, clientY: number): { controller: 
   return { controller, x, y };
 }
 
-function drop(ev: PointerEvent, drag: DragInfo) {
+function drop(ev: { clientX: number; clientY: number; altKey: boolean }, drag: DragInfo) {
   const s = useStore.getState();
   const game = s.game;
   if (!game || !s.me) return;

@@ -5,14 +5,19 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { AREA_W, AREA_H, CARD_H, CARD_W, areaRects, areaToWorld, tableBounds, worldBounds, type AreaRect, type Rect } from '../game/geometry';
 import type { PlayerId } from '../game/types';
+import { isMobile } from '../mobile';
 import { useStore } from '../store';
 import { PlayerArea } from './PlayerArea';
 import { TableArt } from './TableArt';
+import { seatView, useTouchCamera } from './touch';
+import { mobileFrame } from './touchCamera';
 
 const MIN_ZOOM = 0.05;
 const MAX_ZOOM = 2.5;
 /** Screen space reserved for the hand bar at the bottom. */
 const HAND_RESERVE = 180;
+/** On touch screens the hand sits below the table, not over it. */
+const handReserve = () => (isMobile() ? 0 : HAND_RESERVE);
 /** Screen space left around whatever the view is fitted to (both sides together). */
 const FIT_PAD = 24;
 /** Fully zoomed out, the whole table takes up this share of the view, leaving a little room around it. */
@@ -23,7 +28,7 @@ function minZoomFor(el: HTMLElement | null): number {
   const s = useStore.getState();
   if (!el || !s.game) return MIN_ZOOM;
   const b = tableBounds(areaRects(s.game.order, s.me, s.acrossTable, s.tableTheme), s.tableTheme);
-  const fits = Math.min(el.clientWidth / b.w, (el.clientHeight - HAND_RESERVE) / b.h);
+  const fits = Math.min(el.clientWidth / b.w, (el.clientHeight - handReserve()) / b.h);
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, fits * MAX_OUT_FILL));
 }
 
@@ -47,8 +52,9 @@ export function Table() {
       const el = ref.current;
       if (!el) return;
       const vw = el.clientWidth;
-      const vh = el.clientHeight - HAND_RESERVE;
-      const zoom = Math.min(MAX_ZOOM, Math.max(minZoomFor(el), Math.min((vw - FIT_PAD) / r.w, (vh - FIT_PAD) / r.h)));
+      const vh = el.clientHeight - handReserve();
+      const pad = isMobile() ? 0 : FIT_PAD;
+      const zoom = Math.min(MAX_ZOOM, Math.max(minZoomFor(el), Math.min((vw - pad) / r.w, (vh - pad) / r.h)));
       setCamera({ zoom, x: vw / 2 - (r.x + r.w / 2) * zoom, y: vh / 2 - (r.y + r.h / 2) * zoom });
     },
     [setCamera],
@@ -62,8 +68,14 @@ export function Table() {
     if (!focusRequest) return;
     if (focusRequest.player === 'all') return fitAll();
     const r = rects[focusRequest.player];
-    if (r) fit(r);
+    if (!r) return;
+    const el = ref.current;
+    if (!el || !isMobile()) return fit(r);
+    fit(seatView.wide ? r : mobileFrame(r, el.clientWidth, el.clientHeight));
+    seatView.camera = useStore.getState().camera;
   }, [focusRequest]);
+
+  useTouchCamera(ref, () => ({ min: minZoomFor(ref.current), max: MAX_ZOOM }));
 
   // switching the table artwork moves the mats: show the whole table again
   const shownTheme = useRef(theme);
@@ -122,6 +134,7 @@ export function Table() {
   }, []);
 
   const onPointerDownCapture = (e: React.PointerEvent) => {
+    if (isMobile()) return; // useTouchCamera
     // middle mouse or space+left pans even over cards
     if (e.button === 1 || (e.button === 0 && spaceDown.current)) {
       e.stopPropagation();
@@ -131,7 +144,7 @@ export function Table() {
   };
 
   const onPointerDown = (e: React.PointerEvent) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || isMobile()) return;
     if ((e.target as Element).closest('button, input, .card, .pile, .no-pan')) return;
     useStore.getState().set({ menu: null });
     if (e.shiftKey) startBox(e);
