@@ -5,7 +5,8 @@ import { normalizeCounterKind, parsePtKind } from '../game/counters';
 import { isCreatureCard } from '../game/keywords';
 import { isMine } from '../game/reducer';
 import { isOut } from '../game/status';
-import { ABILITY_MARKERS, type CardId, type PileZone, type PlayerId } from '../game/types';
+import { ABILITY_MARKERS, MAX_DICE, type CardId, type PileZone, type PlayerId } from '../game/types';
+import { isMobile } from '../mobile';
 import { dispatch, useStore, type MenuItem } from '../store';
 import { askNumber, canFix, cardOps, dispatchFor, fixOps, fixTargets, libraryOps, openViewer, targets, type CardOps } from './ops';
 
@@ -121,7 +122,7 @@ function moveMenu(ids: CardId[], from: string, ops: CardOps = cardOps): MenuItem
   return items;
 }
 
-function scryfallLink(defId: string): MenuItem | null {
+export function scryfallLink(defId: string): MenuItem | null {
   const def = S().game?.defs[defId];
   if (!def) return null;
   return {
@@ -273,6 +274,53 @@ export function pileMenu(owner: PlayerId, zone: PileZone): MenuItem[] {
     ];
   }
   return [{ label: `View ${zone === 'command' ? 'command zone' : zone}`, onClick: view(zone) }];
+}
+
+const DICE = [4, 6, 8, 10, 12, 20];
+
+/** The 🎲 button: rolls, coin, and the planar die when there are planes. */
+export function diceMenu(): MenuItem[] {
+  const planar = S().game?.planar;
+  return [
+    ...DICE.map((sides) => ({ label: `Roll d${sides}`, onClick: () => dispatch({ type: 'roll', sides }) })),
+    {
+      label: 'Roll several…',
+      submenu: DICE.map((sides) => ({
+        label: `Nd${sides}…`,
+        onClick: () =>
+          askNumber(`How many d${sides}? (max ${MAX_DICE})`, 2, (count) =>
+            dispatch({ type: 'roll', sides, count: Math.min(MAX_DICE, count) }),
+          ),
+      })),
+    },
+    { divider: true, label: '' },
+    { label: 'Flip a coin', onClick: () => dispatch({ type: 'coin' }) },
+    ...(planar && (planar.deck.length > 0 || planar.active)
+      ? [
+          { divider: true, label: '' },
+          { label: 'Roll planar die', onClick: () => dispatch({ type: 'planarRoll' }) },
+          { label: 'Planeswalk', onClick: () => dispatch({ type: 'planeswalk' }) },
+        ]
+      : []),
+  ];
+}
+
+/** The ☰ button: view options, help and leaving. Spectators get it too. */
+export function moreMenu(): MenuItem[] {
+  const { snap, showLog, sounds, botsPaused, spectating, role, game, set, leave } = S();
+  const hasBots = role === 'host' && Object.values(game?.players ?? {}).some((p) => p.bot);
+  return [
+    { label: `${snap ? '✓ ' : ''}Snap to grid`, onClick: () => set({ snap: !snap }) },
+    { label: `${showLog ? '✓ ' : ''}Show log`, hint: 'L', onClick: () => set({ showLog: !showLog }) },
+    { label: `${sounds ? '✓ ' : ''}Sound effects`, onClick: () => set({ sounds: !sounds }) },
+    { label: 'Settings…', onClick: () => set({ showSettings: true }) },
+    { label: isMobile() ? 'Touch controls' : 'Keyboard shortcuts', hint: '?', onClick: () => set({ showHelp: true }) },
+    { label: 'Rules glossary', hint: '⇧G', onClick: () => set({ glossary: '' }) },
+    ...(hasBots ? [{ label: botsPaused ? '▶ Resume AI players' : '⏸ Pause AI players', onClick: () => set({ botsPaused: !botsPaused }) }] : []),
+    { divider: true, label: '' },
+    ...(spectating ? [] : [{ label: 'Concede', onClick: () => confirm('Concede the game?') && dispatch({ type: 'concede' }) }]),
+    { label: spectating ? 'Stop watching' : 'Leave table', onClick: () => confirm('Leave this table?') && leave() },
+  ];
 }
 
 export function areaMenu(owner: PlayerId): MenuItem[] {

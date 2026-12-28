@@ -10,10 +10,12 @@ import { useShallow } from 'zustand/react/shallow';
 import { create } from 'zustand';
 import { CARD_W, DIE_SIZE, MAT, PLAY_REGION, areaRects, areaToDieOnCard, dieOnCardToArea, worldToArea } from '../game/geometry';
 import { MAX_BOARD_DICE, type BoardDie, type CardId, type DieId, type PlayerId } from '../game/types';
+import { isMobile } from '../mobile';
 import { dispatch, useStore, type MenuItem } from '../store';
 import { Die } from './Dice';
 import { showMenu } from './menus';
 import { askNumber } from './ops';
+import { claimFinger, DRAG_LIFT, TOUCH_SLOP } from './touch';
 
 const DRAG_THRESHOLD = 4;
 const WHEEL_GAP_MS = 90;
@@ -157,7 +159,7 @@ export function DieGhost() {
   const g = useDieDrag((s) => s.ghost);
   const zoom = useStore((s) => s.camera.zoom);
   if (!g) return null;
-  const size = DIE_SIZE * zoom;
+  const size = isMobile() ? Math.max(30, DIE_SIZE * zoom) : DIE_SIZE * zoom;
   return createPortal(
     <div className="die-ghost" style={{ left: g.x - size / 2, top: g.y - size / 2 }}>
       <Die sides={g.sides} value={g.value} color={g.color} size={size} />
@@ -179,15 +181,19 @@ export function beginDieDrag(
   e.stopPropagation();
   e.preventDefault();
   const start = { x: e.clientX, y: e.clientY };
+  const touch = isMobile();
+  if (touch) claimFinger(e.pointerId);
+  const threshold = touch ? TOUCH_SLOP : DRAG_THRESHOLD;
+  const lift = touch ? DRAG_LIFT : 0;
   let dragging = false;
   const move = (ev: PointerEvent) => {
-    if (!dragging && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < DRAG_THRESHOLD) return;
+    if (!dragging && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < threshold) return;
     if (!dragging) {
       dragging = true;
       document.body.classList.add('dragging');
       useStore.getState().set({ menu: null });
     }
-    useDieDrag.setState({ ghost: { x: ev.clientX, y: ev.clientY, ...look }, moving: opts.moving ?? null });
+    useDieDrag.setState({ ghost: { x: ev.clientX, y: ev.clientY - lift, ...look }, moving: opts.moving ?? null });
   };
   const end = (ev: PointerEvent | null) => {
     window.removeEventListener('pointermove', move);
@@ -200,7 +206,7 @@ export function beginDieDrag(
       opts.onClick?.();
       return;
     }
-    const at = dieDropAt(ev.clientX, ev.clientY);
+    const at = dieDropAt(ev.clientX, ev.clientY - lift);
     if (at === 'theirs') S().toast('Your dice stay on your own side of the table');
     else if (at) opts.onDrop(at);
   };
@@ -259,6 +265,8 @@ function BoardDieView({ id }: { id: DieId }) {
         }
         beginDieDrag(e, { sides: d.sides, value: d.value, color }, {
           moving: id,
+          // no wheel, keys or right-click on touch: a tap opens the die's menu
+          onClick: isMobile() ? () => showMenu(e, dieMenu(id)) : undefined,
           onDrop: (at) => dispatch({ type: 'moveDie', die: id, x: at.x, y: at.y, ...(at.on ? { on: at.on } : {}) }),
         });
       }}

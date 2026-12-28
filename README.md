@@ -66,7 +66,17 @@ Press `?` in a game for the full list.
 | `1`–`4`, `0` | Jump to a player (1 = you), or show the whole table |
 | Wheel, drag, Shift+drag | Zoom, pan, box-select |
 
+### On a phone or tablet
+
+Touch screens get their own layout automatically, in the same games as everyone else. Tap your card to tap it, and hold it (or tap any other card) to read it and see its actions. Drag cards to move them, drag or pinch the table to look around, and tap a name at the top to go to that player. **☰ → Touch controls** has the full list.
+
+If you can, host from a computer: phones pause the browser when you switch apps, and the table stops while the host is paused.
+
 ## Not yet supported
 
 - Importing ManaBox share links (`manabox.app/decks/…`). Those pages block cross-origin requests from the browser, so this needs a small proxy. Planned for v2.
 - Spectators.
+
+## License
+
+Tavern Table's original code is licensed under the GNU Affero General Public License, version 3 only (AGPL-3.0-only); see [LICENSE](./LICENSE). Third-party libraries, trademarks, card data, and imagery remain under their respective terms.

@@ -3,17 +3,17 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { MAX_DICE, MAX_HAND, STEP_LABELS, turnSteps, type CardId } from '../game/types';
+import { MAX_HAND, STEP_LABELS, turnSteps, type CardDef, type CardId } from '../game/types';
 import { largeImage } from '../deck/scryfall';
 import { isOut } from '../game/status';
 import { safeImage } from '../game/validate';
+import { isMobile } from '../mobile';
 import { dispatch, lastBotPlay, takeBackBotPlay, useStore, type MenuItem } from '../store';
 import { CardBack, CardFace } from './CardFace';
 import { beginCardPointer, useDrag } from './drag';
-import { cardMenu, showMenu } from './menus';
-import { askNumber, canSee, cardOps, libraryOps, turnOps } from './ops';
+import { cardMenu, diceMenu, moreMenu, showMenu } from './menus';
+import { canSee, cardOps, libraryOps, turnOps } from './ops';
 
-const DICE = [4, 6, 8, 10, 12, 20];
 import logoMark from '../assets/logo-mark.webp';
 import { NetDot, NetLabel } from './NetDot';
 import { findTerm, ruleLabel } from '../rules/glossary';
@@ -31,14 +31,8 @@ export function TopBar() {
   const order = useStore(useShallow((s) => s.game!.order));
   const players = useStore((s) => s.game!.players);
   const botStatus = useStore((s) => s.botStatus);
-  const botsPaused = useStore((s) => s.botsPaused);
-  const hasBots = useStore((s) => s.role === 'host' && Object.values(s.game!.players).some((p) => p.bot));
   const me = useStore((s) => s.me);
   const hostId = useStore((s) => s.game!.hostId);
-  const snap = useStore((s) => s.snap);
-  const showLog = useStore((s) => s.showLog);
-  const sounds = useStore((s) => s.sounds);
-  const hasPlanar = useStore((s) => s.game!.planar.deck.length > 0 || !!s.game!.planar.active);
   const set = useStore((s) => s.set);
   const tokensOpen = useStore((s) => !!s.tokenPanel);
   const canFlip = useStore((s) => s.game!.settings.tableFlip && s.game!.phase !== 'lobby');
@@ -53,44 +47,6 @@ export function TopBar() {
       setTimeout(() => setCopied(false), 1200);
     });
   };
-
-  const diceMenu = (e: React.MouseEvent) =>
-    showMenu(e, [
-      ...DICE.map((sides) => ({ label: `Roll d${sides}`, onClick: () => dispatch({ type: 'roll', sides }) })),
-      {
-        label: 'Roll several…',
-        submenu: DICE.map((sides) => ({
-          label: `Nd${sides}…`,
-          onClick: () =>
-            askNumber(`How many d${sides}? (max ${MAX_DICE})`, 2, (count) =>
-              dispatch({ type: 'roll', sides, count: Math.min(MAX_DICE, count) }),
-            ),
-        })),
-      },
-      { divider: true, label: '' },
-      { label: 'Flip a coin', onClick: () => dispatch({ type: 'coin' }) },
-      ...(hasPlanar
-        ? [
-            { divider: true, label: '' },
-            { label: 'Roll planar die', onClick: () => dispatch({ type: 'planarRoll' }) },
-            { label: 'Planeswalk', onClick: () => dispatch({ type: 'planeswalk' }) },
-          ]
-        : []),
-    ]);
-
-  const moreMenu = (e: React.MouseEvent) =>
-    showMenu(e, [
-      { label: `${snap ? '✓ ' : ''}Snap to grid`, onClick: () => set({ snap: !snap }) },
-      { label: `${showLog ? '✓ ' : ''}Show log`, hint: 'L', onClick: () => set({ showLog: !showLog }) },
-      { label: `${sounds ? '✓ ' : ''}Sound effects`, onClick: () => set({ sounds: !sounds }) },
-      { label: 'Settings…', onClick: () => set({ showSettings: true }) },
-      { label: 'Keyboard shortcuts', hint: '?', onClick: () => set({ showHelp: true }) },
-      { label: 'Rules glossary', hint: '⇧G', onClick: () => set({ glossary: '' }) },
-      ...(hasBots ? [{ label: botsPaused ? '▶ Resume AI players' : '⏸ Pause AI players', onClick: () => set({ botsPaused: !botsPaused }) }] : []),
-      { divider: true, label: '' },
-      ...(spectating ? [] : [{ label: 'Concede', onClick: () => confirm('Concede the game?') && dispatch({ type: 'concede' }) }]),
-      { label: spectating ? 'Stop watching' : 'Leave table', onClick: () => confirm('Leave this table?') && useStore.getState().leave() },
-    ], true);
 
   const isMyTurn = turn.active === me;
 
@@ -178,12 +134,12 @@ export function TopBar() {
               ┻━┻
             </button>
           )}
-          <button onClick={diceMenu} title="Dice, coin, planar die">
+          <button onClick={(e) => showMenu(e, diceMenu())} title="Dice, coin, planar die">
             🎲
           </button>
         </>
       )}
-      <button onClick={moreMenu} title="More">
+      <button onClick={(e) => showMenu(e, moreMenu(), true)} title="More">
         ☰
       </button>
     </header>
@@ -191,7 +147,7 @@ export function TopBar() {
 }
 
 /** Host only: undo an AI player's last play, while it's still the last thing that happened. */
-function TakeBackButton() {
+export function TakeBackButton() {
   // the play follows from the game's history, which changes along with `game`
   const who = useStore((s) => (s.game ? s.game.players[lastBotPlay()?.bot ?? '']?.name : undefined));
   const what = useStore(() => lastBotPlay()?.what);
@@ -276,7 +232,7 @@ export function HandBar() {
   );
 }
 
-function HandCard({ id, index, left }: { id: CardId; index: number; left: number }) {
+export function HandCard({ id, index, left }: { id: CardId; index: number; left: number }) {
   const c = useStore((s) => s.game!.cards[id]);
   const selected = useStore((s) => s.selection.includes(id));
   const toBottom = useStore((s) => (s.me ? s.game!.players[s.me].toBottom : 0));
@@ -297,7 +253,7 @@ function HandCard({ id, index, left }: { id: CardId; index: number; left: number
   return (
     <div
       className={`card hand-card${selected ? ' selected' : ''}${dragging ? ' ghosted' : ''}${toBottom > 0 ? ' pick' : ''}`}
-      style={{ left, zIndex: index }}
+      style={{ left, zIndex: index, ['--i' as string]: index }}
       data-hand-index={index}
       onPointerDown={(e) => beginCardPointer(e, { cards: ids(), primary: id, onClick })}
       onDoubleClick={() => toBottom === 0 && cardOps.toBattlefield(ids())}
@@ -310,7 +266,7 @@ function HandCard({ id, index, left }: { id: CardId; index: number; left: number
   );
 }
 
-function MulliganBar() {
+export function MulliganBar() {
   const phase = useStore((s) => s.game!.phase);
   const p = useStore((s) => (s.me ? s.game!.players[s.me] : null));
   const waiting = useStore(
@@ -337,7 +293,7 @@ function MulliganBar() {
         </>
       ) : p.toBottom > 0 ? (
         <span>
-          Click {p.toBottom === 1 ? 'a card' : `${p.toBottom} cards`} to put on the bottom of your library
+          {isMobile() ? 'Tap' : 'Click'} {p.toBottom === 1 ? 'a card' : `${p.toBottom} cards`} to put on the bottom of your library
         </span>
       ) : (
         <span>Waiting for {waiting.map((id) => players[id].name).join(', ')}…</span>
@@ -353,19 +309,31 @@ export function Preview() {
   const hovering = useStore((s) => s.hoverCard !== null);
   const def = useStore((s) => (preview ? s.game?.defs[preview.defId] : undefined));
   const dragging = useDrag((s) => !!s.drag);
-  // read live so markers added while hovering show up
-  const abilities = useStore(useShallow((s) => (s.hoverCard ? (s.game?.cards[s.hoverCard]?.abilities ?? []) : [])));
+  const id = useStore((s) => s.hoverCard);
   if (!def || !preview || !hovering || dragging) return null;
-  const img = safeImage(preview.transformed && def.images[1] ? def.images[1] : def.images[0]);
-  const face = preview.transformed && def.faces[1] ? def.faces[1] : def.faces[0];
-  const landscape = /\b(Plane|Phenomenon|Battle)\b/.test(def.typeLine) || def.layout === 'split';
   return (
-    <div className={`preview${landscape ? ' landscape' : ''}`}>
+    <div className={`preview${isLandscape(def) ? ' landscape' : ''}`}>
+      <LargeFace def={def} transformed={preview.transformed} />
+      {preview.faceDown && <div className="preview-note">Face down — hidden from others</div>}
+      <AbilityList id={id} />
+    </div>
+  );
+}
+
+/** Cards printed sideways. */
+export const isLandscape = (def: CardDef) => /\b(Plane|Phenomenon|Battle)\b/.test(def.typeLine) || def.layout === 'split';
+
+/** A card big enough to read: its large image, or its text if it has none. */
+export function LargeFace({ def, transformed }: { def: CardDef; transformed?: boolean }) {
+  const img = safeImage(transformed && def.images[1] ? def.images[1] : def.images[0]);
+  const face = transformed && def.faces[1] ? def.faces[1] : def.faces[0];
+  return (
+    <>
       {img ? (
         <img
           src={largeImage(img)}
           alt={def.name}
-          className={preview.transformed && def.rotateOnTransform ? 'rot180' : ''}
+          className={transformed && def.rotateOnTransform ? 'rot180' : ''}
         />
       ) : (
         <div className="preview-text">
@@ -374,7 +342,16 @@ export function Preview() {
           <p>{face.oracleText}</p>
         </div>
       )}
-      {preview.faceDown && <div className="preview-note">Face down — hidden from others</div>}
+    </>
+  );
+}
+
+/** A card's ability markers, each with its rules text. */
+export function AbilityList({ id }: { id: CardId | null | undefined }) {
+  // read live so markers added while hovering show up
+  const abilities = useStore(useShallow((s) => (id ? (s.game?.cards[id]?.abilities ?? []) : [])));
+  return (
+    <>
       {abilities.length > 0 && (
         <div className="preview-abilities">
           {abilities.map((a) => {
@@ -388,7 +365,7 @@ export function Preview() {
           })}
         </div>
       )}
-    </div>
+    </>
   );
 }
 
@@ -399,10 +376,12 @@ export function DragLayer() {
   const primary = useStore((s) => (drag ? s.game?.cards[drag.primary] : undefined));
   const visible = useStore((s) => (drag && s.game ? canSee(s.game, drag.primary, s.me) : false));
   if (!drag || !primary) return null;
+  // zoomed out on a phone, a card at table scale is too small to follow
+  const k = isMobile() ? Math.max(1, 56 / drag.width) : 1;
   return (
     <div
       className="drag-ghost"
-      style={{ left: drag.x - drag.grabX, top: drag.y - drag.grabY, width: drag.width, height: drag.width * 1.4 }}
+      style={{ left: drag.x - drag.grabX * k, top: drag.y - drag.grabY * k, width: drag.width * k, height: drag.width * k * 1.4 }}
     >
       {visible ? <CardFace defId={primary.defId} transformed={primary.transformed} /> : <CardBack />}
       {drag.cards.length > 1 && <span className="drag-count">{drag.cards.length}</span>}

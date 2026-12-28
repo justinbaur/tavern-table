@@ -194,7 +194,7 @@ function StepStrip({ pid }: { pid: PlayerId }) {
 
 // ------------------------------------------------------------------ life zone
 
-const PLAYER_COUNTERS = [
+export const PLAYER_COUNTERS = [
   { kind: 'poison', icon: '☠' },
   { kind: 'energy', icon: '⚡' },
   { kind: 'experience', icon: '✦' },

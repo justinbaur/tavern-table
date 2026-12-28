@@ -10,6 +10,7 @@ import { NetClient, NetHost, type NetStatus } from './net/peer';
 import { newRoomCode } from './net/protocol';
 import type { NetLink } from './net/latency';
 import type { TableTheme } from './game/geometry';
+import { isMobile } from './mobile';
 import { adoptSeat, clientId, hostToken, loadActive, loadGame, loadPrefs, saveActive, saveGame, savePrefs, seatId } from './storage';
 import { BotDriver } from './bot/driver';
 import { loadBotSettings, makeProvider } from './bot/providers';
@@ -88,7 +89,8 @@ interface Store {
   /** The table die under the pointer, for its hotkeys. */
   hoverDie: DieId | null;
   viewer: Viewer | null;
-  menu: { x: number; y: number; items: MenuItem[] } | null;
+  /** `card` is shown above the items on touch screens (null def: face hidden from you). */
+  menu: { x: number; y: number; items: MenuItem[]; card?: { id?: CardId; defId: string | null; transformed?: boolean } } | null;
   prompt: NumberPrompt | null;
   /** The token side panel, open for making tokens under `controller`. */
   tokenPanel: { controller: PlayerId } | null;
@@ -212,7 +214,7 @@ export const useStore = create<Store>((set, get) => {
     prompt: null,
     tokenPanel: null,
     snap: prefs.snap,
-    showLog: prefs.showLog,
+    showLog: prefs.showLog && !isMobile(), // on a phone it covers the table
     acrossTable: prefs.acrossTable,
     tableTheme: prefs.tableTheme,
     sounds: prefs.sounds,

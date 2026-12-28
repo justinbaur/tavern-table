@@ -3,10 +3,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { CardId } from '../game/types';
+import { isMobile } from '../mobile';
 import { dispatch, useStore, type ViewerMode } from '../store';
 import { CardBack, CardFace } from './CardFace';
 import { beginCardPointer, useDrag } from './drag';
-import { cardMenu, showMenu } from './menus';
+import { cardMenu, scryfallLink, showMenu } from './menus';
 import { canSee, cardOps, libraryOps } from './ops';
 import { hoverCard, useClearHoverOnUnmount } from './PlayerArea';
 
@@ -77,7 +78,7 @@ export function ZoneViewer() {
         </strong>
         <span className="muted">{ids.length} cards</span>
         {(v.mode === 'search' || (v.mode === 'view' && ids.length > 8)) && (
-          <input autoFocus placeholder="Filter by name or type…" value={filter} onChange={(e) => setFilter(e.target.value)} />
+          <input autoFocus={!isMobile()} placeholder="Filter by name or type…" value={filter} onChange={(e) => setFilter(e.target.value)} />
         )}
         <div className="spacer" />
         {isLib && v.mode === 'search' && v.owner === me && (
@@ -237,6 +238,12 @@ export function LogPanel() {
     if (text.trim()) dispatch({ type: 'chat', text });
     setText('');
   };
+  // no hovering on touch: tap a card's name to see it
+  const tapDef = (defId: string) => {
+    if (!isMobile()) return;
+    const link = scryfallLink(defId);
+    useStore.getState().set({ menu: { x: 0, y: 0, items: link ? [link] : [], card: { defId } } });
+  };
   const hoverDef = (defId: string | null) =>
     useStore.getState().set(defId ? { hoverCard: `log:${defId}`, preview: { defId } } : { hoverCard: null });
 
@@ -262,7 +269,7 @@ export function LogPanel() {
               {l.cards && l.cards.length > 0 && (
                 <span className="log-cards">
                   {[...new Set(l.cards)].map((d) => (
-                    <span key={d} className="log-card" onPointerEnter={() => hoverDef(d)} onPointerLeave={() => hoverDef(null)}>
+                    <span key={d} className="log-card" onPointerEnter={() => hoverDef(d)} onPointerLeave={() => hoverDef(null)} onClick={() => tapDef(d)}>
                       {defs[d]?.name ?? '?'}
                     </span>
                   ))}
@@ -288,7 +295,7 @@ export function LogPanel() {
 export function PlanarPanel() {
   const planar = useStore((s) => s.game!.planar);
   const active = useStore((s) => (planar.active ? s.game!.cards[planar.active] : undefined));
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(!isMobile());
   if (!planar.active && planar.deck.length === 0) return null;
   return (
     <div className={`planar no-pan${open ? '' : ' collapsed'}`}>
@@ -302,6 +309,7 @@ export function PlanarPanel() {
           {active ? (
             <div
               className="plane"
+              onClick={() => isMobile() && useStore.getState().set({ menu: { x: 0, y: 0, items: [], card: { defId: active.defId } } })}
               onPointerEnter={() => useStore.getState().set({ hoverCard: active.id, preview: { defId: active.defId } })}
               onPointerLeave={() => hoverCard(null)}
             >
@@ -364,6 +372,26 @@ const SHORTCUTS: [string, string][] = [
   ["↶ …'s play", 'In the top bar: take back its last play, until someone else acts'],
 ];
 
+const TOUCH: [string, string][] = [
+  ['Cards', ''],
+  ['Tap your card', 'Tap / untap it'],
+  ['Tap any other card', 'See it up close, with everything you can do with it'],
+  ['Hold any card', 'The same, for your own cards on the table too'],
+  ['Drag your card', 'Move it, play it, or drop it on a pile. It floats above your finger and lands where it is drawn'],
+  ['Select several', 'On a card’s sheet: then tap more cards, and tap, attack or move them together'],
+  ['Swipe your hand', 'See the rest of it, when it’s too big to fit'],
+  ['The table', ''],
+  ['Drag / pinch', 'Look around / zoom'],
+  ['Double-tap a mat', 'Zoom in there, or back out'],
+  ['Tap a name at the top', 'Go to that player. Tap it again for their whole mat'],
+  ['Hold a mat or a pile', 'Its menu'],
+  ['Tap a die', 'Roll it, turn it up or down, or pick it up'],
+  ['Buttons', ''],
+  ['Players', 'Life, counters, commander damage and piles, for everyone'],
+  ['Library', 'Draw, scry, search, shuffle…'],
+  ['Board', 'Untap all, tokens and dice, tidy…'],
+];
+
 export function HelpOverlay() {
   const show = useStore((s) => s.showHelp);
   const set = useStore((s) => s.set);
@@ -372,13 +400,13 @@ export function HelpOverlay() {
     <div className="modal-backdrop" onPointerDown={(e) => e.target === e.currentTarget && set({ showHelp: false })}>
       <div className="dialog help no-wheel">
         <header>
-          <strong>Keyboard & mouse</strong>
+          <strong>{isMobile() ? 'Touch controls' : 'Keyboard & mouse'}</strong>
           <div className="spacer" />
           <button onClick={() => set({ showHelp: false, glossary: '' })}>📖 Rules glossary</button>
           <button onClick={() => set({ showHelp: false })}>✕</button>
         </header>
         <dl>
-          {SHORTCUTS.map(([k, v]) =>
+          {(isMobile() ? TOUCH : SHORTCUTS).map(([k, v]) =>
             v ? (
               <div key={k}>
                 <dt>
