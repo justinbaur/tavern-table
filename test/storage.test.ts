@@ -92,6 +92,16 @@ describe('seat identity and host tokens', () => {
     expect(storage.hostToken('ABCDEF')).to.not.equal(token);
   });
 
+  it('keeps the tavern quiet until you ask, and ignores a volume that makes no sense', () => {
+    expect(storage.loadPrefs()).to.include({ ambience: false, ambienceVolume: 0.5 });
+    storage.savePrefs({ ambience: true, ambienceVolume: 0.2 });
+    expect(storage.loadPrefs()).to.include({ ambience: true, ambienceVolume: 0.2 });
+    for (const junk of [7, -1, NaN, 'loud']) {
+      storage.savePrefs({ ambienceVolume: junk as number });
+      expect(storage.loadPrefs().ambienceVolume).to.equal(0.5);
+    }
+  });
+
   it('tracks the room this tab is in', () => {
     expect(storage.loadActive()).to.equal(null);
     storage.saveActive({ code: 'ABCDEF', role: 'client', spectate: true });

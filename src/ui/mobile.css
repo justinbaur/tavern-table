@@ -112,8 +112,13 @@
   .settings-body .row-label {
     flex-wrap: wrap;
   }
-  .sound-previews {
+  .sound-previews,
+  .volume {
     margin-left: 0;
+  }
+  .volume input {
+    flex: 1;
+    height: 44px;
   }
   .help dl {
     columns: 1;

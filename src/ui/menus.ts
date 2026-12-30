@@ -8,6 +8,7 @@ import { isOut } from '../game/status';
 import { ABILITY_MARKERS, MAX_DICE, type CardId, type PileZone, type PlayerId } from '../game/types';
 import { isMobile } from '../mobile';
 import { dispatch, useStore, type MenuItem } from '../store';
+import { hasRoom } from './roomRoutes';
 import { askNumber, canFix, cardOps, dispatchFor, fixOps, fixTargets, libraryOps, openViewer, targets, type CardOps } from './ops';
 
 const S = () => useStore.getState();
@@ -307,12 +308,13 @@ export function diceMenu(): MenuItem[] {
 
 /** The ☰ button: view options, help and leaving. Spectators get it too. */
 export function moreMenu(): MenuItem[] {
-  const { snap, showLog, sounds, botsPaused, spectating, role, game, set, leave } = S();
+  const { snap, showLog, sounds, ambience, tableTheme, tableMotion, botsPaused, spectating, role, game, set, leave } = S();
   const hasBots = role === 'host' && Object.values(game?.players ?? {}).some((p) => p.bot);
   return [
     { label: `${snap ? '✓ ' : ''}Snap to grid`, onClick: () => set({ snap: !snap }) },
     { label: `${showLog ? '✓ ' : ''}Show log`, hint: 'L', onClick: () => set({ showLog: !showLog }) },
     { label: `${sounds ? '✓ ' : ''}Sound effects`, onClick: () => set({ sounds: !sounds }) },
+    ...(hasRoom({ tableTheme, tableMotion }) ? [{ label: `${ambience ? '✓ ' : ''}Tavern sounds`, onClick: () => set({ ambience: !ambience }) }] : []),
     { label: 'Settings…', onClick: () => set({ showSettings: true }) },
     { label: isMobile() ? 'Touch controls' : 'Keyboard shortcuts', hint: '?', onClick: () => set({ showHelp: true }) },
     { label: 'Rules glossary', hint: '⇧G', onClick: () => set({ glossary: '' }) },

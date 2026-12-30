@@ -16,6 +16,7 @@ import { PET_SIZE, PET_SPEED, SPOTS, type Pet } from './roomPets';
 import { BAR, CHAIR_SCALE, FADE, FURNITURE, LIGHTS, PERSON_SCALE, PLACES, ROOM, SEATS, SHELF, TABLE, UNIT, chairAt, doorsUsed, seatOf, type Journey } from './roomRoutes';
 import { Floating } from './roomFx';
 import { Doors, Walls, swing } from './roomWalls';
+import { RoomSound } from './roomSound';
 import { startRoomFires } from './roomFires';
 import { REDUCED, passBy, subscribeReduced } from './TableLife';
 import { TableSeats, seatsReact, useStirring } from './TableSeats';
@@ -50,6 +51,7 @@ export function TableRoom({ viewport }: { viewport: RefObject<HTMLDivElement | n
   const fires = useRef<HTMLDivElement>(null);
   const tableShows = useCallback(() => !!viewport.current && overlap(inView(viewport.current), TABLE), [viewport]);
   useStirring(!reduced, tableShows);
+  const sound = useRoomSound(viewport);
   const music = people.some((p) => p.look === 'bard' && p.doing === 'solo');
 
   useEffect(() => {
@@ -60,11 +62,13 @@ export function TableRoom({ viewport }: { viewport: RefObject<HTMLDivElement | n
     let doors: ReturnType<typeof setTimeout>[] = [];
     const timer = setInterval(() => {
       if (document.hidden || !viewport.current) return;
-      const setOff = crowd.tick(Date.now(), inView(viewport.current));
+      const setOff = crowd.tick(Date.now(), sound.current ? ROOM : inView(viewport.current)); // if you can hear them, they go on when you can't see them
       if (!setOff) return;
       show(crowd);
       for (const p of setOff) {
-        doors = [...doors.slice(-12), ...doorsUsed(p, SPEED[p.look]).map(({ door, at }) => swing(root.current, door, at))];
+        const used = doorsUsed(p, SPEED[p.look]);
+        doors = [...doors.slice(-12), ...used.map(({ door, at }) => swing(root.current, door, at))];
+        for (const { door, at } of used) sound.current?.door(door, at);
         passBy(p.steps, p.ms, p.look === 'barmaid');
         burning.passBy(p.steps, p.ms);
       }
@@ -76,6 +80,7 @@ export function TableRoom({ viewport }: { viewport: RefObject<HTMLDivElement | n
         seatsReact(e);
         if (e.kind === 'turn' && s.game!.turn.number % ROUND_TURNS === 0) crowd.callRound();
         if (e.kind === 'win' || (e.kind === 'cast' && e.commander)) crowd.toast(Date.now());
+        if (e.kind === 'flip') sound.current?.startled();
         if (e.kind === 'flip') crowd.startle(Date.now() + 500);
         if (e.kind === 'flip') root.current?.querySelectorAll('.chair-body').forEach(topple);
       }
@@ -86,7 +91,7 @@ export function TableRoom({ viewport }: { viewport: RefObject<HTMLDivElement | n
       unsubscribe();
       burning.stop();
     };
-  }, [reduced, viewport]);
+  }, [reduced, viewport, sound]);
 
   return (
     <div className="tavern-room" ref={root} aria-hidden>
@@ -116,6 +121,28 @@ export function TableRoom({ viewport }: { viewport: RefObject<HTMLDivElement | n
       })}
     </div>
   );
+}
+
+/** The room's sounds, while the player wants them. They follow what the room shows. */
+function useRoomSound(viewport: RefObject<HTMLDivElement | null>) {
+  const on = useStore((s) => s.ambience);
+  const volume = useStore((s) => s.ambienceVolume);
+  const sound = useRef<RoomSound | null>(null);
+  useEffect(() => {
+    if (!on) return;
+    const s = RoomSound.start(() => (viewport.current ? inView(viewport.current) : null));
+    if (!s) return;
+    sound.current = s;
+    s.follow(useRoom.getState());
+    const unsubscribe = useRoom.subscribe((room) => s.follow(room));
+    return () => {
+      unsubscribe();
+      s.stop();
+      sound.current = null;
+    };
+  }, [on, viewport]);
+  useEffect(() => sound.current?.setVolume(volume), [on, volume]);
+  return sound;
 }
 
 /** Table flip: the chairs are thrown back, then set right with the table. */

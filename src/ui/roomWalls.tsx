@@ -366,8 +366,9 @@ export const Doors = memo(function Doors() {
 });
 
 /** How long before the middle of someone is in the doorway it starts to open (a beard gets there well before that), and how long it takes to open, stays open and takes to shut. */
-const LEAD = 1300;
-const [OPEN, HELD, SHUT] = [560, 1500, 1000];
+/** How long before anyone gets there it opens, and how long it takes to. */
+export const DOOR_MS = { lead: 1300, open: 560, held: 1500, shut: 1000 } as const;
+const { lead: LEAD, open: OPEN, held: HELD, shut: SHUT } = DOOR_MS;
 /** Opens a door outwards for whoever is in the doorway `at` ms from now. If it's open already, it stays open longer. */
 export function swing(root: HTMLElement | null, name: DoorName, at: number): ReturnType<typeof setTimeout> {
   return setTimeout(() => {

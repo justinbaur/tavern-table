@@ -6,6 +6,7 @@ import type { Settings } from '../game/types';
 import { loadPrefs, savePrefs } from '../storage';
 import { dispatch, useStore } from '../store';
 import { BotSettingsSection } from './BotUi';
+import { hasRoom } from './roomRoutes';
 import { playTurnSound, TURN_SOUNDS, type TurnSound } from './sound';
 
 const LIFE_TOTALS = [20, 25, 30, 40];
@@ -66,6 +67,9 @@ function TablePrefs() {
   const snap = useStore((s) => s.snap);
   const showLog = useStore((s) => s.showLog);
   const sounds = useStore((s) => s.sounds);
+  const ambience = useStore((s) => s.ambience);
+  const ambienceVolume = useStore((s) => s.ambienceVolume);
+  const alive = hasRoom({ tableTheme, tableMotion });
   const set = useStore((s) => s.set);
   return (
     <section>
@@ -108,6 +112,20 @@ function TablePrefs() {
             </button>
           ))}
         </div>
+      )}
+      <Toggle
+        checked={ambience && alive}
+        disabled={!alive}
+        onChange={(v) => set({ ambience: v })}
+        label="Tavern sounds"
+        hint={alive ? "While you're at a table: a crackling fire, low voices, mugs and doors, and the bard's tunes. They come from where you see them, and get fainter as you move away." : 'Turn on "Bring the tavern to life" to hear it too.'}
+      />
+      {ambience && alive && (
+        <label className="volume">
+          Volume
+          <input type="range" min={0} max={100} step={5} value={Math.round(ambienceVolume * 100)} onChange={(e) => set({ ambienceVolume: Number(e.target.value) / 100 })} />
+          <output>{Math.round(ambienceVolume * 100)}%</output>
+        </label>
       )}
     </section>
   );

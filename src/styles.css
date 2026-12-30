@@ -2400,6 +2400,23 @@ body.dragging * {
   margin: -4px 0 0 44px;
 }
 
+.volume {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: -4px 0 0 44px;
+}
+.volume input {
+  flex: 0 1 220px;
+  min-width: 0;
+  accent-color: var(--accent);
+}
+.volume output {
+  min-width: 4ch;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
 /* scry / surveil / look: top and bottom of the library as separate, labelled groups */
 .viewer-split {
   min-height: 0;
