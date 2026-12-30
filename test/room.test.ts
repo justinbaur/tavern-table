@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import { BAR, BAR_LANTERN, CHAIR_BACK, CHAIR_HALF, DOORS, FURNITURE, LIGHTS, OUTSIDE, PERSON_HALF, PERSON_SCALE, PLACES, PX_PER_CM, ROOM, ROOM_CANDLES, ROUND, ROUTES, SEATS, SHELF, TABLE, TRAY, chairAt, doorsUsed, evenly, gaze, hasRoom, inFront, journey, meet, nearestStep, placeAt, roundLegs, routeInView, routeLength, seatOf, sitterAt, sitterOf, walk } from '../src/ui/roomRoutes';
-import { Crowd, FULL, MAX_GUESTS, MAX_WALKING, OUTFITS } from '../src/ui/roomCrowd';
+import { Crowd, FULL, HAND, MAX_GUESTS, MAX_WALKING, OUTFITS } from '../src/ui/roomCrowd';
 import { PET_GAP, PET_SIZE, SPOTS, petWay } from '../src/ui/roomPets';
 import type { Rect } from '../src/game/geometry';
 import { PILLARS, type Pt } from '../src/ui/tableProps';
@@ -292,6 +292,51 @@ describe('the people in the tavern', () => {
     }
     for (const kind of home.keys()) expect(moved.get(kind), kind).to.be.above(5);
     expect(atHome / ticks, 'the cat stays by the fire').to.be.above(0.5);
+  });
+
+  it('gives guests something to do: each on their own, or two together until one of them stops', () => {
+    const crowd = new Crowd(0, dice(31));
+    const seen = new Map<string, number>();
+    let hands = 0;
+    for (let now = 0; now < 3_600_000; now += 200) {
+      const before = new Map(crowd.people.map((p) => [p.id, p]));
+      crowd.tick(now, everything);
+      const at = (what: string) => crowd.people.filter((p) => p.doing === what);
+      for (const p of crowd.people) {
+        const was = before.get(p.id);
+        if (p.doing && !was?.doing) seen.set(p.doing === 'solo' ? p.look : p.doing, (seen.get(p.doing === 'solo' ? p.look : p.doing) ?? 0) + 1);
+        if (!p.sitting) expect([p.doing, p.laid, p.says], `${p.look} on their feet`).to.deep.equal([null, 0, null]);
+        if (was && p.sips > was.sips) expect(p.doing === 'doze' || (p.doing === 'solo' && p.look === 'bard'), `${p.look} drinks with no hand free`).to.equal(false);
+        if (p.laid === HAND && was!.laid < HAND) hands++;
+        expect(p.laid).to.be.at.most(HAND);
+      }
+      expect(at('cards').length % 2, 'cards take two').to.equal(0);
+      expect(at('chat').length % 2, 'and so does a chat').to.equal(0);
+      for (const p of at('cards')) {
+        const other = at('cards').find((o) => o !== p && SEATS[o.seat!].y === SEATS[p.seat!].y)!;
+        expect(Math.abs(p.laid - other.laid), 'in turn').to.be.at.most(1);
+      }
+    }
+    for (const what of ['cards', 'chat', 'doze', 'traveller', 'dwarf', 'wizard', 'rogue', 'bard', 'merchant']) expect(seen.get(what) ?? 0, what).to.be.above(2);
+    expect(hands, 'hands of cards played out').to.be.above(20);
+  });
+
+  it('wakes whoever has dozed off for a toast, and everyone stops when a table goes over', () => {
+    const crowd = new Crowd(0, dice(4));
+    let now = 0;
+    while (!crowd.people.some((p) => p.doing === 'doze') && now < 7_200_000) crowd.tick((now += 200), everything);
+    const sleeper = crowd.people.find((p) => p.doing === 'doze')!;
+    crowd.toast(now);
+    crowd.tick((now += 200), everything);
+    expect(crowd.people.find((p) => p.id === sleeper.id)!.doing).to.equal(null);
+    if (sleeper.mug) {
+      for (let i = 0; i < 6; i++) crowd.tick((now += 200), everything);
+      expect(crowd.people.find((p) => p.id === sleeper.id)!.sips, 'and they drink to it').to.equal(sleeper.sips + 1);
+    }
+    while (!crowd.people.some((p) => p.doing) && now < 7_200_000) crowd.tick((now += 200), everything);
+    crowd.startle(now);
+    crowd.tick((now += 200), everything);
+    expect(crowd.people.filter((p) => p.doing)).to.deep.equal([]);
   });
 
   it('has guests come back as someone else', () => {

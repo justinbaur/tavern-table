@@ -2669,6 +2669,243 @@ body.dragging * {
 .walker.still .arm.wipes {
   animation: bar-wipe 2.8s ease-in-out infinite;
 }
+/* what guests do between drinks (ui/roomPeople.tsx, ui/roomFx.tsx) */
+.walker-parts .torso {
+  transition:
+    translate 1.1s ease-in-out,
+    rotate 0.7s ease-in-out;
+}
+.turns-right .torso {
+  rotate: 17deg;
+}
+.turns-left .torso {
+  rotate: -17deg;
+}
+/* sunk forward onto their arms */
+.dozes .torso {
+  translate: 0 -13%;
+  animation: pet-breathes 4.6s ease-in-out infinite !important;
+}
+.walker .sways .torso {
+  animation: guest-sways 2.2s ease-in-out infinite;
+}
+.walker .plays .torso {
+  animation: guest-sways 1.1s ease-in-out infinite;
+}
+/* about the left shoulder */
+.walker .arm {
+  transform-origin: 27.7% 47.7%;
+}
+.walker .arm.talks {
+  animation: guest-talks 1.3s ease-in-out infinite;
+}
+.walker .arm.traces {
+  animation: guest-traces 6s ease-in-out infinite;
+}
+.walker .arm.counts {
+  animation: guest-counts 2.6s ease-in-out infinite;
+}
+.walker .arm.munches {
+  animation: guest-munches 6.5s ease-in-out infinite;
+}
+.strums {
+  animation: guest-strums 0.55s ease-in-out infinite alternate;
+}
+/* over the left hand */
+.conjures {
+  transform-origin: 36.6% 15.1%;
+  animation: guest-conjures 7s linear infinite;
+}
+.flips {
+  transform-origin: 37.4% 16.9%;
+  animation: guest-flips 2.4s linear infinite;
+}
+.laid-card {
+  animation: guest-lays 0.8s ease-out;
+}
+@keyframes guest-sways {
+  0%,
+  100% {
+    transform: rotate(-3.2deg);
+  }
+  50% {
+    transform: rotate(3.2deg);
+  }
+}
+@keyframes guest-talks {
+  0%,
+  100% {
+    transform: none;
+  }
+  30% {
+    transform: rotate(-13deg);
+  }
+  65% {
+    transform: rotate(7deg) translateY(-2%);
+  }
+}
+@keyframes guest-traces {
+  0%,
+  100% {
+    transform: translate(0, -5%) rotate(-3deg);
+  }
+  30% {
+    transform: translate(4%, -8%) rotate(2deg);
+  }
+  60% {
+    transform: translate(9%, -6%) rotate(6deg);
+  }
+}
+@keyframes guest-counts {
+  0%,
+  100% {
+    transform: translate(-5%, -5%) rotate(-7deg);
+  }
+  45%,
+  60% {
+    transform: translate(5%, -8%) rotate(4deg);
+  }
+}
+@keyframes guest-munches {
+  0%,
+  46%,
+  100% {
+    transform: none;
+  }
+  12%,
+  34% {
+    transform: rotate(38deg);
+  }
+  20%,
+  28% {
+    transform: rotate(34deg);
+  }
+}
+@keyframes guest-strums {
+  from {
+    transform: translate(-1.6%, -2%);
+  }
+  to {
+    transform: translate(1%, 2.4%);
+  }
+}
+@keyframes guest-conjures {
+  0% {
+    transform: none;
+  }
+  25% {
+    transform: rotate(90deg) scale(1.22);
+  }
+  50% {
+    transform: rotate(180deg) scale(0.92);
+  }
+  75% {
+    transform: rotate(270deg) scale(1.3);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+/* towards you, and so bigger, turning over as it goes */
+@keyframes guest-flips {
+  0%,
+  46%,
+  100% {
+    transform: none;
+  }
+  6% {
+    transform: scale(1.35, 0.2);
+  }
+  12% {
+    transform: scale(1.75);
+  }
+  18% {
+    transform: scale(2, 0.2);
+  }
+  24% {
+    transform: scale(2.05);
+  }
+  30% {
+    transform: scale(1.9, 0.2);
+  }
+  36% {
+    transform: scale(1.6);
+  }
+  41% {
+    transform: scale(1.25, 0.2);
+  }
+}
+@keyframes guest-lays {
+  from {
+    transform: translate(18px, 40px) rotate(50deg);
+    opacity: 0;
+  }
+}
+.room-fx {
+  left: 0;
+  top: 0;
+}
+.room-fx > * {
+  position: absolute;
+}
+.note {
+  animation: fx-note 3.3s linear infinite;
+}
+.snore {
+  animation: fx-snore 4.2s linear infinite;
+}
+.bubble {
+  transform-origin: 13% 87%;
+  animation: fx-bubble 2.6s ease-out both;
+}
+@keyframes fx-note {
+  0% {
+    transform: translate(-60%, -120%) scale(0.5);
+    opacity: 0;
+  }
+  18% {
+    transform: translate(-20%, -160%) scale(0.85) rotate(-8deg);
+    opacity: 1;
+  }
+  60% {
+    transform: translate(-75%, -240%) scale(1) rotate(9deg);
+    opacity: 0.9;
+  }
+  100% {
+    transform: translate(-30%, -320%) scale(1.05) rotate(-6deg);
+    opacity: 0;
+  }
+}
+@keyframes fx-snore {
+  0% {
+    transform: translate(-20%, -90%) scale(0.35);
+    opacity: 0;
+  }
+  25% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(50%, -240%) scale(1.05) rotate(14deg);
+    opacity: 0;
+  }
+}
+@keyframes fx-bubble {
+  0% {
+    transform: translate(20%, -135%) scale(0);
+  }
+  10% {
+    transform: translate(20%, -135%) scale(1.12);
+  }
+  16%,
+  88% {
+    transform: translate(20%, -135%);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(20%, -145%);
+    opacity: 0;
+  }
+}
 /* the animals: tails about where they join the body, heads about the neck */
 .is-pet {
   opacity: 1;

@@ -312,7 +312,7 @@ function SitArm({ look, color, side }: { look: Sitter; color: string; side: 1 | 
 /** More cards than this can't be told apart anyway. */
 const FAN_MOST = 9;
 /** The backs of the cards in their hand, fanned out. */
-function Fan({ cards }: { cards: number }) {
+export function Fan({ cards }: { cards: number }) {
   const n = Math.min(FAN_MOST, cards);
   const spread = Math.min(84, n * 13);
   return Array.from({ length: n }, (_, i) => (

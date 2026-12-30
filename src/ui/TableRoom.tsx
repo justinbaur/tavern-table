@@ -13,7 +13,8 @@ import { PetArt } from './petArt';
 import { Person } from './roomPeople';
 import { Crowd, SPEED, type Slide, type Someone } from './roomCrowd';
 import { PET_SIZE, PET_SPEED, SPOTS, type Pet } from './roomPets';
-import { BAR, CHAIR_SCALE, FADE, FURNITURE, LIGHTS, PERSON_SCALE, PLACES, ROOM, SHELF, TABLE, UNIT, chairAt, doorsUsed, seatOf, type Journey } from './roomRoutes';
+import { BAR, CHAIR_SCALE, FADE, FURNITURE, LIGHTS, PERSON_SCALE, PLACES, ROOM, SEATS, SHELF, TABLE, UNIT, chairAt, doorsUsed, seatOf, type Journey } from './roomRoutes';
+import { Floating } from './roomFx';
 import { Doors, Walls, swing } from './roomWalls';
 import { startRoomFires } from './roomFires';
 import { REDUCED, passBy, subscribeReduced } from './TableLife';
@@ -22,6 +23,8 @@ import { tableEvents } from './tableEvents';
 
 /** How often the crowd is moved on. Movement itself is the browser's; this only starts and ends it. */
 const TICK_MS = 200;
+/** How wide a note or a Z is, in the painting's pixels. */
+const FLOATING = 96;
 /** The barmaid does her round every few turns, thirsty guests or not. */
 const ROUND_TURNS = 3;
 
@@ -47,6 +50,7 @@ export function TableRoom({ viewport }: { viewport: RefObject<HTMLDivElement | n
   const fires = useRef<HTMLDivElement>(null);
   const tableShows = useCallback(() => !!viewport.current && overlap(inView(viewport.current), TABLE), [viewport]);
   useStirring(!reduced, tableShows);
+  const music = people.some((p) => p.look === 'bard' && p.doing === 'solo');
 
   useEffect(() => {
     const burning = startRoomFires(fires.current!, () => ({ w: viewport.current?.clientWidth ?? 0, h: viewport.current?.clientHeight ?? 0 }), reduced);
@@ -72,6 +76,7 @@ export function TableRoom({ viewport }: { viewport: RefObject<HTMLDivElement | n
         seatsReact(e);
         if (e.kind === 'turn' && s.game!.turn.number % ROUND_TURNS === 0) crowd.callRound();
         if (e.kind === 'win' || (e.kind === 'cast' && e.commander)) crowd.toast(Date.now());
+        if (e.kind === 'flip') crowd.startle(Date.now() + 500);
         if (e.kind === 'flip') root.current?.querySelectorAll('.chair-body').forEach(topple);
       }
     });
@@ -97,11 +102,18 @@ export function TableRoom({ viewport }: { viewport: RefObject<HTMLDivElement | n
       ))}
       {bartender && <PersonView p={bartender} />}
       {people.map((p) => (
-        <PersonView key={p.id} p={p} />
+        <PersonView key={p.id} p={p} music={music} />
       ))}
       {slides.map((s) => (
         <SlideView key={s.id} s={s} />
       ))}
+      {people.map((p) => {
+        const plays = p.look === 'bard' && p.doing === 'solo';
+        const sleeps = p.doing === 'doze';
+        if (!plays && !sleeps && !p.says) return null;
+        const { x, y } = p.steps[p.steps.length - 1];
+        return <Floating key={p.id} x={x * UNIT} y={y * UNIT} size={FLOATING * UNIT} music={plays} sleeps={sleeps} says={p.says} />;
+      })}
     </div>
   );
 }
@@ -208,7 +220,7 @@ function play(el: HTMLElement, { steps, ms, stops }: Journey): () => void {
   };
 }
 
-const PersonView = memo(function PersonView({ p }: { p: Someone }) {
+const PersonView = memo(function PersonView({ p, music = false }: { p: Someone; music?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const { steps, ms, stops, done, fadeIn, fadeOut, look } = p;
   useEffect(() => {
@@ -225,7 +237,7 @@ const PersonView = memo(function PersonView({ p }: { p: Someone }) {
   const half = PERSON_ART_HALF * PERSON_SCALE * UNIT;
   return (
     <div className="walker" ref={ref} style={{ width: half * 2, height: half * 2, marginLeft: -half, marginTop: -half, ['--stride' as string]: `${(133 * PERSON_SCALE) / SPEED[look]}s` }}>
-      <Person look={look} outfit={p.outfit} sitting={p.sitting} mug={p.mug} sips={p.sips} carrying={p.carrying} />
+      <Person look={look} outfit={p.outfit} sitting={p.sitting} mug={p.mug} sips={p.sips} carrying={p.carrying} doing={p.doing} toward={p.toward} laid={p.laid} talks={p.says !== null} music={music} atBar={p.seat !== undefined && SEATS[p.seat].at === 'bar'} />
     </div>
   );
 });

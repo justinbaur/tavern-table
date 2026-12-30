@@ -7,8 +7,9 @@
 
 import { memo, useEffect, useRef, type ReactNode } from 'react';
 import { Art, INK, Mug, PERSON_ART_HALF, SHADE, Shadow, WOOD_DARK, WOOD_LIGHT } from './roomArt';
-import { MUG, TRAY_MUGS, type Look } from './roomCrowd';
+import { LAYING_MS, MUG, SIPPING_MS, TRAY_MUGS, type Doing, type Look } from './roomCrowd';
 import { TRAY } from './roomRoutes';
+import { Fan } from './seatArt';
 
 const FINE = { fill: 'none', strokeWidth: 1.4 } as const;
 const LIT = 'rgba(255, 238, 204, 0.27)';
@@ -118,6 +119,21 @@ function Arm({ hand, sleeve, cuff, bare, held }: Clothes & { held?: ReactNode })
   );
 }
 
+/** The right arm across the strings of a lute. */
+function Strum({ hand, sleeve, cuff }: Clothes) {
+  const arm = 'M74 -4 C94 -36 82 -66 44 -76';
+  return (
+    <>
+      <path d={arm} fill="none" strokeWidth={34} />
+      <path d={arm} fill="none" stroke={sleeve} strokeWidth={30} />
+      <path d="M92 -22 C96 -44 86 -62 68 -72" fill="none" stroke={LIT} strokeWidth={5} />
+      <path d="M52 -91 L58 -61" stroke={INK} strokeWidth={13} />
+      <path d="M52 -90 L58 -62" stroke={cuff} strokeWidth={9} />
+      <Hand fill={hand} x={32} y={-78} turn={-74} />
+    </>
+  );
+}
+
 /** An arm swinging as they walk: most of it is under the shoulder. Drawn as the right one. */
 function Swing({ hand, sleeve, cuff, out = 0 }: Clothes & { out?: number }) {
   const arm = 'M74 10 C80 0 79 -14 74 -26';
@@ -132,6 +148,118 @@ function Swing({ hand, sleeve, cuff, out = 0 }: Clothes & { out?: number }) {
   );
 }
 
+// ------------------------------------------------------------------ what they do
+
+/** Its neck up the screen. */
+function Lute() {
+  return (
+    <>
+      <path d="M-6 -20 L-5 -104 H5 L6 -20 Z" fill="#4a2c18" />
+      <path d="M-5 -50 H5 M-5 -62 H5 M-5 -74 H5 M-5 -86 H5" stroke="#d8c08a" strokeWidth={1.6} />
+      <path d="M-8 -103 L-10 -126 L10 -126 L8 -103 Z" fill={WOOD_DARK} />
+      {[-120, -110].map((y) => (
+        <path key={y} d={`M-17 ${y} H-9 M9 ${y} H17`} stroke="#ecd9a8" strokeWidth={4.5} />
+      ))}
+      <path d="M0 -32 C12 -30 22 -20 32 -2 C46 24 34 52 0 52 C-34 52 -46 24 -32 -2 C-22 -20 -12 -30 0 -32 Z" fill="#c4803a" />
+      <path d="M0 -26 C10 -24 19 -15 28 1 C39 24 28 46 0 46 C-28 46 -39 24 -28 1 C-19 -15 -10 -24 0 -26 Z" {...FINE} stroke="#6e3e16" strokeWidth={2.4} />
+      <path d="M-18 -6 C-28 10 -30 28 -20 38 M16 -8 C22 2 28 14 26 26" {...FINE} stroke="#f7c988" strokeOpacity={0.6} strokeWidth={4} />
+      <circle cy={8} r={12.5} fill="#e4b468" strokeWidth={1.3} />
+      <circle cy={8} r={8.5} fill="#2a160a" strokeWidth={1.2} />
+      <path d="M0 0 V16 M-8 8 H8 M-6 2 L6 14 M6 2 L-6 14" stroke="#b98a4a" strokeWidth={1.3} />
+      <path d="M-15 36 H15" stroke={INK} strokeWidth={7} />
+      <path d="M-14 36 H14" stroke="#7a4a22" strokeWidth={3.6} />
+      <path d="M-4 -104 V36 M-1.3 -104 V36 M1.3 -104 V36 M4 -104 V36" stroke="#fff0cc" strokeWidth={0.8} strokeOpacity={0.9} />
+    </>
+  );
+}
+
+/** Cards in hand at the start of a game; they keep a couple back. */
+const HAND_SHOWN = 7;
+const PIPS = ['#a8322d', '#241a16', '#a8322d', '#241a16', '#a57d3b'];
+/** The cards someone has laid in front of them. The last one is still being put down. */
+const Laid = ({ n }: { n: number }) =>
+  Array.from({ length: n }, (_, i) => (
+    <g key={i} transform={`translate(${-44 + i * 14} ${-146 + ((i * 7) % 5)}) rotate(${((i * 37) % 15) - 7})`}>
+      <g className="laid-card" strokeWidth={1.2}>
+        <rect x={-8} y={-12} width={16} height={24} rx={2} fill="#f0e3c6" />
+        <path d="M0 -6 L4.5 0 L0 6 L-4.5 0 Z" fill={PIPS[(i * 3) % 5]} strokeWidth={0.8} />
+      </g>
+    </g>
+  ));
+
+const Coin = ({ x, y }: { x: number; y: number }) => (
+  <g transform={`translate(${x} ${y})`} strokeWidth={1.2}>
+    <circle r={7.5} fill="#d9a93e" />
+    <circle r={4.6} fill="none" stroke="#8a6320" strokeWidth={1.2} />
+    <path d="M-4.5 -3.5 C-3 -5.5 0 -6 2 -5.6" fill="none" stroke="#fff0b4" strokeWidth={1.6} />
+  </g>
+);
+
+/** Each kind of guest's own pastime: what's in front of them (`bar`: only there, the side tables have plates), and in the left hand (around 0,0). */
+const SOLO: Partial<Record<Look, { table?: ReactNode; bar?: ReactNode; hand?: ReactNode; over?: ReactNode; arm?: string }>> = {
+  traveller: {
+    arm: 'traces',
+    table: (
+      <g transform="translate(-4 -132) rotate(-4)">
+        <path d="M-50 -30 C-20 -34 20 -27 50 -31 L52 30 C20 26 -16 34 -51 29 Z" fill="#e2cd9c" />
+        <path d="M-40 14 C-30 -6 -14 16 -2 -2 S20 -14 34 6" fill="none" stroke="#a33a2c" strokeWidth={2.4} strokeDasharray="4.5 4" />
+        <path d="M30 2 l9 9 M39 2 l-9 9" stroke="#a33a2c" strokeWidth={2.6} />
+        <path d="M-34 -14 l6 -9 l6 9 M-24 -14 l5 -7 l5 7 M8 18 q6 -6 12 0 t12 0 M12 -20 l3 -5 l3 5 M20 -19 l3 -5 l3 5" fill="none" stroke="#5e4a2a" strokeWidth={1.7} />
+        <path d="M-52 -31 C-58 -10 -47 10 -53 30 M52 -32 C58 -10 48 12 54 31" fill="none" stroke="#c4a86c" strokeWidth={7} />
+        <path d="M-55 -31 C-61 -10 -50 10 -56 30 M55 -32 C61 -10 51 12 57 31" {...FINE} />
+      </g>
+    ),
+  },
+  dwarf: {
+    arm: 'munches',
+    bar: (
+      <g transform="translate(-22 -146)">
+        <circle r={24} fill="#8f8b86" />
+        <circle r={17} fill="#a8a49d" strokeWidth={1.1} />
+        <path d="M-9 -5 L7 4 M-6 7 L9 -7" stroke={INK} strokeWidth={6.5} />
+        <path d="M-9 -5 L7 4 M-6 7 L9 -7" stroke="#f1e6d0" strokeWidth={3.4} />
+      </g>
+    ),
+    hand: (
+      <g transform="translate(4 -20) rotate(24)">
+        <path d="M0 14 V-2" stroke={INK} strokeWidth={9} />
+        <path d="M0 14 V-2" stroke="#f1e6d0" strokeWidth={5} />
+        <path d="M-5 0 C-16 -8 -15 -28 0 -31 C15 -28 16 -8 5 0 Z" fill="#a35a28" strokeWidth={1.5} />
+        <path d="M-8 -12 C-9 -20 -5 -25 0 -26" {...FINE} stroke="#eaa864" strokeWidth={3} />
+      </g>
+    ),
+  },
+  wizard: {
+    over: (
+      <g transform="translate(-47 -122)">
+        <circle r={34} fill="#8fe3ff" fillOpacity={0.12} stroke="none" />
+        <circle r={22} fill="#8fe3ff" fillOpacity={0.25} stroke="none" />
+        <circle r={11} fill="#d6f6ff" stroke="#8fe3ff" strokeWidth={2} />
+        {[0, 72, 144, 216, 288].map((a, i) => (
+          <path key={a} transform={`rotate(${a}) translate(0 ${i % 2 ? -26 : -19})`} d="M0 -5 L1.4 -1.4 L5 0 L1.4 1.4 L0 5 L-1.4 1.4 L-5 0 L-1.4 -1.4 Z" fill={i % 2 ? '#ffd978' : '#ffffff'} stroke="none" />
+        ))}
+      </g>
+    ),
+  },
+  rogue: { over: <Coin x={-44} y={-116} /> },
+  merchant: {
+    arm: 'counts',
+    table: (
+      <g transform="translate(26 0)">
+        {[[-58, -150], [-56, -153], [-54, -155], [-34, -156], [-32, -159], [-10, -152], [-8, -155], [-6, -158], [-4, -160], [14, -148]].map(([x, y]) => (
+          <Coin key={`${x},${y}`} x={x} y={y} />
+        ))}
+      </g>
+    ),
+    bar: (
+      <g transform="translate(26 0)">
+        <path d="M-92 -132 C-104 -146 -96 -162 -84 -160 C-72 -164 -64 -148 -74 -134 C-80 -128 -88 -128 -92 -132 Z" fill="#6d4526" />
+        <path d="M-90 -154 C-86 -148 -80 -148 -76 -154" {...FINE} stroke="#d9b25c" strokeWidth={2.4} />
+      </g>
+    ),
+  },
+};
+
 // ------------------------------------------------------------------ who they are
 
 interface Drawing extends Clothes {
@@ -142,6 +270,9 @@ interface Drawing extends Clothes {
   /** Under the rest; left off when they sit down. */
   behind?: ReactNode;
   body: ReactNode;
+  /** On their back, over the cloak and under the head. Left off when they have it in their hands. */
+  pack?: ReactNode;
+  head?: ReactNode;
 }
 
 const HAT = 'M-66 -8 C-68 -44 -34 -70 2 -69 C40 -70 69 -40 67 -4 C67 34 36 58 0 57 C-36 59 -65 30 -66 -8 Z';
@@ -448,24 +579,11 @@ const PEOPLE: Record<Look, Drawing> = {
         <path d="M-56 24 C-50 50 -48 74 -47 96 M-14 40 C-18 66 -16 86 -14 102" {...FINE} stroke="#b4f0ee" strokeOpacity={0.3} strokeWidth={5} />
         <path d="M33 -30 C40 20 34 74 13 107" {...FINE} stroke="#ecc878" strokeWidth={4} />
         <path d="M-94 4 C-98 -30 -54 -46 0 -46 C54 -46 98 -30 94 4 C92 44 60 54 36 54 C32 78 26 96 14 112 C0 104 -12 118 -26 110 C-38 104 -48 114 -58 102 C-82 88 -96 48 -94 4 Z" fill={SHADE} stroke="none" />
-        {/* the lute on their back */}
-        <g transform="translate(4 44) rotate(40)">
-          <path d="M-6 -20 L-5 -104 H5 L6 -20 Z" fill="#4a2c18" />
-          <path d="M-5 -50 H5 M-5 -62 H5 M-5 -74 H5 M-5 -86 H5" stroke="#d8c08a" strokeWidth={1.6} />
-          <path d="M-8 -103 L-10 -126 L10 -126 L8 -103 Z" fill={WOOD_DARK} />
-          {[-120, -110].map((y) => (
-            <path key={y} d={`M-17 ${y} H-9 M9 ${y} H17`} stroke="#ecd9a8" strokeWidth={4.5} />
-          ))}
-          <path d="M0 -32 C12 -30 22 -20 32 -2 C46 24 34 52 0 52 C-34 52 -46 24 -32 -2 C-22 -20 -12 -30 0 -32 Z" fill="#c4803a" />
-          <path d="M0 -26 C10 -24 19 -15 28 1 C39 24 28 46 0 46 C-28 46 -39 24 -28 1 C-19 -15 -10 -24 0 -26 Z" {...FINE} stroke="#6e3e16" strokeWidth={2.4} />
-          <path d="M-18 -6 C-28 10 -30 28 -20 38 M16 -8 C22 2 28 14 26 26" {...FINE} stroke="#f7c988" strokeOpacity={0.6} strokeWidth={4} />
-          <circle cy={8} r={12.5} fill="#e4b468" strokeWidth={1.3} />
-          <circle cy={8} r={8.5} fill="#2a160a" strokeWidth={1.2} />
-          <path d="M0 0 V16 M-8 8 H8 M-6 2 L6 14 M6 2 L-6 14" stroke="#b98a4a" strokeWidth={1.3} />
-          <path d="M-15 36 H15" stroke={INK} strokeWidth={7} />
-          <path d="M-14 36 H14" stroke="#7a4a22" strokeWidth={3.6} />
-          <path d="M-4 -104 V36 M-1.3 -104 V36 M1.3 -104 V36 M4 -104 V36" stroke="#fff0cc" strokeWidth={0.8} strokeOpacity={0.9} />
-        </g>
+      </>
+    ),
+    pack: <g transform="translate(4 44) rotate(40)"><Lute /></g>,
+    head: (
+      <>
         {/* dark curls under a velvet cap */}
         {([[-36, 8], [-30, 21], [-18, 30], [-4, 34], [10, 32], [24, 25], [34, 13], [-40, -6], [39, -2], [-36, -20], [35, -18]] as const).map(([x, y], i) => (
           <g key={i} transform={`translate(${x} ${y}) rotate(${i * 50})`}>
@@ -574,16 +692,24 @@ const WARDROBE: Partial<Record<Look, string[][]>> = {
 const dressed = (look: Look, outfit: number) => Object.fromEntries((WARDROBE[look]?.[outfit - 1] ?? []).map((c, i) => [`--w${i}`, c]));
 
 /** Someone walking, or sitting down. */
-export const Person = memo(function Person({ look, outfit = 0, sitting = false, mug = null, sips = 0, carrying = 0 }: { look: Look; outfit?: number; sitting?: boolean; mug?: number | null; sips?: number; carrying?: number }) {
+export const Person = memo(function Person({ look, outfit = 0, sitting = false, mug = null, sips = 0, carrying = 0, doing = null, toward = 0, laid = 0, talks = false, music = false, atBar = false }: { look: Look; outfit?: number; sitting?: boolean; mug?: number | null; sips?: number; carrying?: number; doing?: Doing | null; toward?: -1 | 0 | 1; laid?: number; talks?: boolean; music?: boolean; atBar?: boolean }) {
   const arm = useRef<HTMLDivElement>(null);
+  const move = (frames: Keyframe[], duration: number) => {
+    const a = arm.current?.animate(frames, { duration, easing: 'ease-in-out' });
+    return () => a?.cancel();
+  };
   useEffect(() => {
     if (!sips) return;
     // up to the mouth, a good swallow, and back down
     const lift = 'rotate(-41deg) scale(1.05)';
-    const a = arm.current?.animate([{ transform: 'none' }, { transform: lift, offset: 0.27 }, { transform: lift, offset: 0.68 }, { transform: 'none' }], { duration: 2600, easing: 'ease-in-out' });
-    return () => a?.cancel();
+    return move([{ transform: 'none' }, { transform: lift, offset: 0.27 }, { transform: lift, offset: 0.68 }, { transform: 'none' }], SIPPING_MS);
   }, [sips]);
-  const { boots, swings = 'both', out, behind, body, ...clothes } = PEOPLE[look];
+  useEffect(() => {
+    if (!laid) return;
+    // across to the cards in the left hand, and one out in front
+    return move([{ transform: 'none' }, { transform: 'translate(-6%, 1%) rotate(-26deg)', offset: 0.35 }, { transform: 'translate(-3%, -7%) rotate(-14deg)', offset: 0.65 }, { transform: 'none' }], LAYING_MS);
+  }, [laid]);
+  const { boots, swings = 'both', out, behind, body, pack, head, ...clothes } = PEOPLE[look];
   const boot = (x: number) => (
     <>
       <path d={`M${x - 16} 26 C${x - 18} -10 ${x - 14} -30 ${x} -32 C${x + 14} -30 ${x + 18} -10 ${x + 16} 26 Z`} fill={boots} />
@@ -591,9 +717,21 @@ export const Person = memo(function Person({ look, outfit = 0, sitting = false, 
     </>
   );
   const tends = look === 'bartender';
+  const solo = doing === 'solo' ? SOLO[look] : undefined;
+  const plays = doing === 'solo' && look === 'bard';
+  const drink = (mug !== null || (tends && carrying > 0)) && <Mug x={MUG.right} y={-MUG.ahead} level={mug ?? 3} turn={MUG.turn} />;
+  const left = tends ? ' wipes' : solo?.arm ? ` ${solo.arm}` : talks ? ' talks' : '';
+  const state = [doing === 'doze' && 'dozes', doing === 'chat' && toward && (toward > 0 ? 'turns-right' : 'turns-left'), music && doing !== 'doze' && sitting && !plays && 'sways', plays && 'plays'].filter(Boolean).join(' ');
   return (
-    <div className="walker-parts" style={dressed(look, outfit)}>
-      <Art half={PERSON_ART_HALF}><Shadow rx={128} ry={112} x={14} y={24} /></Art>
+    <div className={`walker-parts ${state}`} style={dressed(look, outfit)}>
+      <Art half={PERSON_ART_HALF}>
+        <Shadow rx={128} ry={112} x={14} y={24} />
+        {solo?.table}
+        {atBar && solo?.bar}
+        {doing === 'cards' && <Laid n={laid} />}
+        {/* let go of, to play */}
+        {plays && drink}
+      </Art>
       {!sitting && (
         <>
           {/* each foot takes the arm on the other side along */}
@@ -601,22 +739,25 @@ export const Person = memo(function Person({ look, outfit = 0, sitting = false, 
           <Art half={PERSON_ART_HALF} className="foot right">{swings !== 'none' && <g transform="scale(-1 1)"><Swing {...clothes} out={out} /></g>}{boot(32)}</Art>
         </>
       )}
+      {plays && <Art half={PERSON_ART_HALF}><g transform="translate(16 -76) rotate(-68) scale(0.86)"><Lute /></g></Art>}
       {(sitting || tends) && (
         <>
-          <Art half={PERSON_ART_HALF} className={tends ? 'arm wipes' : 'arm'}>
-            <g transform="scale(-1 1)"><Arm {...clothes} /></g>
+          <Art half={PERSON_ART_HALF} className={`arm${left}`}>
+            <g transform="scale(-1 1)"><Arm {...clothes} held={solo?.hand && <g transform="translate(47 -98)">{solo.hand}</g>} /></g>
+            {doing === 'cards' && <g transform="translate(0 -45)"><Fan cards={HAND_SHOWN - laid} /></g>}
             {tends && <path d="M-76 -106 C-66 -126 -34 -128 -24 -110 C-22 -92 -36 -82 -52 -84 C-68 -82 -80 -92 -76 -106 Z" fill="#f6efe0" strokeWidth={1.44} />}
           </Art>
+          {solo?.over && <Art half={PERSON_ART_HALF} className={look === 'rogue' ? 'flips' : 'conjures'}>{solo.over}</Art>}
           <div ref={arm} className="arm lifts">
-            <Art half={PERSON_ART_HALF}>
-              <Arm {...clothes} held={(mug !== null || (tends && carrying > 0)) && <Mug x={MUG.right} y={-MUG.ahead} level={mug ?? 3} turn={MUG.turn} />} />
-            </Art>
+            <Art half={PERSON_ART_HALF} className={plays ? 'strums' : undefined}>{plays ? <Strum {...clothes} /> : <Arm {...clothes} held={drink} />}</Art>
           </div>
         </>
       )}
       <Art half={PERSON_ART_HALF} className="torso">
         {!sitting && behind}
         {body}
+        {!plays && pack}
+        {head}
         {look === 'barmaid' && TRAY_MUGS.slice(0, carrying).map(({ x, y, turn }) => <Mug key={turn} x={x} y={y - TRAY.ahead} turn={turn} />)}
       </Art>
     </div>

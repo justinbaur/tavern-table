@@ -18,6 +18,27 @@ export const SPEED: Record<Look, number> = { barmaid: 350, bartender: 300, trave
 /** How many sets of clothes each kind of guest has (WARDROBE in roomPeople.tsx), so whoever comes in next looks like someone else. */
 export const OUTFITS = 4;
 
+/**
+ * What guests do besides drinking. `solo` is each kind's own thing: the bard
+ * plays, the wizard conjures, and so on. Cards and chats take two.
+ */
+export type Doing = 'solo' | 'cards' | 'chat' | 'doze';
+/** What people talk about, as a picture in a bubble. */
+export const TOPICS = ['sword', 'dragon', 'coin', 'heart', 'mug'] as const;
+export type Topic = (typeof TOPICS)[number] | 'crown' | 'skull';
+/** Seconds that each of them lasts, and seconds in between. */
+const LASTS: Record<Doing, readonly [number, number]> = { solo: [25, 55], cards: [40, 90], chat: [18, 45], doze: [25, 60] };
+const REST_S = [6, 20] as const;
+/** Cards each of them lays before the hand is over. */
+export const HAND = 5;
+/** Nobody falls asleep before this many sips. */
+const DROWSY = 3;
+/** How long the right hand takes to drink, and to lay a card (`Person` plays both). */
+export const SIPPING_MS = 2600;
+export const LAYING_MS = 1100;
+/** How long a bubble stays up. */
+export const SAYS_MS = 2600;
+
 /** On their feet at once, not counting the bartender. */
 export const MAX_WALKING = 3;
 export const MAX_GUESTS = 5;
@@ -59,7 +80,15 @@ export interface Someone extends Journey {
   sips: number;
   /** Mugs on the barmaid's tray, or in the bartender's hand. */
   carrying: number;
+  doing: Doing | null;
+  /** Who they're talking to: the one on their left (-1) or right (1), or across the table (0). */
+  toward: -1 | 0 | 1;
+  /** Cards they've laid in front of them. */
+  laid: number;
+  says: Topic | null;
 }
+/** Nothing of the kind. */
+const IDLE = { doing: null, toward: 0, laid: 0, says: null } as const;
 export interface Slide {
   id: number;
   from: Pt;
@@ -77,11 +106,26 @@ interface Mood {
   thirstySince: number | null;
   served: boolean;
   nextSip: number;
+  /** When they'll look for something to do. */
+  nextDo: number;
+  /** When their right hand is free again: it drinks and lays the cards. */
+  free: number;
+}
+
+interface Pastime {
+  what: Doing;
+  who: number[];
+  until: number;
+  /** When the next card is laid or the next thing said, and by which of them. */
+  next: number;
+  turn: number;
 }
 
 const between = ([a, b]: readonly [number, number], r: number) => a + (b - a) * r;
 export const seatedAt = (seat: number): Step => ({ x: SEATS[seat].x, y: SEATS[seat].y, turn: SEATS[seat].face, at: 1 });
 const mugOf = (seat: number): Pt => inFront(seatedAt(seat), MUG.right, MUG.ahead);
+/** Next to each other at the bar, or at the same table. */
+const besides = (a: number, b: number) => SEATS[a].at === SEATS[b].at && (SEATS[a].at === 'bar' ? Math.abs(a - b) === 1 : SEATS[a].y === SEATS[b].y);
 const still = (p: { x: number; y: number; turn: number }): Journey => ({ steps: [{ ...p, at: 0 }, { ...p, at: 1 }], ms: 0, stops: [], done: [] });
 
 export class Crowd {
@@ -100,13 +144,14 @@ export class Crowd {
   private lastLook: Look | null = null;
   private wore = new Map<Look, number>();
   private roundWanted = false;
+  private pastimes: Pastime[] = [];
   private changed = false;
 
   constructor(now: number, private rnd: () => number = Math.random) {
-    this.bartender = { id: 0, look: 'bartender', outfit: 0, start: now, fadeIn: false, fadeOut: false, sitting: false, mug: null, sips: 0, carrying: 0, ...still({ x: BEHIND.x, y: 170, turn: 90 }) };
+    this.bartender = { id: 0, look: 'bartender', outfit: 0, start: now, fadeIn: false, fadeOut: false, sitting: false, mug: null, sips: 0, carrying: 0, ...IDLE, ...still({ x: BEHIND.x, y: 170, turn: 90 }) };
     // a few regulars are already in when you look round
     const looks = [...GUESTS].sort(() => this.rnd() - 0.5);
-    [1, 3, 6].forEach((seat, i) => this.sitDown(now, looks[i], seat, 1 + i));
+    [1, 3, 4].forEach((seat, i) => this.sitDown(now, looks[i], seat, 1 + i));
     this.nextIn = now + 3000;
     this.pets = new Pets(now, rnd);
   }
@@ -123,6 +168,7 @@ export class Crowd {
 
   /** Everyone with something left raises their mug. */
   toast(now: number) {
+    this.wake(now);
     this.due.push({
       at: now,
       run: () => {
@@ -132,6 +178,19 @@ export class Crowd {
     });
     for (const p of this.people) if (p.sitting && p.mug) this.due.push({ at: now + 200 + this.rnd() * 700, run: (t) => this.sip(p.id, t) });
   }
+
+  /** A table goes over: whatever they were at, they stop. */
+  startle(now: number) {
+    this.wake(now, true);
+    this.due.push({ at: now, run: (t) => this.moods.forEach((m) => (m.nextDo = Math.max(m.nextDo, t + between(REST_S, this.rnd()) * 1000))) });
+  }
+
+  private wake(now: number, all = false) {
+    this.due.push({ at: now, run: (t) => this.pastimes.filter((x) => all || x.what === 'doze').forEach((x) => this.stop(x, t)) });
+  }
+
+  /** Asleep, or with both hands on a lute. */
+  private handsFull = (p: Someone) => p.doing === 'doze' || (p.doing === 'solo' && p.look === 'bard');
 
   /**
    * Move on to `now`. `view` is what's on screen: nobody sets off where you
@@ -148,6 +207,7 @@ export class Crowd {
     }
     if ((Object.keys(ROUTES) as RouteName[]).some((r) => routeInView(ROUTES[r], view))) {
       this.guests(now);
+      this.pass(now);
       this.serve(now);
       if (now >= this.nextIn) this.someoneComes(now, view);
       if (this.pets.tick(now, this.walking)) this.changed = true;
@@ -169,8 +229,8 @@ export class Crowd {
 
   private sitDown(now: number, look: Look, seat: number, mug: number) {
     const id = this.nextId++;
-    this.people = [...this.people, { id, look, outfit: this.dress(look), start: now, fadeIn: false, fadeOut: false, seat, sitting: true, mug, sips: 0, carrying: 0, ...still(seatedAt(seat)) }];
-    this.moods.set(id, { rounds: Math.floor(this.rnd() * 2), thirstySince: null, served: false, nextSip: now + between([2, 9], this.rnd()) * 1000 });
+    this.people = [...this.people, { id, look, outfit: this.dress(look), start: now, fadeIn: false, fadeOut: false, seat, sitting: true, mug, sips: 0, carrying: 0, ...IDLE, ...still(seatedAt(seat)) }];
+    this.moods.set(id, { rounds: Math.floor(this.rnd() * 2), thirstySince: null, served: false, nextSip: now + between([2, 9], this.rnd()) * 1000, nextDo: now + between([2, 8], this.rnd()) * 1000, free: now });
   }
 
   /** Something else than they had on last time they were in. */
@@ -190,7 +250,7 @@ export class Crowd {
   private setOff(now: number, look: Look, trip: Journey, more: Partial<Someone> = {}): number {
     const id = this.nextId++;
     this.changed = true;
-    this.people = [...this.people, { id, look, outfit: GUESTS.includes(look) ? this.dress(look) : 0, start: now, fadeIn: true, fadeOut: true, sitting: false, mug: null, sips: 0, carrying: 0, ...trip, ...more }];
+    this.people = [...this.people, { id, look, outfit: GUESTS.includes(look) ? this.dress(look) : 0, start: now, fadeIn: true, fadeOut: true, sitting: false, mug: null, sips: 0, carrying: 0, ...IDLE, ...trip, ...more }];
     return id;
   }
 
@@ -211,7 +271,7 @@ export class Crowd {
       const trip = journey([{ go: way }, { face: SEATS[seat].face, hold: 250 }], SPEED[look]);
       if (!this.clear(now, trip)) return;
       const id = this.setOff(now, look, trip, { seat, fadeOut: false });
-      this.moods.set(id, { rounds: Math.floor(this.rnd() * 3), thirstySince: null, served: false, nextSip: Infinity });
+      this.moods.set(id, { rounds: Math.floor(this.rnd() * 3), thirstySince: null, served: false, nextSip: Infinity, nextDo: now + trip.ms + between(REST_S, this.rnd()) * 1000, free: now });
       this.due.push({
         at: now + trip.ms,
         run: (t) => {
@@ -235,7 +295,7 @@ export class Crowd {
   private guests(now: number) {
     for (const p of this.people) {
       const mood = this.moods.get(p.id);
-      if (!p.sitting || !mood) continue;
+      if (!p.sitting || !mood || this.handsFull(p) || now < mood.free) continue;
       if (mood.thirstySince !== null) {
         if (!mood.served && now - mood.thirstySince > PATIENCE_MS) this.leave(p, now);
       } else if (now >= mood.nextSip) {
@@ -245,15 +305,91 @@ export class Crowd {
         else if (mood.rounds > 0) {
           mood.rounds--;
           mood.thirstySince = now;
-        } else this.leave(p, now);
+        } else if (!p.doing) this.leave(p, now);
       }
     }
+  }
+
+  /** What they do to pass the time: starts it, keeps it going, and ends it. */
+  private pass(now: number) {
+    for (const x of this.pastimes) {
+      const who = x.who.map((id) => this.people.find((p) => p.id === id));
+      if (who.some((p) => !p?.sitting)) this.stop(x, now);
+      // a hand of cards is always played to the end
+      else if (now >= x.until && !who.some((p) => p!.laid)) this.stop(x, now);
+      else if (now >= x.next && x.what === 'cards') this.lay(x, who as Someone[], now);
+      else if (now >= x.next && x.what === 'chat') {
+        this.say(x.who[x.turn], TOPICS[Math.floor(this.rnd() * TOPICS.length)], now);
+        x.turn = 1 - x.turn;
+        x.next = now + SAYS_MS + between([600, 2600], this.rnd());
+      }
+    }
+    const idle = (p: Someone) => {
+      const mood = this.moods.get(p.id);
+      return p.sitting && !p.doing && mood?.thirstySince === null && now >= mood.free;
+    };
+    for (const { id } of this.people) {
+      const p = this.people.find((x) => x.id === id)!; // as they are by now
+      const mood = this.moods.get(id);
+      if (!mood || !idle(p) || now < mood.nextDo) continue;
+      const near = this.people.find((o) => o.id !== id && idle(o) && besides(p.seat!, o.seat!));
+      const r = this.rnd();
+      if (near && r < 0.7) this.start(SEATS[p.seat!].at === 'table' && r < 0.5 ? 'cards' : 'chat', [p, near], now);
+      else if (p.sips >= DROWSY && r > 0.86) this.start('doze', [p], now);
+      else this.start('solo', [p], now);
+    }
+  }
+
+  private start(what: Doing, who: Someone[], now: number) {
+    this.pastimes = [...this.pastimes, { what, who: who.map((p) => p.id), until: now + between(LASTS[what], this.rnd()) * 1000, next: now + 1600, turn: 0 }];
+    who.forEach((p, i) => {
+      const other = who[1 - i];
+      // at the bar they sit in a row, facing left: up the screen is on their right
+      const toward = other && SEATS[p.seat!].at === 'bar' ? (SEATS[other.seat!].y < SEATS[p.seat!].y ? 1 : -1) : 0;
+      this.set(p.id, { ...IDLE, doing: what, toward });
+    });
+  }
+
+  private stop(x: Pastime, now: number) {
+    this.pastimes = this.pastimes.filter((o) => o !== x);
+    for (const id of x.who) {
+      if (this.people.some((p) => p.id === id)) this.set(id, IDLE);
+      const mood = this.moods.get(id);
+      if (mood) mood.nextDo = now + between(REST_S, this.rnd()) * 1000;
+    }
+  }
+
+  private say(id: number, says: Topic, now: number) {
+    this.set(id, { says });
+    this.due.push({ at: now + SAYS_MS, run: () => this.people.some((p) => p.id === id && p.says === says) && this.set(id, { says: null }) });
+  }
+
+  /** The next card; after the last one somebody has won, and they gather them up. */
+  private lay(x: Pastime, who: Someone[], now: number) {
+    if (who.every((p) => p.laid === HAND)) {
+      who.forEach((p) => this.set(p.id, { laid: 0 }));
+      x.next = now + 2400;
+      return;
+    }
+    const p = who[x.turn];
+    const mood = this.moods.get(p.id)!;
+    if (now < mood.free) return; // drinking
+    mood.free = now + LAYING_MS;
+    this.set(p.id, { laid: p.laid + 1 });
+    x.turn = 1 - x.turn;
+    x.next = now + between([1500, 3800], this.rnd());
+    if (p.laid + 1 < HAND || who[x.turn].laid < HAND) return;
+    const won = this.rnd() < 0.5 ? 0 : 1;
+    this.say(who[won].id, 'crown', now);
+    this.due.push({ at: now + 700, run: (t) => this.people.some((o) => o.id === who[1 - won].id && o.doing === 'cards') && this.say(who[1 - won].id, 'skull', t) });
+    x.next = now + 3800;
   }
 
   private sip(id: number, now: number) {
     const p = this.people.find((x) => x.id === id);
     const mood = this.moods.get(id);
-    if (!p?.sitting || !p.mug || !mood) return;
+    if (!p?.sitting || !p.mug || !mood || now < mood.free || this.handsFull(p)) return;
+    mood.free = now + SIPPING_MS;
     mood.nextSip = now + between(SIP_S, this.rnd()) * 1000;
     this.set(id, { sips: p.sips + 1 });
     const left = p.mug - 1;
@@ -265,7 +401,7 @@ export class Crowd {
     const ways = SEATS[p.seat!].ways;
     const trip = journey([{ go: [...ways[Math.floor(this.rnd() * ways.length)]].reverse() }], SPEED[p.look], placeAt(p.steps, 1));
     if (!this.clear(now, trip)) return; // they'll try again
-    this.set(p.id, { ...trip, start: now, sitting: false, fadeIn: false, fadeOut: true, mug: null });
+    this.set(p.id, { ...trip, start: now, sitting: false, fadeIn: false, fadeOut: true, mug: null, ...IDLE });
     this.moods.delete(p.id);
     this.due.push({ at: now + trip.ms, run: () => this.remove(p.id) });
   }
