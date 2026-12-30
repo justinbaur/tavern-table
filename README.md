@@ -21,6 +21,7 @@ A browser-based, peer-to-peer tabletop for **Magic: The Gathering**, built for 1
   - a shared action log with chat
   - undo of your last action
 - **Commander:** command zone, commander tax counter, and per-opponent commander damage, which also reduces life.
+- **AI players.** The host can seat computer opponents, which run in the host's browser with a local [Ollama](https://ollama.com/) model. Attack them, drop an instant or sorcery on their cards or mat, and talk to them in the log: they carry out their own side and answer.
 - **A living tavern table.** Candles flicker, potions bubble and beer foams on the painted table, and they react to the game: spells stir the potions of their colour, dice slosh the drinks, and each player's candles burn lower with their life. Zoom out to see the room: every player in their chair (adventurers for people, constructs for AI players), a bartender pouring drinks, people who come in by the door and stop for a few, a bard who plays, guests at cards or nodding off over their beer, a cat by the fire and three dogs. You can switch it off in Settings, or turn on the tavern's sounds there too: the fire, low voices, mugs and doors, and the bard's tunes.
 - **Extras:** dice (d4–d20, including several at once, like 3d6), coin flips, and Planechase (put planes in a `Planes` section of your deck). Each roll plays a short animation on every player's screen, then the result stays on the roller's mat for 30 seconds.
 - **Resilience:** the host autosaves the game. Players and the host can refresh and rejoin with the same code.
@@ -60,6 +61,7 @@ Press `?` in a game for the full list.
 | hover + `F` / `X` | Turn face down / transform |
 | hover + `H` `G` `E` `K` `B` | Move to hand / graveyard / exile / library top / library bottom |
 | hover + `+` `−` | +1/+1 counters |
+| hover + `A` | Attack with a creature, or cast an instant or sorcery on someone |
 | `D` / `M` / `S` / `/` | Draw / mill / shuffle / search library |
 | `U` | Untap all |
 | `N` / `Shift+N` | Next step / pass turn |

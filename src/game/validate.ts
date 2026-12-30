@@ -6,7 +6,7 @@
 // unknown keys, including JSON-parsed "__proto__" keys, never survive.
 
 import { CORRECTIONS, ActionError, type Action, type Dest } from './actions';
-import { MAX_DICE, PILE_ZONES, type CardDef, type CardFace, type Deck, type DeckEntry, type DeckSection, type Settings } from './types';
+import { MAX_AIMS, MAX_DICE, MAX_PLAYERS, PILE_ZONES, type CardDef, type CardFace, type Deck, type DeckEntry, type DeckSection, type Settings } from './types';
 
 export const LIMITS = {
   name: 24,
@@ -279,6 +279,8 @@ export function validateIntent(raw: unknown, actor: string | null): Action {
     }
     case 'attack':
       return { type: 'attack', cards: cardIds(a.cards), player: playerId(a.player) };
+    case 'aim':
+      return { type: 'aim', card: cardId(a.card), players: arr(a.players, MAX_PLAYERS, 'targets').map(playerId), cards: arr(a.cards, MAX_AIMS, 'targets').map(cardId) };
     case 'sick':
       return { type: 'sick', cards: cardIds(a.cards), sick: bool(a.sick, 'summoning sickness') };
     case 'ability':

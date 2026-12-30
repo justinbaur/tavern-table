@@ -7,6 +7,7 @@
 
 import type { CardDef, CardId, CardInstance, GameState, PlayerId } from '../game/types';
 import { readFilter, thingDef, type Filter } from './filter';
+import { isSick } from './sickness';
 import { frontFace, isLand, landColors } from './view';
 
 export interface Cost {
@@ -141,7 +142,7 @@ export function painWith(cost: Cost, sources: ManaSource[], ids: CardId[]): numb
 }
 
 /** What a permanent taps for (also used to weigh up a land still in hand), or null. */
-export function sourceOf(c: CardInstance, def: CardDef, entered: ReadonlySet<CardId>): ManaSource | null {
+export function sourceOf(c: CardInstance, def: CardDef): ManaSource | null {
   const face = frontFace(def, c.transformed);
   const hurt = painOf(face.oracleText);
   const only = limitOf(face.oracleText);
@@ -153,10 +154,6 @@ export function sourceOf(c: CardInstance, def: CardDef, entered: ReadonlySet<Car
   }
   const ability = manaAbility(face.oracleText);
   if (!ability) return null;
-  // a creature that just arrived can't use {T} abilities (summoning sickness) unless it has haste
-  if (/\bCreature\b/.test(face.typeLine) && entered.has(c.id) && !/\bHaste\b/i.test(face.oracleText ?? '') && !c.abilities?.includes('Haste')) {
-    return null;
-  }
   return { id: c.id, ...ability, ...pain };
 }
 
@@ -167,8 +164,9 @@ export function manaSources(s: GameState, me: PlayerId, entered: ReadonlySet<Car
     const c = s.cards[id];
     const def = c && s.defs[c.defId];
     if (!def || c.controller !== me || c.tapped || c.faceDown) continue;
-    const src = sourceOf(c, def, entered);
-    if (!src) continue;
+    const src = sourceOf(c, def);
+    // a creature that just arrived can't use {T} abilities
+    if (!src || isSick(s, c, entered)) continue;
     // close to dead, it only uses what doesn't hurt
     if (src.pain && s.players[me].life <= 5) {
       if (src.pain.free) out.push({ id: src.id, colors: ['C'], amount: src.amount });

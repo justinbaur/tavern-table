@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { CardId } from '../game/types';
+import { isOut } from '../game/status';
 import { isMobile } from '../mobile';
 import { dispatch, useStore, type ViewerMode } from '../store';
 import { CardBack, CardFace } from './CardFace';
@@ -223,6 +224,8 @@ export function LogPanel() {
   const players = useStore((s) => s.game!.players);
   const defs = useStore((s) => s.game!.defs);
   const spectating = useStore((s) => s.spectating);
+  // an AI player who'll answer here
+  const talksTo = useStore((s) => Object.values(s.game!.players).find((p) => p.bot && !isOut(p))?.name);
   const ref = useRef<HTMLDivElement>(null);
   const [text, setText] = useState('');
   const stick = useRef(true);
@@ -283,7 +286,7 @@ export function LogPanel() {
         <div className="chat chat-off muted small">You're watching, so you can't chat.</div>
       ) : (
         <form onSubmit={send} className="chat">
-          <input placeholder="Chat…" value={text} onChange={(e) => setText(e.target.value)} maxLength={500} />
+          <input placeholder={talksTo ? `Chat, or talk to ${talksTo}…` : 'Chat…'} value={text} onChange={(e) => setText(e.target.value)} maxLength={500} />
         </form>
       )}
     </aside>
@@ -333,7 +336,7 @@ export function PlanarPanel() {
 const SHORTCUTS: [string, string][] = [
   ['Hover a card +', ''],
   ['T', 'Tap / untap (or click the card)'],
-  ['A', 'Attack a player (select several creatures first; taps them and tells the table)'],
+  ['A', 'Attack a player (select several creatures first), or cast a spell on someone'],
   ['Q', 'Tilt 45° as summoning sick (click or T straightens it)'],
   ['F', 'Turn face down / up'],
   ['X', 'Transform'],
@@ -367,9 +370,11 @@ const SHORTCUTS: [string, string][] = [
   ['Shift+click card', 'Add to selection'],
   ['Alt+drop on library', 'Put on the bottom'],
   ['Right-click', 'Card, pile and battlefield menus'],
-  ['AI players (host only)', ''],
-  ['Right-click its cards', 'Fix a mistake: tap, move, counters… (its library and mat work too)'],
-  ["↶ …'s play", 'In the top bar: take back its last play, until someone else acts'],
+  ['Drop a spell on an opponent', 'Cast it on the card or player you drop it on. AI players do what it says'],
+  ['AI players', ''],
+  ['Log (L)', 'Talk to them there. With several people around, start with their name'],
+  ['Right-click its cards', 'Host only. Fix a mistake: tap, move, counters… (its library and mat work too)'],
+  ["↶ …'s play", 'Host only. In the top bar: take back its last play, until someone else acts'],
 ];
 
 const TOUCH: [string, string][] = [
@@ -378,6 +383,7 @@ const TOUCH: [string, string][] = [
   ['Tap any other card', 'See it up close, with everything you can do with it'],
   ['Hold any card', 'The same, for your own cards on the table too'],
   ['Drag your card', 'Move it, play it, or drop it on a pile. It floats above your finger and lands where it is drawn'],
+  ['Drop a spell on an opponent', 'Cast it on the card or player you drop it on. AI players do what it says'],
   ['Select several', 'On a card’s sheet: then tap more cards, and tap, attack or move them together'],
   ['Swipe your hand', 'See the rest of it, when it’s too big to fit'],
   ['The table', ''],

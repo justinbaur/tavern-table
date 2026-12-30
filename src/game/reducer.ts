@@ -2,7 +2,7 @@
 // Math.random or Date — randomness and timestamps arrive in the envelope
 // (filled in by the host's resolve step) so every peer computes the same result.
 
-import { hasKeyword, isCreatureCard } from './keywords';
+import { hasKeyword, isCreatureCard, spellFace } from './keywords';
 import { original, produce, type Draft } from 'immer';
 import { CORRECTIONS, ActionError, type Action, type ActionEnvelope, type Dest } from './actions';
 import { normalizeCounterKind } from './counters';
@@ -516,6 +516,8 @@ function assertOwnBoard(d: D, a: Action, actor: PlayerId | null) {
     const ids = a.type === 'cloneCard' ? [a.card] : 'cards' in a ? a.cards : [];
     for (const id of ids) if (!isMine(card(d, id), actor)) fail("That's another player's card");
   }
+  // the spell is yours; what it's pointed at needn't be
+  if (a.type === 'aim' && !isMine(card(d, a.card), actor)) fail("That's another player's card");
   if (a.type === 'tidy' && a.player !== actor) fail("You can only tidy your own battlefield");
   if ((a.type === 'moveDie' || a.type === 'rollDie' || a.type === 'setDie' || a.type === 'removeDie') && die(d, a.die).owner !== actor) {
     fail("That's another player's die");
@@ -822,6 +824,39 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
       log(d, actor, t, `⚔️ ${p.name} attacks ${target.name} with ${nameList(names)}`, {
         cards: cards.filter((c) => !c.faceDown).map((c) => c.defId),
         attack: { defender: target.id, cards: cards.map((c) => c.id) },
+      });
+      return;
+    }
+    case 'aim': {
+      const p = me();
+      const c = card(d, a.card);
+      if (d.phase !== 'playing') fail('The game has not started');
+      if (c.zone === 'library') fail('That card is still in the library');
+      if (c.faceDown) fail('Turn the card face up first');
+      const players = [...new Set(a.players)].map((id) => player(d, id));
+      const cards = [...new Set(a.cards)].map((id) => card(d, id));
+      if (!players.length && !cards.length) fail('Pick a target');
+      for (const x of players) {
+        if (x.id === p.id) fail('Pick another player');
+        if (isOut(x)) fail(`${x.name} is out of the game`);
+      }
+      if (cards.some((x) => x.zone !== 'battlefield' || x.id === c.id)) fail('Only other cards on the battlefield can be targeted');
+      const on = [...players.map((x) => x.name), ...cards.map((x) => `${x.controller === p.id ? 'their own' : `${pname(d, x.controller)}'s`} ${x.faceDown ? 'face-down card' : cardName(d, x)}`)];
+      const shown = [c.defId, ...cards.filter((x) => !x.faceDown).map((x) => x.defId)];
+      const def = d.defs[c.defId];
+      // on the battlefield only the side that shows counts: a creature with an Adventure is a creature
+      const face = c.isToken ? undefined : spellFace(c.zone === 'battlefield' ? { ...def, faces: [def.faces[c.transformed ? 1 : 0] ?? def.faces[0]] } : def);
+      const name = face?.name ?? cardName(d, c);
+      // a spell that has already been cast can be pointed at one more target
+      const cast = face ? c.zone !== 'graveyard' && c.zone !== 'exile' : c.zone !== 'battlefield';
+      if (cast) {
+        removeFromZone(d, c);
+        // the creature on an Adventure card can be cast from exile later
+        place(d, c, face ? { zone: /\bAdventure\b/.test(face.typeLine) ? 'exile' : 'graveyard' } : { zone: 'battlefield', controller: p.id });
+      }
+      log(d, actor, t, `🎯 ${p.name} ${cast ? 'casts' : 'aims'} ${name} ${cast ? 'on' : 'at'} ${nameList(on)}`, {
+        cards: shown,
+        aim: { card: c.id, players: players.map((x) => x.id), cards: cards.map((x) => x.id) },
       });
       return;
     }

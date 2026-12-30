@@ -45,7 +45,7 @@ They run only in the host's browser.
   - `attackPlan` (`options.ts`) picks the target and sorts attackers into safe and risky (a blocker would kill it and survive). It only knows P/T, flying/reach, deathtouch and defender.
   - `effects.ts` reads a played card's text and suggests tool calls (tokens, draws, counters, life, library searches). `turnTriggers` lists the bot's own beginning-of-step abilities in the turn intro. Where a searched card goes (`searchOf`) and how a card enters (`entryOf`, `comesIn`: tapped, unless…, paying life, counters) come from its text, never from the model.
   - Instants and sorceries go to the graveyard.
-  - **The tools enforce the basics for the bot only**, because small models can't keep the rules in their heads. Each turn's `TurnMemo` (`options.ts`, shared by every run in that turn) tracks the land drop and new arrivals. The checks:
+  - **The tools enforce the basics for the bot only**, because small models can't keep the rules in their heads. Each turn's `TurnMemo` (`options.ts`, shared by every run in that turn) tracks the land drop and new arrivals. `sickness.ts` has summoning sickness: `cameIn` notes arrivals and tilts the creatures 45° like people do, and `isSick` goes by the list or the tilt, because the list is lost when the host reloads the page. Every new way for a card to enter must call `cameIn` (`watchBoard` catches what others put there, but doesn't tilt it). Haste can come from the card, a marker, or a "Creatures you control have haste" on the table. The checks:
     - one land per turn, in its own main step;
     - creatures and sorceries only in its main steps, and only instant-speed cards off-turn;
     - `play_card` pays by tapping lands and permanents with a mana ability (`mana.ts` `manaSources` / `payWith`; X = 0, creatures that just arrived are left out). Signets need another source (`fed`), Treasures are sacrificed and used last (`once`), painlands cost life (`painWith`), and "spend this mana only to cast …" is respected (`usable`: call it before every `payWith`). It refuses what it can't afford, unless `already_paid`. From the command zone it adds the commander tax (`costNow`) and raises the player's `tax` counter, which people keep by hand;
@@ -63,11 +63,25 @@ They run only in the host's browser.
   - It restores the game and the `TurnMemo`s from before the play, and re-queues the bot's turn. `epoch` goes up, which makes every run from before stale: their actions are refused and late model answers ignored.
   - `TurnMemo.banned` keeps the play from being made again that turn. It is shared between memo copies on purpose, so going back further doesn't forget it.
   - Blocks that are taken back aren't redone; people settle that combat by hand.
-- `driver.ts` (`BotDriver`) has five triggers: the bot's turn, an attack on it or a death that sets off its cards (both before anything else queued), a person's chat line that names it, and the chance to respond on others' combat/end steps.
+- **Spells and abilities pointed at it** (the `aim` action; `incoming.ts`, `GuidedPlay.struck`). The bot does its own side, as everyone does at this table, and says what it did. All in code, for every provider: a wrong guess would cost someone a card.
+  - `incoming` reads the caster's card into `Blow`s. To the bot, the caster is "an opponent", so `ownParts` leaves out what they do for themselves. `IT` stands for the targeted card, and "its controller" becomes "you".
+  - Never guess. What only the caster knows (a mode, X, the damage of a fight, the card to discard) comes back as a `Question`, and `answerTo` reads their next chat line. What can't be read goes to `unsure`, and the bot asks them to say what happens.
+  - It doesn't check whether the target is legal, since people aren't held to the rules. Hexproof is the one thing it objects to.
+  - Damage and -X/-X add up over a turn in `TurnMemo.hurt`, because the board doesn't show them. `fight` doesn't know about them.
+  - Spells resolve at once here, so a counterspell takes back `TurnMemo.cast` if that is a permanent, and otherwise says it's too late.
+  - The text comes from another player's browser: lines are cut at `MAX_LINE`, and a test times nasty ones. Mind nested repeats in new patterns.
+  - A bot doesn't point spells at another bot this way yet. That still goes through chat and the host.
+- **Table talk** (`talk.ts`, `GuidedPlay.chat`).
+  - `listeners` decides who a line is for: a bot that's named, the one that person just spoke with (`TALK_MS`), or any bot when there are no other people. "done", "ok" and "no blocks" are signals and get no answer.
+  - `plainAnswer` answers by code what has one right answer (life, hand size, whose turn, who's ahead, how to attack or target it, whether it's an AI). qwen3.5:2b got those wrong or made them up, and claimed to be human.
+  - For the rest the model gets `scene` (public facts only, worded the way they should be said) and the last few lines. Example replies in the prompt were repeated word for word, so there are none. `givesAway` stops a reply that names a card in its hand, and `smallTalk` answers when there is no model.
+  - "Your Bear dies" moves its card, but only with "your" or its name in the line. "My Bear dies", "I sac Bear" and plans ("I will kill your Bear") don't. `heed` makes sure a line counts once, because the attack in progress reads the chat as well.
+- `driver.ts` (`BotDriver`) has these triggers: the bot's turn, an attack on it or a death that sets off its cards (both before anything else queued), a person's chat line for it, a spell pointed at it, and the chance to respond on others' combat/end steps.
+  - **Chat and spells have a lane of their own** (`Lane`), so they're answered during the bot's turn and while it waits for blocks. Anything the bot does can therefore find the board changed after an `await`: look cards up again, and never keep a `CardInstance` across one. Lane jobs have no epoch, so taking back a play doesn't cancel them. A model that plays through the tools chats in the normal queue.
   - Responses also depend on the reaction setting, and are queued only if there's something to do: `hasResponse` for guided play (a castable instant with a worthwhile target, or spare mana at the end step), `canRespond` otherwise.
   - A bot that loses on its own turn still has to pass it (`out` job, after a few seconds in case the host corrects its life), or the table waits for it forever.
   - Mulligans (keep 2–5 lands, otherwise mulligan once) and the turn's draw are done in code.
-  - One model loop runs at a time, with caps (`LIMITS`). If the model leaves its turn hanging, the driver passes it.
+  - One job that plays runs at a time, with caps (`LIMITS`); only chat and spells run beside it. If the model leaves its turn hanging, the driver passes it.
   - Host pause: ☰ → Pause AI players.
 - **Providers** (`providers/`):
   - `anthropic.ts` uses the official `@anthropic-ai/sdk`, loaded with a dynamic import so it's its own chunk. The default model is `claude-haiku-5-5`. It sends no thinking/effort params so any model works, and adds `fallbacks: 'default'` only for models that accept it.

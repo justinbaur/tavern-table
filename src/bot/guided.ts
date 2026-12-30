@@ -42,15 +42,18 @@ import {
   type SpellLine,
   type Target,
 } from './autopilot';
-import { isCommander } from '../game/keywords';
+import { hasKeyword, isCommander, spellFace } from '../game/keywords';
 import { blockPlans, fight, totalDamage, type Block, type BlockPlan } from './blocks';
 import { cardFates, responses } from './combat';
 import { ANY_OF_MINE, bySelf, callsFor, conditionOf, extraCost, forEach, modesOf, optionOf, ownHalf, playText, recursion, spellModes, turnTriggerLines, type EffectCall, type Modes } from './effects';
 import { thingOf } from './filter';
-import { costNow } from './mana';
-import { isCreature, ptNums, type PendingAttack } from './options';
+import { incoming, type Aimed, type Answers, type Blow, type Question, type Reading } from './incoming';
+import { costNow, manaSources, painWith, payWith, spentWith, usable } from './mana';
+import { canAttack, isCreature, ptNums, type PendingAttack } from './options';
 import type { AskOptions, ChatMsg, Completion } from './providers';
+import { cameIn } from './sickness';
 import { arrive, runTool, tapFor, TOOLS, type ToolCall, type ToolCtx, type ToolDef } from './tools';
+import { conversation, mentions, plainAnswer, scene, smallTalk } from './talk';
 import { attackTriggers, type Trigger } from './triggers';
 import { frontFace, isLand } from './view';
 
@@ -67,6 +70,8 @@ export interface GuidedDeps {
   tricks(a: IncomingAttack): Promise<void>;
   /** The next of the bot's abilities that triggered on a death, or null. Taken once. */
   nextTrigger(): Trigger | null;
+  /** May it do what this chat line says happened to its cards? True once per line: two runs can be reading the same one. */
+  heed(seq: number): boolean;
   trace(line: string): void;
 }
 
@@ -79,7 +84,7 @@ export interface IncomingAttack {
 }
 
 /** Was the attack taken back? (Undo keeps the old log line, so look for the undo's own.) */
-export const calledOff = (s: GameState, a: IncomingAttack) => a.seq !== undefined && s.log.some((e) => e.undoes === a.seq);
+export const calledOff = (s: GameState, a: Pick<IncomingAttack, 'seq'>) => a.seq !== undefined && s.log.some((e) => e.undoes === a.seq);
 
 /** The model gets at most this many tool calls to work out one unusual card. */
 const HARD_CARD_STEPS = 3;
@@ -476,7 +481,11 @@ export class GuidedPlay {
     const foe = face && [...opponentsOf(this.s, this.me)].sort((a, b) => this.s.players[a].life - this.s.players[b].life)[0];
     if (foe) this.announce(title, line, [{ player: foe }]);
     // a token of its own; "except it has haste" is for the table to remember
-    if (mine && /\bcreate a (?:tapped )?token that's a copy of target\b/i.test(line) && this.s.cards[mine.id]?.zone === 'battlefield') this.d.ctx.act({ type: 'cloneCard', card: mine.id });
+    if (mine && /\bcreate a (?:tapped )?token that's a copy of target\b/i.test(line) && this.s.cards[mine.id]?.zone === 'battlefield') {
+      const before = new Set(this.s.battlefield);
+      this.d.ctx.act({ type: 'cloneCard', card: mine.id });
+      cameIn(this.d.ctx, this.s.battlefield.filter((x) => !before.has(x)));
+    }
     // "exile target creature you control, then return it to the battlefield"
     if (mine && !mine.isToken && /\bexile (another )?target [^.]*\byou (control|own)\b[^.]*[.,] (then )?return (it|that card|them) to the battlefield/i.test(line)) await this.blink(mine);
     else if (mine && /\breturn (another )?target [^.]*\byou (control|own)\b[^.]* to (its|their) owner's hand/i.test(line)) this.d.ctx.act({ type: 'move', cards: [mine.id], to: { zone: 'hand' } });
@@ -491,7 +500,7 @@ export class GuidedPlay {
     const def = this.s.defs[c.defId];
     const how = comesIn(this.s, this.me, def, c.id);
     if (ctx.act({ type: 'move', cards: [c.id], to: { zone: 'battlefield', controller: this.me } })) return;
-    ctx.turn.entered.add(c.id);
+    cameIn(ctx, [c.id]);
     arrive(ctx, c.id, how);
     for (const line of playText(def, this.s.cards[c.id], false)) await this.resolve(c.id, line);
   }
@@ -512,7 +521,7 @@ export class GuidedPlay {
     if (this.d.ctx.act({ type: 'move', cards: [c.id], to })) return;
     if (pay) this.d.ctx.act({ type: 'life', player: this.me, delta: -pay });
     if (back.to !== 'battlefield') return;
-    this.d.ctx.turn.entered.add(c.id);
+    cameIn(this.d.ctx, [c.id]);
     arrive(this.d.ctx, c.id, how);
     if (def) for (const text of playText(def, this.s.cards[c.id], false)) await this.resolve(c.id, text);
   }
@@ -621,7 +630,10 @@ export class GuidedPlay {
     };
     const pick = choices[choices[0].lethal ? 0 : await this.choose('Who do you attack?', choices.map(label))];
     if (this.s.turn.step === 'main1') ctx.act({ type: 'nextStep' });
-    await this.tool('attack', { attackers: pick.attackers.map((c) => this.h(c.id)), player: `P${this.s.order.indexOf(pick.target) + 1}` });
+    // someone may have dealt with one of them in the meantime
+    const ready = pick.attackers.filter((c) => this.s.cards[c.id]?.zone === 'battlefield' && this.s.cards[c.id].controller === this.me && canAttack(this.s, this.s.cards[c.id], ctx.turn));
+    if (!ready.length) return;
+    await this.tool('attack', { attackers: ready.map((c) => this.h(c.id)), player: `P${this.s.order.indexOf(pick.target) + 1}` });
     const a = ctx.turn.pendingAttack;
     ctx.turn.pendingAttack = null;
     if (!a) return;
@@ -638,7 +650,10 @@ export class GuidedPlay {
   /** Attackers the defender said died: only the bot may move them. */
   private casualties(a: PendingAttack) {
     const alive = a.attackers.filter((x) => this.s.cards[x.id]?.zone === 'battlefield');
-    for (const e of responses(this.s, a, this.me)) if (e.kind === 'chat') this.applyFates(cardFates(e.text, alive));
+    for (const e of responses(this.s, a, this.me)) {
+      const fates = e.kind === 'chat' ? cardFates(e.text, alive) : [];
+      if (fates.length && this.d.heed(e.seq)) this.applyFates(fates);
+    }
   }
 
   /** Someone attacks the bot: choose blocks, leave time for tricks, then settle its own side of the damage. */
@@ -730,18 +745,285 @@ export class GuidedPlay {
   }
 
   /** Someone spoke to it: do what the table says happened to its cards, or just answer. */
-  async chat(from: string, text: string) {
-    const mine = controlledBy(this.s, this.me).map((c) => ({ id: c.id, name: nameOf(this.s, c) }));
-    const done = this.applyFates(cardFates(text, mine));
-    if (done.length) return this.say(`OK: ${done.join(', ')}.`);
+  async chat(from: string, text: string, seq: number) {
+    // attackers first: "your Bear dies" in a fight is the one that's fighting
+    const mine = controlledBy(this.s, this.me).sort((a, b) => Number(b.tapped) - Number(a.tapped)).map((c) => ({ id: c.id, name: nameOf(this.s, c) }));
+    // "I sacrifice Goblin" is about their own, unless they say the bot's name or "your"
+    const fates = mentions(text, this.name) || /\byours?\b/i.test(text) ? cardFates(text, mine) : [];
+    if (fates.length) {
+      const done = this.d.heed(seq) ? this.applyFates(fates) : [];
+      if (done.length) this.say(`OK: ${done.join(', ')}.`);
+      return;
+    }
+    const known = plainAnswer(this.s, this.me, text);
+    if (known) return this.say(known);
     const res = await this.d.complete(
-      `You are ${this.name}, a friendly player in a casual game of Magic: The Gathering at a tavern. Answer the other player with one short, good-humoured sentence. Don't talk about the cards in your hand.`,
-      [{ role: 'user', text: `${situation(this.s, this.me)}\nIt is ${this.s.turn.active === this.me ? 'your' : `${this.s.players[this.s.turn.active ?? '']?.name ?? 'nobody'}'s`} turn.\n\n${from} says to you: "${text.slice(0, 300)}"\nYour reply:` }],
+      `You are ${this.name}, an AI player with the manner of a cheerful, slightly boastful tavern regular. You are playing Magic: The Gathering against ${from}, and ${from} is talking to you.
+Reply to what ${from} just said with one short sentence of your own, like a friend across the table: answer the question if there is one, tease back if you're teased. Say "I" and "my" for your side and "you" for ${from}'s. If you mention a card or a number, it must be one of these facts:
+
+${scene(this.s, this.me)}`,
+      conversation(this.s, this.me, { seq, from, text }),
       [],
-      { maxTokens: 80, temperature: 0.8 },
+      { maxTokens: 70, temperature: 0.6 },
     );
-    const reply = (res?.text ?? '').split('\n')[0].replace(/^["“]|["”]$/g, '').trim();
-    if (reply) this.say(reply);
+    const said = (res?.text ?? '')
+      .split('\n')
+      .map((l) => l.trim())
+      .find(Boolean);
+    const reply = (said ?? '')
+      .replace(new RegExp(`^${this.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*:\\s*`, 'i'), '')
+      .replace(/^["“]|["”]$/g, '')
+      // cut off by the length limit: end on a whole sentence
+      .replace(/([.!?])[^.!?]*$/, (all, end: string) => (res?.stop === 'max' ? end : all))
+      .trim();
+    this.say(this.givesAway(reply) || !reply ? smallTalk(from, text, seq) : reply);
+  }
+
+  /** Does this name a card that only the bot can see? */
+  private givesAway(text: string): boolean {
+    const low = text.toLowerCase();
+    const seen = new Set(Object.values(this.s.cards).filter((c) => c.zone !== 'hand' && c.zone !== 'library' && !c.faceDown).map((c) => c.defId));
+    return this.s.players[this.me].zones.hand.some((id) => {
+      const def = this.s.defs[this.s.cards[id]?.defId];
+      return !!def && !seen.has(def.id) && !/^Basic Land/.test(def.typeLine) && def.faces.some((f) => f.name.length > 3 && low.includes(f.name.toLowerCase()));
+    });
+  }
+
+  // ---- spells and abilities pointed at it ----
+
+  /**
+   * Someone cast a spell on it or its permanents, or pointed an ability at
+   * them. It does its own side, as everyone does at this table, and says what it
+   * did. Returns what it has to ask the caster first, if anything.
+   */
+  async struck(a: Aimed, answers: Answers = {}): Promise<Question | null> {
+    const { ctx } = this.d;
+    // a moment to see it, and for the caster to undo it
+    await this.d.pace();
+    await this.d.pace();
+    const card = this.s.cards[a.card];
+    const def = card && this.s.defs[card.defId];
+    if (!def || card.faceDown || !this.d.live()) return null;
+    const name = (card.zone !== 'battlefield' && spellFace(def)?.name) || nameOf(this.s, card);
+    const targets = a.cards.map((id) => this.s.cards[id]).filter((c) => c?.zone === 'battlefield' && c.controller === this.me);
+    const shots = [...(a.players.includes(this.me) ? [undefined] : []), ...targets];
+    if (!shots.length) return null;
+    const read = shots.map((c) => ({ c, r: incoming(this.s, def, card, { caster: a.from, me: this.me, card: c }, answers) }));
+
+    const from = this.s.players[a.from]?.name ?? 'you';
+    const ask = read.find((x) => x.r.ask)?.r.ask;
+    if (ask) {
+      const q = { aim: a, answers, turn: this.s.turn.number };
+      if (ask.kind === 'number') {
+        this.say(`${name}, ${from}? ${ask.what} Tell me the number.`);
+        return { ...q, kind: 'number' };
+      }
+      this.say(`${name}, ${from}: which one? ${ask.options.map((o, i) => `(${i + 1}) ${oneLine(o, 90)}`).join(' ')}`);
+      return { ...q, kind: 'mode', options: ask.options };
+    }
+
+    ctx.begin?.(`its answer to ${name}`);
+    const said: string[] = [];
+    let q: Question | null = null;
+    for (const { c, r } of read) {
+      if (r.needsCard) {
+        said.push(`Which of my cards is that for? Right-click ${name} in your graveyard and pick "Aim at…".`);
+        continue;
+      }
+      const guard = c && ['Hexproof', 'Shroud'].find((k) => hasKeyword(this.s.defs[c.defId], c, k));
+      if (c && guard) {
+        said.push(`My ${nameOf(this.s, c)} has ${guard.toLowerCase()}, so that can't target it. If it can after all, tell me what happens to it.`);
+        continue;
+      }
+      const label = c && nameOf(this.s, c);
+      for (const b of r.blows) {
+        if (b.kind === 'pick') {
+          const hand = this.s.players[this.me].zones.hand.filter((id) => this.s.defs[this.s.cards[id].defId] && (!b.filter || b.filter.test(thingOf(this.s, this.s.cards[id], this.me))));
+          ctx.act({ type: 'revealHand' });
+          if (!hand.length) said.push('There is nothing in my hand for you to take.');
+          else {
+            const cards = hand.map((id) => ({ id, name: nameOf(this.s, this.s.cards[id]) }));
+            said.push(`Which one? ${[...new Set(cards.map((x) => x.name))].join(', ')}.`);
+            q = { aim: a, answers, turn: this.s.turn.number, kind: 'card', cards, exile: b.exile };
+          }
+        } else {
+          const out = await this.suffer(b, a.card);
+          if (out) said.push(out);
+        }
+      }
+      // "…4 damage instead" doesn't matter to a creature that's gone
+      const gone = c && this.s.cards[c.id]?.zone !== 'battlefield';
+      const unsure: Reading['unsure'] = r.unsure.filter((x) => !(gone && /\binstead\b/i.test(x)));
+      if (unsure.length) said.push(`I can't work this out myself: "${oneLine(unsure.join(' '), 150)}" If it does something to me, tell me, like "your ${label ?? 'Bear'} dies".`);
+    }
+    this.say(`${name}: ${said.join(' ') || 'nothing changes for me.'}`);
+    return q;
+  }
+
+  /** The caster picked a card from its hand. */
+  async handOver(q: Extract<Question, { kind: 'card' }>, id: CardId) {
+    await this.d.pace();
+    const c = this.s.cards[id];
+    if (!this.d.live() || c?.zone !== 'hand' || c.owner !== this.me) return;
+    this.d.ctx.begin?.('the card it had to give up');
+    this.d.ctx.act({ type: 'move', cards: [id], to: { zone: q.exile ? 'exile' : 'graveyard' } });
+    this.say(`There goes ${nameOf(this.s, this.s.cards[id])}.`);
+  }
+
+  /** Carry out one thing a spell does to it, and put it in words. */
+  private async suffer(b: Blow, source: CardId): Promise<string> {
+    const { ctx } = this.d;
+    const c = 'card' in b ? this.s.cards[b.card] : undefined;
+    if ('card' in b && (c?.zone !== 'battlefield' || c.controller !== this.me)) return '';
+    const name = c ? `my ${nameOf(this.s, c)}` : '';
+    const Name = name.replace(/^my/, 'My');
+    const def = c && this.s.defs[c.defId];
+    const move = (to: 'exile' | 'hand') => ctx.act({ type: 'move', cards: [c!.id], to: { zone: to === 'exile' && isCommander(this.s, c!) ? 'command' : to } });
+    const hurt = c ? (ctx.turn.hurt.get(c.id) ?? { damage: 0, less: 0 }) : { damage: 0, less: 0 };
+    const shield = () => {
+      if (!c?.counters.shield) return false;
+      ctx.act({ type: 'counter', cards: [c.id], kind: 'shield', delta: -1 });
+      return true;
+    };
+    const destroy = (exile = false): string => {
+      if (hasKeyword(def, c!, 'Indestructible')) return `${Name} is indestructible.`;
+      if (exile) move('exile');
+      else this.toGraveyard([c!.id]);
+      return exile ? `${Name} is exiled.` : `${Name} dies.`;
+    };
+
+    switch (b.kind) {
+      case 'destroy':
+        return !hasKeyword(def, c!, 'Indestructible') && shield() ? `${Name} loses a shield counter instead.` : destroy().replace('dies', isCreature(def, c) || c!.faceDown ? 'dies' : 'is destroyed');
+      case 'bury':
+        this.toGraveyard([c!.id]);
+        return `${Name} goes to the graveyard.`;
+      case 'exile':
+        move('exile');
+        return `${Name} is exiled.`;
+      case 'hand':
+        move('hand');
+        return c!.isToken ? `${Name} is gone.` : `${Name} goes back to ${c!.owner === this.me ? 'my' : `${this.s.players[c!.owner].name}'s`} hand.`;
+      case 'blink':
+        await this.blink(c!);
+        return `${Name} is exiled and comes back.`;
+      case 'give': {
+        const to = this.s.cards[source]?.owner;
+        if (!to) return '';
+        ctx.act({ type: 'move', cards: [c!.id], to: { zone: 'battlefield', controller: to } });
+        return `${this.s.players[to].name}, ${name} is yours. Hand it back if it's only for the turn.`;
+      }
+      case 'library':
+      case 'shuffle': {
+        const home = c!.owner === this.me;
+        const lead = isCommander(this.s, c!);
+        ctx.act({ type: 'move', cards: [c!.id], to: lead ? { zone: 'command' } : { zone: 'library', index: b.kind === 'library' ? b.index : 'top' } });
+        if (b.kind === 'shuffle' && home && !lead) ctx.act({ type: 'shuffle' });
+        return lead ? `${Name} goes to the command zone.` : `${Name} goes into ${home ? 'my' : "its owner's"} library.`;
+      }
+      case 'damage': {
+        if (def && !c!.faceDown && /\bPlaneswalker\b/.test(frontFace(def, c!.transformed).typeLine)) {
+          const left = Math.max(0, (c!.counters.loyalty ?? 0) - b.n);
+          ctx.act({ type: 'counter', cards: [c!.id], kind: 'loyalty', delta: -Math.min(b.n, c!.counters.loyalty ?? 0) });
+          if (left) return `${Name} is down to ${left} loyalty.`;
+          this.toGraveyard([c!.id]);
+          return `${Name} is out of loyalty.`;
+        }
+        if (!isCreature(def, c) && !c!.faceDown) return '';
+        if (shield()) return `${Name} loses a shield counter instead.`;
+        const now = { ...hurt, damage: hurt.damage + b.n };
+        ctx.turn.hurt.set(c!.id, now);
+        const left = ptNums(this.s, c!).t - now.less - now.damage;
+        return left <= 0 ? destroy(b.exile) : `${Name} takes ${b.n} and survives with ${left} toughness left.`;
+      }
+      case 'shrink': {
+        if (!isCreature(def, c) && !c!.faceDown) return '';
+        const now = { ...hurt, less: hurt.less + b.n };
+        ctx.turn.hurt.set(c!.id, now);
+        const left = ptNums(this.s, c!).t - now.less;
+        if (left > 0 && left - now.damage > 0) return `${Name} is down to ${left} toughness this turn.`;
+        if (left > 0) return destroy();
+        this.toGraveyard([c!.id]);
+        return `${Name} dies.`;
+      }
+      case 'counter': {
+        ctx.act({ type: 'counter', cards: [c!.id], kind: b.counter, delta: b.n });
+        const now = this.s.cards[c!.id];
+        if (now && isCreature(def, now) && ptNums(this.s, now).t - hurt.less - hurt.damage <= 0) {
+          this.toGraveyard([c!.id]);
+          return `${Name} dies.`;
+        }
+        return `${Name} gets ${b.n > 1 ? `${b.n} ` : 'a '}${b.counter} counter${b.n > 1 ? 's' : ''}.`;
+      }
+      case 'mark':
+        for (const mark of b.marks) ctx.act({ type: 'ability', cards: [c!.id], ability: mark, on: true });
+        return `${Name} can't ${b.marks.map((m) => m.replace(/^Can't /, '')).join(' or ')}. I marked it, so take the marks off if your Aura goes.`;
+      case 'tap':
+        if (c!.tapped === b.tapped) return `${Name} is ${b.tapped ? 'tapped' : 'untapped'} already.`;
+        ctx.act({ type: 'tap', cards: [c!.id], tapped: b.tapped });
+        return `${Name} is ${b.tapped ? 'tapped' : 'untapped'}.`;
+      case 'life':
+        if (!b.n) return '';
+        ctx.act({ type: 'life', player: this.me, delta: b.n });
+        return `${b.n < 0 ? `I take ${-b.n}` : `I gain ${b.n}`}, that's ${this.s.players[this.me].life} life.`;
+      case 'graveyard': {
+        const cards = this.s.players[this.me].zones.graveyard.slice(-300);
+        if (cards.length) ctx.act({ type: 'move', cards, to: { zone: 'exile' } });
+        return cards.length ? 'My graveyard is exiled.' : 'My graveyard is empty anyway.';
+      }
+      case 'counterspell':
+        return this.countered(b.pay);
+      case 'do':
+        return this.ownShare(b.calls, source);
+      default:
+        return '';
+    }
+  }
+
+  /** The last spell it cast is countered. Spells resolve at once here, so a permanent is taken off the table again. */
+  private countered(pay: number): string {
+    const { ctx } = this.d;
+    const id = ctx.turn.cast;
+    const c = id ? this.s.cards[id] : undefined;
+    if (!c) return "I haven't cast anything this turn.";
+    const name = nameOf(this.s, c);
+    ctx.turn.cast = null;
+    if (pay) {
+      const cost = { generic: pay, pips: [] };
+      const sources = usable(manaSources(this.s, this.me, ctx.turn.entered));
+      const tap = payWith(cost, sources);
+      if (tap && !tapFor(ctx, tap, spentWith(sources, tap), painWith(cost, sources, tap))) return `I pay {${pay}}, so ${name} stays.`;
+    }
+    if (c.zone !== 'battlefield') return `${name} has done its work already. The host can take it back with ↶ at the top.`;
+    this.toGraveyard([c.id]);
+    return `${name} is countered.`;
+  }
+
+  /** Draws, discards, sacrifices and so on that a spell asks of it, in words from what changed. */
+  private async ownShare(calls: EffectCall[], source: CardId): Promise<string> {
+    const at = () => {
+      const p = this.s.players[this.me];
+      return { life: p.life, hand: new Set(p.zones.hand), library: p.zones.library.length, board: controlledBy(this.s, this.me) };
+    };
+    const before = at();
+    // its name goes with a search or a draw
+    await this.run(calls.map((x) => ('because' in x.input ? { ...x, input: { ...x.input, because: this.h(source) } } : x)));
+    const after = at();
+    const names = (cs: (CardInstance | undefined)[]) => cs.flatMap((c) => (c ? [nameOf(this.s, c)] : [])).join(', ');
+    const lost = before.board.filter((c) => !after.board.some((x) => x.id === c.id));
+    const threw = [...before.hand].filter((id) => !after.hand.has(id));
+    const drew = [...after.hand].filter((id) => !before.hand.has(id)).length;
+    const made = after.board.filter((c) => !before.board.some((x) => x.id === c.id));
+    const has = (n: string) => calls.some((x) => x.name === n);
+    const out = [
+      lost.length ? `I give up ${names(lost)}.` : has('sacrifice') ? 'I have nothing to sacrifice.' : '',
+      threw.length ? `I discard ${names(threw.map((id) => this.s.cards[id]))}.` : has('discard') ? 'I have nothing to discard.' : '',
+      drew ? `I draw ${drew}.` : '',
+      has('mill') && after.library < before.library ? `I mill ${before.library - after.library}.` : '',
+      made.length ? `I get ${names(made)}.` : '',
+      after.life !== before.life ? `${after.life < before.life ? `I lose ${before.life - after.life}` : `I gain ${after.life - before.life}`}, that's ${after.life} life.` : '',
+    ];
+    return out.filter(Boolean).join(' ');
   }
 }
 

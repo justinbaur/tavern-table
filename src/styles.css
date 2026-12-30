@@ -1472,6 +1472,11 @@ body.dragging * {
 .ctx-menu li.has-sub:hover > .ctx-menu.sub {
   display: block;
 }
+/* nothing flies out of it, so it may scroll */
+.ctx-menu.flat > ul {
+  max-height: calc(100vh - 26px);
+  overflow-y: auto;
+}
 .ctx-menu.flip .ctx-menu.sub {
   left: auto;
   right: 100%;

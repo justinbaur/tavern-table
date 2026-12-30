@@ -8,6 +8,7 @@ import { hasKeyword } from '../game/keywords';
 import { isOut } from '../game/status';
 import type { CardDef, CardId, CardInstance, GameState, PlayerId } from '../game/types';
 import { costNow, costValue, manaCostOf, manaSources, manaTotal, payWith, taxOf, usable } from './mana';
+import { isSick } from './sickness';
 import { buildView, frontFace, isInstantSpeed, isLand, ptLabel, type HandleBook } from './view';
 
 export type MoveKind = 'land' | 'cast' | 'attack';
@@ -40,6 +41,10 @@ export interface TurnMemo {
   activated: Set<string>;
   /** Creatures that already blocked this turn (guided play). */
   blocked: Set<CardId>;
+  /** The last card it cast, for a counterspell. */
+  cast: CardId | null;
+  /** Damage on its creatures and toughness they lost until the end of the turn: the board doesn't show either. */
+  hurt: Map<CardId, { damage: number; less: number }>;
   /** Coloured symbols of the spells planned after this one, so paying leaves their colours (guided play). */
   later: string[][];
   /** Plays the host took back: card names, 'attack' or `use:<activated key>`. Not made again this turn. */
@@ -55,17 +60,18 @@ export const cloneMemo = (m: TurnMemo): TurnMemo => ({
   pendingAttack: null,
   activated: new Set(m.activated),
   blocked: new Set(m.blocked),
+  hurt: new Map(m.hurt),
   later: [],
 });
 
-export const newTurnMemo = (): TurnMemo => ({ landPlayed: false, nudged: new Set(), entered: new Set(), attacked: false, owed: [], pendingAttack: null, activated: new Set(), blocked: new Set(), later: [], banned: new Set() });
+export const newTurnMemo = (): TurnMemo => ({ landPlayed: false, nudged: new Set(), entered: new Set(), attacked: false, owed: [], pendingAttack: null, activated: new Set(), blocked: new Set(), cast: null, hurt: new Map(), later: [], banned: new Set() });
 
 export const isCreature = (def: CardDef | undefined, c?: CardInstance) => !!def && /\bCreature\b/.test(frontFace(def, c?.transformed).typeLine);
 
 /** Summoning sickness: a creature that came in this turn can't attack without haste. */
 export function canAttack(s: GameState, c: CardInstance, memo: TurnMemo): boolean {
   const def = s.defs[c.defId];
-  return isCreature(def, c) && !c.tapped && !c.faceDown && !hasKeyword(def, c, 'Defender') && (!memo.entered.has(c.id) || hasKeyword(def, c, 'Haste'));
+  return isCreature(def, c) && !c.tapped && !c.faceDown && !hasKeyword(def, c, 'Defender') && !hasKeyword(def, c, "Can't attack") && !isSick(s, c, memo.entered);
 }
 
 export const castableNow = (def: CardDef, myMain: boolean) => myMain || isInstantSpeed(def);
@@ -100,6 +106,7 @@ export function canBlock(s: GameState, a: CardInstance, b: CardInstance): boolea
   const ad = s.defs[a.defId];
   const bd = s.defs[b.defId];
   const lines = (c: CardInstance, def: CardDef | undefined) => (c.faceDown || !def ? [] : (frontFace(def, c.transformed).oracleText ?? '').replace(/\([^)]*\)/g, '').split('\n').map((l) => l.trim()));
+  if (hasKeyword(bd, b, "Can't block")) return false;
   if (lines(b, bd).some((l) => /^[^.,:]*\bcan't (attack or )?block\.?$/i.test(l))) return false;
   if (hasKeyword(ad, a, 'Flying') && !hasKeyword(bd, b, 'Flying') && !hasKeyword(bd, b, 'Reach')) return false;
   for (const l of lines(a, ad)) {
@@ -175,7 +182,7 @@ export function optionsText(s: GameState, me: PlayerId, book: HandleBook, memo: 
 
   if (myTurn && (s.turn.step === 'main1' || s.turn.step === 'combat')) {
     const plan = memo.attacked ? null : attackPlan(s, me, memo);
-    const sick = s.battlefield.map((id) => s.cards[id]).filter((c) => c && c.controller === me && memo.entered.has(c.id) && isCreature(s.defs[c.defId], c) && !canAttack(s, c, memo));
+    const sick = s.battlefield.map((id) => s.cards[id]).filter((c) => c && c.controller === me && isSick(s, c, memo.entered));
     const pt = (c: CardInstance) => `${ref(s, book, c, 'B')} (${ptLabel(s.defs[c.defId], c) ?? '?'})`;
     if (memo.attacked) out.push('Attack: you already attacked this turn.');
     else if (!plan) out.push('Attack: nothing can attack.');

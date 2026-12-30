@@ -43,6 +43,8 @@ export function describeCombat(s: GameState, a: PendingAttack, me: PlayerId, set
 export type Fate = 'graveyard' | 'exile' | 'hand';
 
 const NOT = /\b(not|isn't|doesn't|didn't|don't|won't|never|survives?|lives|instead of)\b|n't\b/i;
+/** "I will kill your Bear next turn", "if your Bear dies…": it hasn't happened. */
+const PLAN = /\b(will|going to|gonna|next turn|soon|if|when|could|can|might|may|would|want|wanna|try|trying|hope|before|until|later|let me)\b|'(ll|d)\b/i;
 /** "your Bear dies", "Bear is exiled": the card comes before the word. */
 const HAPPENS: [RegExp, Fate][] = [
   [/\b(dies|died|die|dead|destroyed|killed|sacrificed)\b|\bto (the|your|its owner's) graveyard\b/i, 'graveyard'],
@@ -66,7 +68,7 @@ export function cardFates(text: string, cards: { id: CardId; name: string }[]): 
   const out = new Map<CardId, { id: CardId; name: string; to: Fate }>();
   const lower = cards.map((c) => ({ ...c, key: c.name.toLowerCase().replace(/ \([^)]*\)$/, '') }));
   for (const clause of text.split(/[.;!\n]|,(?! and)|\bbut\b/i)) {
-    if (NOT.test(clause)) continue;
+    if (NOT.test(clause) || PLAN.test(clause)) continue;
     const low = clause.toLowerCase();
     // the full name, or one longer word of it that fits no other card here ("the Angel died")
     const at = (key: string): number => {
@@ -85,6 +87,8 @@ export function cardFates(text: string, cards: { id: CardId; name: string }[]): 
       if (i < 0) continue;
       const before = clause.slice(0, i);
       const after = clause.slice(i);
+      // "my Bear dies" is about theirs
+      if (/\bmy (?:[\w']+ )?$/i.test(before)) continue;
       const to = HAPPENS.find(([re]) => re.test(after))?.[1] ?? DOES.find(([re]) => re.test(before))?.[1];
       if (!to) continue;
       named.add(c.key);

@@ -39,6 +39,11 @@ export type Action =
   | { type: 'untapAll' }
   /** Declare an attack on a player: taps the attackers (not vigilant ones) and logs who attacks whom. */
   | { type: 'attack'; cards: CardId[]; player: PlayerId }
+  /**
+   * Cast a spell on someone, or point an ability at them: players, permanents of
+   * theirs, or both. An instant or sorcery goes to its graveyard with it.
+   */
+  | { type: 'aim'; card: CardId; players: PlayerId[]; cards: CardId[] }
   | { type: 'sick'; cards: CardId[]; sick: boolean }
   /** Add (on) or remove an ability marker on battlefield cards. */
   | { type: 'ability'; cards: CardId[]; ability: string; on: boolean }

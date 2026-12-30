@@ -11,6 +11,7 @@ import { effectCalls, effectHints, searchDest, searchFor, type Place } from './e
 import { readFilter, thingDef } from './filter';
 import { costNow, manaCostOf, manaSources, manaTotal, painWith, payWith, spentWith, taxOf, usable } from './mana';
 import { briefing, canAttack, castableNow, isCreature, movesLeft, optionsText, type TurnMemo } from './options';
+import { cameIn, isSick } from './sickness';
 import { botCanSee, frontFace, isLand, ptLabel, type HandleBook } from './view';
 
 export interface ToolDef {
@@ -354,8 +355,9 @@ async function run(call: Pick<ToolCall, 'name' | 'input'>, ctx: ToolCtx): Promis
         const err = ctx.act({ type: 'move', cards: [c.id], to: { zone: 'battlefield', controller: ctx.me } });
         if (err) return `Refused: ${err}`;
         taxed();
-        ctx.turn.entered.add(c.id);
+        cameIn(ctx, [c.id]);
         arrive(ctx, c.id, how, input.tapped === true);
+        ctx.turn.cast = c.id;
         ctx.cast?.(c.id);
         const s2 = ctx.state();
         const sick = isCreature(def) && !canAttack(s2, s2.cards[c.id], ctx.turn) ? ' It just arrived, so it cannot attack this turn.' : '';
@@ -368,6 +370,7 @@ async function run(call: Pick<ToolCall, 'name' | 'input'>, ctx: ToolCtx): Promis
       const err = ctx.act({ type: 'move', cards: [c.id], to: { zone: 'graveyard' } });
       if (err) return `Refused: ${err}`;
       taxed();
+      ctx.turn.cast = c.id;
       ctx.cast?.(c.id);
       const s3 = ctx.state();
       const handle = label(s3, s3.cards[c.id], ctx).split(' ')[0];
@@ -412,7 +415,7 @@ async function run(call: Pick<ToolCall, 'name' | 'input'>, ctx: ToolCtx): Promis
         if (err) return `Refused: ${err}`;
         if (!onto) continue;
         got.forEach((c, i) => {
-          ctx.turn.entered.add(c.id);
+          cameIn(ctx, [c.id]);
           arrive(ctx, c.id, place === 'battlefield_tapped' ? { ...how[i], tapped: true } : how[i]);
         });
       }
@@ -490,7 +493,7 @@ async function run(call: Pick<ToolCall, 'name' | 'input'>, ctx: ToolCtx): Promis
         if (c.zone !== 'battlefield' || c.controller !== ctx.me) return `${label(s, c, ctx)} isn't yours on the battlefield.`;
         if (!def || !/\bCreature\b/.test(frontFace(def, c.transformed).typeLine)) return `${label(s, c, ctx)} isn't a creature.`;
         if (c.tapped) return `${label(s, c, ctx)} is tapped and can't attack.`;
-        if (!canAttack(s, c, ctx.turn)) return `Refused: ${label(s, c, ctx)} came in this turn (summoning sickness) and can't attack.`;
+        if (!canAttack(s, c, ctx.turn)) return `Refused: ${label(s, c, ctx)} can't attack: ${isSick(s, c, ctx.turn.entered) ? 'it came in this turn (summoning sickness)' : `it has defender or a "Can't attack" marker`}.`;
         attackers.push(c);
       }
       if (!attackers.length) return 'No attackers given.';
@@ -540,7 +543,7 @@ async function run(call: Pick<ToolCall, 'name' | 'input'>, ctx: ToolCtx): Promis
       const before = new Set(s.battlefield);
       const err = ctx.act({ type: 'createToken', def, controller: ctx.me, count });
       if (err) return `Refused: ${err}`;
-      for (const id of ctx.state().battlefield) if (!before.has(id)) ctx.turn.entered.add(id);
+      cameIn(ctx, ctx.state().battlefield.filter((id) => !before.has(id)));
       return `Created ${count} ${def.name} token${count === 1 ? '' : 's'}.`;
     }
 

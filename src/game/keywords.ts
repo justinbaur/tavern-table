@@ -25,6 +25,9 @@ export function hasKeyword(def: CardDef | undefined, c: Pick<CardInstance, 'tran
 export const isCreatureCard = (s: Pick<GameState, 'defs'>, c: CardInstance): boolean =>
   c.faceDown || /\bCreature\b/.test((s.defs[c.defId] && (faceOf(s.defs[c.defId], c.transformed)?.typeLine ?? s.defs[c.defId].typeLine)) || '');
 
+/** The instant or sorcery on a card: its own face, or the Adventure or back of another card. */
+export const spellFace = (def: CardDef | undefined): CardFace | undefined => def?.faces.find((f) => /\b(Instant|Sorcery)\b/.test(f.typeLine));
+
 /** Is it its owner's commander, by the deck they brought? */
 export const isCommander = (s: Pick<GameState, 'players'>, c: CardInstance): boolean =>
   !c.isToken && !!s.players[c.owner]?.commanders?.includes(c.defId);
