@@ -5,6 +5,7 @@ import { useShallow } from 'zustand/react/shallow';
 import base from '../assets/table/base.webp';
 import { TAVERN_BG } from '../game/geometry';
 import { useStore } from '../store';
+import { TableLife } from './TableLife';
 import { visibleTiles, type Tile } from './tableTiles';
 
 const FILES = import.meta.glob<string>('../assets/table/*/*.webp', { eager: true, query: '?url', import: 'default' });
@@ -27,6 +28,7 @@ export function TableArt({ viewport }: { viewport: RefObject<HTMLDivElement | nu
       {tiles.map((t) => (
         <TileImage key={t.id} t={t} />
       ))}
+      <TableLife view={view} />
     </div>
   );
 }

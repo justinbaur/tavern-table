@@ -8,7 +8,9 @@ import type { PlayerId } from '../game/types';
 import { isMobile } from '../mobile';
 import { useStore } from '../store';
 import { PlayerArea } from './PlayerArea';
+import { hasRoom } from './roomRoutes';
 import { TableArt } from './TableArt';
+import { TableRoom } from './TableRoom';
 import { seatView, useTouchCamera } from './touch';
 import { mobileFrame } from './touchCamera';
 
@@ -22,6 +24,8 @@ const handReserve = () => (isMobile() ? 0 : HAND_RESERVE);
 const FIT_PAD = 24;
 /** Fully zoomed out, the whole table takes up this share of the view, leaving a little room around it. */
 const MAX_OUT_FILL = 0.85;
+/** With the tavern around it, you can step back further to see the room. */
+const ROOM_OUT_FILL = 0.38;
 
 /** How far out you can zoom: just past the whole table fitting the view. */
 function minZoomFor(el: HTMLElement | null): number {
@@ -29,7 +33,7 @@ function minZoomFor(el: HTMLElement | null): number {
   if (!el || !s.game) return MIN_ZOOM;
   const b = tableBounds(areaRects(s.game.order, s.me, s.acrossTable, s.tableTheme), s.tableTheme);
   const fits = Math.min(el.clientWidth / b.w, (el.clientHeight - handReserve()) / b.h);
-  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, fits * MAX_OUT_FILL));
+  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, fits * (hasRoom(s) ? ROOM_OUT_FILL : MAX_OUT_FILL)));
 }
 
 export function Table() {
@@ -39,6 +43,7 @@ export function Table() {
   const me = useStore((s) => s.me);
   const acrossTable = useStore((s) => s.acrossTable);
   const theme = useStore((s) => s.tableTheme);
+  const room = useStore(hasRoom);
   const focusRequest = useStore((s) => s.focusRequest);
   const flipping = useStore((s) => s.flipFx?.id ?? null);
   const rects = useMemo(() => areaRects(order, me, acrossTable, theme), [order, me, acrossTable, theme]);
@@ -215,7 +220,7 @@ export function Table() {
     <div
       id="table-viewport"
       ref={ref}
-      className={`table-viewport${flipping !== null ? ' flipping' : ''}`}
+      className={`table-viewport${room ? ' room' : ''}${flipping !== null ? ' flipping' : ''}`}
       style={{
         // the plank texture pans and scales with the table
         ['--wx' as string]: `${camera.x}px`,
@@ -230,8 +235,11 @@ export function Table() {
         className="world"
         style={{ transform: `translate(${camera.x}px, ${camera.y}px) scale(${camera.zoom})`, width: AREA_W, height: AREA_H }}
       >
-        {theme === 'tavern' && <TableArt viewport={ref} />}
-        <Areas order={order} rects={rects} />
+        {room && <TableRoom viewport={ref} />}
+        <div className="table-top">
+          {theme === 'tavern' && <TableArt viewport={ref} />}
+          <Areas order={order} rects={rects} />
+        </div>
       </div>
       {box && (
         <div

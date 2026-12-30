@@ -98,6 +98,8 @@ interface Store {
   showLog: boolean;
   acrossTable: boolean;
   tableTheme: TableTheme;
+  /** Animate the tavern painting (ui/TableLife.tsx). */
+  tableMotion: boolean;
   sounds: boolean;
   showHelp: boolean;
   /** The rules glossary: null when closed, otherwise the search it opened with. */
@@ -217,6 +219,7 @@ export const useStore = create<Store>((set, get) => {
     showLog: prefs.showLog && !isMobile(), // on a phone it covers the table
     acrossTable: prefs.acrossTable,
     tableTheme: prefs.tableTheme,
+    tableMotion: prefs.tableMotion,
     sounds: prefs.sounds,
     showHelp: false,
     glossary: null,
@@ -362,9 +365,9 @@ export const useStore = create<Store>((set, get) => {
     set(partial) {
       set(partial);
       if (partial.botsPaused === false) pokeBots();
-      if ('snap' in partial || 'showLog' in partial || 'acrossTable' in partial || 'sounds' in partial || 'tableTheme' in partial) {
-        const { snap, showLog, acrossTable, sounds, tableTheme } = get();
-        savePrefs({ snap, showLog, acrossTable, sounds, tableTheme });
+      if ('snap' in partial || 'showLog' in partial || 'acrossTable' in partial || 'sounds' in partial || 'tableTheme' in partial || 'tableMotion' in partial) {
+        const { snap, showLog, acrossTable, sounds, tableTheme, tableMotion } = get();
+        savePrefs({ snap, showLog, acrossTable, sounds, tableTheme, tableMotion });
       }
     },
 

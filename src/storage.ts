@@ -3,6 +3,7 @@
 
 import type { TableTheme } from './game/geometry';
 import { DEFAULT_SETTINGS, type Deck, type GameState, type Settings } from './game/types';
+import { isMobile } from './mobile';
 
 const K = {
   decks: 'tt:decks',
@@ -75,6 +76,8 @@ export interface Prefs {
   sounds: boolean;
   /** The table under the mats: the tavern painting or plain planks. */
   tableTheme: TableTheme;
+  /** Animate the tavern painting (candles, potions, drinks). */
+  tableMotion: boolean;
   /** Game settings for new tables you host. */
   gameDefaults: Settings;
 }
@@ -88,6 +91,7 @@ const DEFAULT_PREFS: Prefs = {
   acrossTable: false,
   sounds: true,
   tableTheme: 'tavern',
+  tableMotion: !isMobile(), // off on phones, to save their battery
   gameDefaults: DEFAULT_SETTINGS,
 };
 

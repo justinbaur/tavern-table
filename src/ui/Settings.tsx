@@ -62,6 +62,7 @@ function preview(sound?: TurnSound) {
 function TablePrefs() {
   const acrossTable = useStore((s) => s.acrossTable);
   const tableTheme = useStore((s) => s.tableTheme);
+  const tableMotion = useStore((s) => s.tableMotion);
   const snap = useStore((s) => s.snap);
   const showLog = useStore((s) => s.showLog);
   const sounds = useStore((s) => s.sounds);
@@ -80,6 +81,13 @@ function TablePrefs() {
         onChange={(v) => set({ tableTheme: v ? 'tavern' : 'plain' })}
         label="Tavern table artwork"
         hint="The painted tavern table, with each mat in one of its seats. Off: plain planks with the mats close together."
+      />
+      <Toggle
+        checked={tableMotion && tableTheme === 'tavern'}
+        disabled={tableTheme !== 'tavern'}
+        onChange={(v) => set({ tableMotion: v })}
+        label="Bring the tavern to life"
+        hint="Flickering candles, bubbling potions and foaming mugs that react to the game: each player's candles burn lower with their life. Zoom out to see the room, with chairs and people passing by. Stays still if your system is set to reduce motion."
       />
       <Toggle checked={snap} onChange={(v) => set({ snap: v })} label="Snap cards to the grid" />
       <Toggle checked={showLog} onChange={(v) => set({ showLog: v })} label="Show the game log" />

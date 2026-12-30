@@ -713,6 +713,17 @@ input.inline {
 
 /* ------------------------------------------------------------ table */
 
+/* Where the table is panned to. Only .table-viewport itself reads these, and they
+   change on every step of a pan: if they were inherited, every element on the
+   table would be restyled each time. */
+@property --wx {
+  syntax: '*';
+  inherits: false;
+}
+@property --wy {
+  syntax: '*';
+  inherits: false;
+}
 .table-viewport {
   position: absolute;
   inset: 0;
@@ -2321,10 +2332,63 @@ body.dragging * {
     opacity: 0;
   }
 }
+/* with a room around it only the table goes over, not the floor. It's inside the
+   zoomed world, so distances are divided by the zoom to look the same. */
+.table-viewport.room.flipping {
+  animation: none;
+}
+.table-viewport.room.flipping .table-top {
+  /* the painting's bottom edge (TAVERN_BG) */
+  transform-origin: 2566px 2886px;
+  animation: table-flip-room 3.2s cubic-bezier(0.3, 0.6, 0.3, 1) both;
+}
+/* No screen shake with the room: moving everything at once makes the browser
+   paint the whole room again, and the floor went black for half the flip. */
+.table-wrap.shaking:has(.table-viewport.room) {
+  animation: none;
+}
+@keyframes table-flip-room {
+  0%,
+  100% {
+    transform: perspective(calc(1400px / var(--wz))) translateY(0) rotateX(0deg);
+  }
+  6% {
+    transform: perspective(calc(1400px / var(--wz))) translateY(calc(14px / var(--wz))) rotateX(12deg) scale(1.02);
+  }
+  13% {
+    transform: perspective(calc(1400px / var(--wz))) translateY(calc(-90px / var(--wz))) rotateX(-40deg) rotateZ(-6deg);
+  }
+  28% {
+    transform: perspective(calc(1400px / var(--wz))) translateY(calc(-420px / var(--wz))) rotateX(-150deg) rotateZ(16deg) scale(0.85);
+  }
+  40% {
+    transform: perspective(calc(1400px / var(--wz))) translateY(calc(-640px / var(--wz))) rotateX(-250deg) rotateZ(28deg) scale(0.7);
+    opacity: 0.9;
+  }
+  50% {
+    transform: perspective(calc(1400px / var(--wz))) translateY(calc(-780px / var(--wz))) rotateX(-320deg) rotateZ(34deg) scale(0.6);
+    opacity: 0;
+  }
+  68% {
+    opacity: 0;
+    transform: perspective(calc(1400px / var(--wz))) translateY(calc(-80px / var(--wz))) scale(1.04);
+  }
+  78% {
+    opacity: 1;
+    transform: perspective(calc(1400px / var(--wz))) translateY(calc(24px / var(--wz)));
+  }
+  84% {
+    transform: perspective(calc(1400px / var(--wz))) translateY(calc(-10px / var(--wz))) rotateZ(0.6deg);
+  }
+  90% {
+    transform: perspective(calc(1400px / var(--wz))) translateY(calc(4px / var(--wz))) rotateZ(-0.3deg);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   /* keep the joke, skip the motion */
   .table-wrap.shaking,
-  .table-viewport.flipping {
+  .table-viewport.flipping,
+  .table-viewport.room.flipping .table-top {
     animation: none;
   }
 }
@@ -2497,6 +2561,221 @@ body.dragging * {
 .table-art img {
   position: absolute;
   max-width: none;
+}
+
+/* the moving parts of the painting (ui/TableLife.tsx) */
+.table-life > * {
+  position: absolute;
+}
+.candle-light {
+  border-radius: 50%;
+  opacity: 0;
+  will-change: opacity;
+  background: radial-gradient(circle, rgba(255, 190, 96, 0.5), rgba(255, 168, 72, 0.22) 32%, rgba(255, 150, 60, 0.07) 66%, transparent 100%);
+}
+.table-glint {
+  background: radial-gradient(circle, #fff 12%, #fff3c4 45%, #ffe08a);
+  clip-path: polygon(50% 0, 56% 44%, 100% 50%, 56% 56%, 50% 100%, 44% 56%, 0 50%, 44% 44%);
+}
+.table-rune {
+  opacity: 0;
+  fill: none;
+  stroke: rgba(255, 196, 92, 0.24);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.table-rune :last-child {
+  stroke: #fff0c0;
+}
+
+/* the tavern around the table (ui/TableRoom.tsx) */
+.table-viewport.room {
+  background: #120a06;
+}
+.table-top {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+.tavern-room,
+.tavern-room * {
+  pointer-events: none;
+}
+.tavern-room > *,
+.walker,
+.walker-parts > *,
+.loose-mug {
+  position: absolute;
+}
+/* A few layers for everything that stands still: panning slides them instead of
+   painting them again. */
+.room-layer {
+  left: 0;
+  top: 0;
+  will-change: opacity;
+}
+.room-layer > * {
+  position: absolute;
+}
+.tavern-room svg,
+.walker-parts > * {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.room-chair {
+  transition: transform 0.9s cubic-bezier(0.3, 1.3, 0.5, 1);
+}
+.walker {
+  left: 0;
+  top: 0;
+  opacity: 0;
+  will-change: transform, opacity;
+}
+.walker-parts {
+  width: 100%;
+  height: 100%;
+}
+.walker-parts > * {
+  left: 0;
+  top: 0;
+}
+.walker-parts .arm > svg {
+  display: block;
+}
+.loose-mug {
+  left: 0;
+  top: 0;
+}
+/* about the shoulder, so the hand comes up to the mouth */
+.walker .arm.lifts {
+  transform-origin: 72.3% 47.7%;
+}
+.walker .foot {
+  animation: walk-foot var(--stride) linear infinite;
+}
+.walker .foot.right {
+  animation-delay: calc(var(--stride) / -2);
+}
+.walker .torso {
+  animation: walk-sway var(--stride) ease-in-out infinite;
+}
+.walker .cat .torso,
+.walker.still .foot,
+.walker.still .torso {
+  animation: none;
+}
+/* the bartender's cloth goes round on the counter while they stand there */
+.walker.still .arm.wipes {
+  animation: bar-wipe 2.8s ease-in-out infinite;
+}
+.walker .tail {
+  animation: walk-tail 1.3s ease-in-out infinite alternate;
+}
+.walker .cat .foot {
+  scale: 1 0.96;
+}
+/* forward in the air, then planted while the body moves on over it */
+@keyframes walk-foot {
+  0%,
+  100% {
+    transform: translateY(9.5%);
+  }
+  50% {
+    transform: translateY(-9.5%);
+  }
+}
+@keyframes walk-sway {
+  0%,
+  100% {
+    transform: translateX(-1.2%) rotate(-3deg);
+  }
+  50% {
+    transform: translateX(1.2%) rotate(3deg);
+  }
+}
+@keyframes bar-wipe {
+  0%,
+  100% {
+    transform: none;
+  }
+  25% {
+    transform: translate(-3%, -2%) rotate(-5deg);
+  }
+  50% {
+    transform: translate(2%, -4%) rotate(4deg);
+  }
+  75% {
+    transform: translate(4%, 0) rotate(8deg);
+  }
+}
+@keyframes walk-tail {
+  from {
+    transform: rotate(-9deg);
+  }
+  to {
+    transform: rotate(11deg);
+  }
+}
+.room-light {
+  position: absolute;
+  will-change: opacity;
+  animation: room-flicker 2.7s ease-in-out infinite;
+}
+.room-light.from-lantern {
+  animation-duration: 4.3s;
+}
+@keyframes room-flicker {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  18% {
+    opacity: 0.88;
+  }
+  31% {
+    opacity: 0.97;
+  }
+  52% {
+    opacity: 0.84;
+  }
+  70% {
+    opacity: 0.95;
+  }
+}
+.brazier,
+.brazier > * {
+  position: absolute;
+  inset: 0;
+}
+.fire {
+  will-change: transform;
+  animation: room-fire 1.9s ease-in-out infinite alternate;
+}
+.fire.middle {
+  animation-duration: 1.3s;
+  animation-direction: alternate-reverse;
+}
+.fire.inner {
+  animation-duration: 0.9s;
+}
+@keyframes room-fire {
+  0% {
+    transform: rotate(-14deg) scale(0.92, 1.04);
+  }
+  45% {
+    transform: rotate(6deg) scale(1.06, 0.94);
+  }
+  100% {
+    transform: rotate(20deg) scale(0.96, 1.08);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .room-light,
+  .fire,
+  .walker.still .arm.wipes {
+    animation: none;
+  }
 }
 
 /* ---------- spectators ---------- */
