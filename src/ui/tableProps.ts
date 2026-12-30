@@ -28,6 +28,16 @@ export const FLAMES: FlameSpot[] = [
 /** Room the patches leave around a flame. */
 export const FLAME_PAD = 3;
 
+/**
+ * Whole candles cut out of the painting, for the side tables in the room. Which
+ * flame they had, and how far the picture reaches from the top of the wick.
+ * Matches tools/table-patches.py.
+ */
+export const PILLARS = [
+  { flame: 0, left: 31, top: 21, right: 33, bottom: 54 },
+  { flame: 6, left: 35, top: 23, right: 35, bottom: 56 },
+] as const;
+
 export interface PotionSpot {
   /** The glass: an ellipse (centre and radii) or an outline. */
   body: readonly [cx: number, cy: number, rx: number, ry: number] | Pt[];

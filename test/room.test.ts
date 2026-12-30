@@ -1,8 +1,9 @@
 import { expect } from 'chai';
-import { BAR, BAR_LANTERN, CHAIR_BACK, CHAIR_HALF, FURNITURE, LIGHTS, PERSON_HALF, PX_PER_CM, ROUND, ROUTES, SEATS, SHELF, TABLE, chairAt, hasRoom, journey, meet, placeAt, routeInView, routeLength, walk } from '../src/ui/roomRoutes';
-import { Crowd, FULL, MAX_GUESTS, MAX_WALKING } from '../src/ui/roomCrowd';
+import { BAR, BAR_LANTERN, CHAIR_BACK, CHAIR_HALF, DOORS, FURNITURE, LIGHTS, OUTSIDE, PERSON_HALF, PERSON_SCALE, PLACES, PX_PER_CM, ROOM, ROOM_CANDLES, ROUND, ROUTES, SEATS, SHELF, TABLE, TRAY, chairAt, doorsUsed, evenly, gaze, hasRoom, inFront, journey, meet, nearestStep, placeAt, roundLegs, routeInView, routeLength, seatOf, sitterAt, sitterOf, walk } from '../src/ui/roomRoutes';
+import { Crowd, FULL, MAX_GUESTS, MAX_WALKING, OUTFITS } from '../src/ui/roomCrowd';
+import { PET_GAP, PET_SIZE, SPOTS, petWay } from '../src/ui/roomPets';
 import type { Rect } from '../src/game/geometry';
-import type { Pt } from '../src/ui/tableProps';
+import { PILLARS, type Pt } from '../src/ui/tableProps';
 
 const routes = Object.entries(ROUTES);
 /** Points every few pixels along a walk. */
@@ -52,12 +53,57 @@ describe('the room around the table', () => {
     for (const f of FURNITURE) expect(cm(f.r * 2), f.kind).to.be.within(across[f.kind][0], across[f.kind][1]);
   });
 
-  it('pushes in an empty chair and knocks over that of someone who is out', () => {
-    const past = (s: 'empty' | 'taken' | 'fallen') => -chairAt([0, 0], s).y;
-    expect(past('empty')).to.be.below(past('taken'));
-    expect(past('taken')).to.be.below(past('fallen'));
+  it('pushes in an empty chair', () => {
+    expect(-chairAt([0, 0], 'empty').y).to.be.below(-chairAt([0, 0], 'taken').y);
     expect(chairAt([1, 1], 'empty').turn).to.equal(0);
     expect(chairAt([1, 0], 'empty').turn).to.equal(180);
+  });
+
+  it('seats every player in their own chair, facing their own mat', () => {
+    for (const seat of PLACES) {
+      const [p, chair] = [sitterAt(seat), chairAt(seat, 'taken')];
+      expect(Math.hypot(p.x - chair.x, p.y - chair.y), 'on the chair').to.be.below(30);
+      expect(fromTable([p.x, p.y]), 'not on the table').to.be.above(50);
+      expect(p.turn).to.equal(seat[1] ? 0 : 180);
+    }
+    const order = ['a', 'b', 'c', 'd'];
+    for (const n of [1, 2, 3, 4]) {
+      const who = seatOf(order.slice(0, n), 'b', false);
+      expect(PLACES.map(who).filter(Boolean).sort(), `${n} players`).to.deep.equal(order.slice(0, n));
+    }
+    expect(seatOf(order, 'b', false)([0, 1]), 'you sit at the near left').to.equal('b');
+  });
+
+  it('gives everyone at the table a different look, the same one on every screen', () => {
+    const order = ['a', 'b', 'c', 'd'];
+    const looks = (bots: string) => order.map((id) => sitterOf(order, id, (x) => bots.includes(x)));
+    for (const bots of ['', 'b', 'bcd', 'ac']) expect(new Set(looks(bots)).size, `AI players: ${bots}`).to.equal(4);
+    expect(looks('bcd')).to.deep.equal(['knight', 'brass', 'stone', 'wood']);
+    expect(looks('abcd')[3]).to.equal('brass'); // there are three constructs
+  });
+
+  it('turns heads the right way, and no further than a neck goes', () => {
+    expect(gaze([0, 1], [0, 0]), 'straight across').to.equal(0);
+    expect(gaze([0, 1], [0, 1]), 'at themselves').to.equal(0);
+    expect(gaze([0, 1], [1, 0]), 'across to the right').to.be.within(20, 55);
+    expect(gaze([1, 1], [0, 0]), 'across to the left').to.be.within(-55, -20);
+    expect(gaze([0, 1], [1, 1]), 'the neighbour').to.equal(55);
+    expect(gaze([0, 0], [1, 0]), 'from the far side it is their left').to.equal(-55);
+  });
+
+  it('stands a candle on each side table', () => {
+    const tables = FURNITURE.filter((f) => f.kind === 'sideTable');
+    expect(ROOM_CANDLES).to.have.length(tables.length);
+    ROOM_CANDLES.forEach((c, i) => {
+      const p = PILLARS[c.pillar];
+      for (const [x, y] of [[c.x - p.left, c.y - p.top], [c.x + p.right, c.y + p.bottom]]) expect(Math.hypot(x - tables[i].x, y - tables[i].y)).to.be.below(tables[i].r / 2);
+    });
+  });
+
+  it('knows where a walk passes closest', () => {
+    const { d, s } = nearestStep(walk([[0, 0], [1000, 0]]), 500, 40);
+    expect(d).to.be.closeTo(40, 2);
+    expect(s.at).to.be.closeTo(0.5, 0.02);
   });
 
   it('walks smoothly: in order, never spinning round at a corner, either way along', () => {
@@ -72,14 +118,53 @@ describe('the room around the table', () => {
         }
       }
     }
-    // facing the way they go: along the top to the right, then down the side
-    const turns = walk(ROUTES.topRight).map((s) => s.turn);
-    expect(turns[0]).to.be.closeTo(90, 1e-6);
-    expect(turns[turns.length - 1]).to.be.closeTo(180, 1e-6);
+    // facing the way they go: down from the front door, then along the top to the right
+    const turns = walk(ROUTES.rooms).map((s) => s.turn);
+    expect(turns[0]).to.be.closeTo(180, 1e-6);
+    expect(turns[turns.length - 1]).to.be.closeTo(90, 1e-6);
   });
 
   it('glows only where there is a fire or a lantern to see', () => {
     for (const l of LIGHTS) expect([...FURNITURE, BAR_LANTERN].some((f) => f.x === l.x && f.y === l.y), l.kind).to.equal(true);
+  });
+
+  it('comes and goes by the doors, and never through a wall', () => {
+    const inside = ([x, y]: Pt, room: number) => x >= ROOM.x + room && x <= ROOM.x + ROOM.w - room && y >= ROOM.y + room && y <= ROOM.y + ROOM.h - room;
+    const ways: [string, readonly Pt[]][] = [...routes, ...SEATS.flatMap((s, i) => s.ways.map((w, j): [string, Pt[]] => [`seat ${i} way ${j}`, w])), ['to the bar', ROUND.toBar], ['away', ROUND.away]];
+    for (const [name, way] of ways) {
+      for (const p of along(way)) {
+        if (inside(p, PERSON_HALF - 105)) continue; // front to back they're thinner
+        const through = Object.values(DOORS).some((d) => Math.abs(d.out % 180 ? p[1] - d.y : p[0] - d.x) <= d.half - PERSON_HALF);
+        expect(through, `${name} at ${p.map(Math.round)}`).to.equal(true);
+      }
+    }
+    for (const f of [...FURNITURE, ...SPOTS.map((s) => ({ ...s, r: 60, kind: 'an animal' }))]) expect(inside([f.x, f.y], f.r === 60 ? 60 : f.r - 15), f.kind).to.equal(true);
+    // each route uses the door at either end, at the time they get there
+    const trip = journey([{ go: ROUTES.left }], 300);
+    expect(doorsUsed(trip, 300)).to.deep.equal([{ door: 'front', at: (OUTSIDE / 300) * 1000 }, { door: 'back', at: trip.ms - (OUTSIDE / 300) * 1000 }]);
+    expect(doorsUsed(journey(roundLegs(1000), 350), 350).map((d) => d.door)).to.deep.equal(['kitchen', 'kitchen']);
+    expect(doorsUsed(journey([{ go: SEATS[0].ways[0] }], 300), 300).map((d) => d.door)).to.deep.equal(['front']);
+  });
+
+  it('gives the animals places where nobody treads on them, and ways there round everything', () => {
+    const paths = [...routes.map(([, r]) => r), ...SEATS.flatMap((s) => s.ways), ...(Object.values(ROUND) as Pt[][])];
+    for (const s of SPOTS) {
+      for (const path of paths) for (const p of along(path)) expect(Math.hypot(p[0] - s.x, p[1] - s.y), `someone walks by ${s.x},${s.y}`).to.be.at.least(PERSON_HALF + 75);
+      for (const seat of SEATS) expect(Math.hypot(seat.x - s.x, seat.y - s.y), 'a guest').to.be.at.least(PERSON_HALF + 75);
+      expect(fromTable([s.x, s.y])).to.be.at.least(90);
+      for (const kind of s.who) {
+        const thin = 40 * PERSON_SCALE * PET_SIZE[kind];
+        for (const to of SPOTS.filter((o) => o !== s && o.who.includes(kind))) {
+          for (const p of along(petWay(s, to))) {
+            expect(fromTable(p), `${kind} table`).to.be.at.least(thin);
+            expect(from(p, BAR), `${kind} bar`).to.be.at.least(thin);
+            for (const seat of SEATS) expect(Math.hypot(p[0] - seat.x, p[1] - seat.y), `${kind} guest`).to.be.at.least(PERSON_HALF + thin);
+            // all but the crate the cat jumps onto
+            for (const f of solid) if (f.kind !== 'crate') expect(Math.hypot(p[0] - f.x, p[1] - f.y) - f.r, `${kind} ${f.kind}`).to.be.at.least(thin - 25);
+          }
+        }
+      }
+    }
   });
 
   it('knows which walkways are in view', () => {
@@ -109,6 +194,20 @@ describe('the room around the table', () => {
       for (const f of solid) expect(Math.hypot(p[0] - f.x, p[1] - f.y) - f.r, `barmaid ${f.kind}`).to.be.at.least(PERSON_HALF - 10);
       for (const s of SEATS) expect(Math.hypot(p[0] - s.x, p[1] - s.y), 'barmaid past a seat').to.be.at.least(PERSON_HALF + DEEP);
     }
+  });
+
+  it('keeps the barmaid\'s tray off the bar, the tables and the guests, even as she turns', () => {
+    const { steps } = journey(roundLegs(1000), 350);
+    const r = TRAY.r * PERSON_SCALE;
+    for (const p of evenly(steps, 2000)) {
+      const tray = inFront(p, 0, TRAY.ahead);
+      expect(from(tray, BAR), 'bar').to.be.at.least(r + 5); // the iron band sticks out a little
+      expect(fromTable(tray), 'table').to.be.at.least(r);
+      for (const f of solid) expect(Math.hypot(tray[0] - f.x, tray[1] - f.y) - f.r, f.kind).to.be.at.least(r);
+      for (const s of SEATS) expect(Math.hypot(tray[0] - s.x, tray[1] - s.y), 'a guest').to.be.at.least(r + PERSON_HALF);
+    }
+    const [x, y] = ROUND.toBar[1];
+    expect(from(inFront({ x, y, turn: 180 }, 0, TRAY.ahead), BAR) - r, 'close enough to fill').to.be.below(25);
   });
 
   it('puts walks and waits together: turns on the spot, then goes', () => {
@@ -149,7 +248,7 @@ describe('the people in the tavern', () => {
         expect(new Set(seated.map((p) => p.seat)).size, 'one to a seat').to.equal(seated.length);
         expect(new Set(crowd.people.map((p) => p.look)).size, 'nobody is here twice').to.equal(crowd.people.length);
         expect(crowd.walking.length).to.be.at.most(MAX_WALKING);
-        const places = crowd.walking.filter((p) => p.look !== 'cat').map((p) => placeAt(p.steps, Math.min(1, (now - p.start) / p.ms)));
+        const places = crowd.walking.map((p) => placeAt(p.steps, Math.min(1, (now - p.start) / p.ms)));
         places.forEach((a, i) => places.slice(i + 1).forEach((b) => Math.hypot(a.x - b.x, a.y - b.y) > 270 || expect.fail(`bump at ${now}`)));
         for (const p of seated) {
           if (p.mug === FULL) seen.served.add(p.id);
@@ -164,9 +263,49 @@ describe('the people in the tavern', () => {
       expect(longest, 'longest without a drink').to.be.below(110_000);
       expect(seen.barmaid, 'rounds').to.be.within(20, 150);
       expect(seen.passers).to.be.above(40);
-      expect(seen.looks.size).to.equal(8); // everyone but the bartender, who's always there
+      expect(seen.looks.size).to.equal(7); // everyone but the bartender, who's always there
     });
   }
+
+  it('has the cat and dogs stroll from spot to spot, out of the way, and mostly stay at home', () => {
+    const crowd = new Crowd(0, dice(21));
+    const home = new Map(crowd.pets.all.map((p) => [p.kind, p.spot]));
+    const moved = new Map<string, number>();
+    let [atHome, ticks] = [0, 0];
+    for (let now = 0; now < 1_800_000; now += 200) {
+      crowd.tick(now, everything);
+      const pets = crowd.pets.all;
+      expect(new Set(pets.map((p) => p.spot)).size, 'one to a spot').to.equal(4);
+      expect(pets.filter((p) => !p.resting).length).to.be.at.most(1);
+      const cat = pets.find((p) => p.kind === 'cat')!;
+      ticks++;
+      if (cat.resting && cat.spot === home.get('cat')) atHome++;
+      for (const p of pets) {
+        if (p.resting) continue;
+        if (p.start === now) moved.set(p.kind, (moved.get(p.kind) ?? 0) + 1);
+        const a = placeAt(p.steps, Math.min(1, (now - p.start) / p.ms));
+        for (const w of crowd.walking) {
+          const b = placeAt(w.steps, Math.min(1, (now - w.start) / w.ms));
+          if (Math.hypot(a.x - b.x, a.y - b.y) < PET_GAP - 40) expect.fail(`${w.look} trips over the ${p.kind} at ${now}`);
+        }
+      }
+    }
+    for (const kind of home.keys()) expect(moved.get(kind), kind).to.be.above(5);
+    expect(atHome / ticks, 'the cat stays by the fire').to.be.above(0.5);
+  });
+
+  it('has guests come back as someone else', () => {
+    const crowd = new Crowd(0, dice(8));
+    const wore = new Map<string, number[]>();
+    for (let now = 0; now < 3_600_000; now += 200) {
+      for (const p of crowd.tick(now, everything) ?? []) if (p.fadeIn && p.look !== 'barmaid') wore.set(p.look, [...(wore.get(p.look) ?? []), p.outfit]);
+    }
+    expect(wore.size).to.equal(6);
+    for (const [look, worn] of wore) {
+      worn.slice(1).forEach((o, i) => expect(o, `${look} in the same clothes twice running`).to.not.equal(worn[i]));
+      expect(new Set(worn).size, look).to.equal(OUTFITS);
+    }
+  });
 
   it('has the bartender take each mug to the one who asked, staying behind the bar', () => {
     const crowd = new Crowd(0, dice(5));
@@ -178,6 +317,7 @@ describe('the people in the tavern', () => {
       expect(from([b.x, b.y], BAR), 'behind the counter').to.be.at.least(DEEP);
       expect(b.x).to.be.above(SHELF.x + SHELF.w + DEEP - 40);
       for (const s of crowd.slides.filter((x) => !before.includes(x))) {
+        if (s.to[1] < BAR.y) continue; // onto the barmaid's tray
         const [near] = SEATS.filter((seat) => crowd.people.some((p) => p.sitting && SEATS[p.seat!] === seat)).sort((p, q) => Math.hypot(p.x - s.to[0], p.y - s.to[1]) - Math.hypot(q.x - s.to[0], q.y - s.to[1]));
         expect(Math.hypot(near.x - s.to[0], near.y - s.to[1])).to.be.below(210); // within reach of a guest
         if (near.at === 'bar') {
@@ -199,6 +339,7 @@ describe('the people in the tavern', () => {
     crowd.toast(120_000);
     crowd.tick(121_000, { x: 300, y: 200, w: 500, h: 300 });
     expect(crowd.people.map((p) => p.sips)).to.deep.equal(before.map((n) => n + 1));
+    expect(crowd.pets.all.map((p) => p.cheers), 'tails wag').to.deep.equal([1, 1, 1, 1]);
   });
 
   it('brings the barmaid round when called, and she leaves nobody at the tables with an empty mug', () => {

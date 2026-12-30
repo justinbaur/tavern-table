@@ -5,7 +5,7 @@ import { HostEngine } from '../src/game/host';
 import { createInitialState } from '../src/game/reducer';
 import type { CardDef, Deck, PlayerId } from '../src/game/types';
 import { candleSize, tableEvents, type TableEvent } from '../src/ui/tableEvents';
-import { FLAMES, FLAME_PAD, FOAMS, GLINTS, POTIONS } from '../src/ui/tableProps';
+import { FLAMES, FLAME_PAD, FOAMS, GLINTS, PILLARS, POTIONS } from '../src/ui/tableProps';
 
 const def = (id: string, typeLine: string, colorIdentity: string[]): CardDef => ({
   id, name: id, layout: 'normal', typeLine, cmc: 1, colorIdentity, faces: [{ name: id, typeLine }], images: [`https://cards.scryfall.io/normal/front/${id}.jpg`],
@@ -109,6 +109,9 @@ describe('the pictures match where they are drawn', () => {
   it('candles', () => {
     expect(rows('FLAMES')).to.deep.equal(FLAMES.map((f) => [f.x, f.y, f.h, f.hw, f.below]));
     expect(py).to.include(`pad = ${FLAME_PAD}.0`);
+  });
+  it('whole candles for the side tables', () => {
+    expect(rows('PILLARS')).to.deep.equal(PILLARS.map((p) => [p.flame, p.left, p.top, p.right, p.bottom]));
   });
   it('foam', () => {
     expect(rows('FOAMS').map((r) => r.slice(0, 2))).to.deep.equal(FOAMS.filter((f) => f.picture !== undefined).map((f) => [f.x, f.y]));

@@ -2571,7 +2571,8 @@ body.dragging * {
   border-radius: 50%;
   opacity: 0;
   will-change: opacity;
-  background: radial-gradient(circle, rgba(255, 190, 96, 0.5), rgba(255, 168, 72, 0.22) 32%, rgba(255, 150, 60, 0.07) 66%, transparent 100%);
+  /* closest-side, so it's gone before the edge: otherwise you see the rim of a disc */
+  background: radial-gradient(closest-side, rgba(255, 190, 96, 0.5), rgba(255, 168, 72, 0.22) 42%, rgba(255, 150, 60, 0.07) 74%, transparent 100%);
 }
 .table-glint {
   background: radial-gradient(circle, #fff 12%, #fff3c4 45%, #ffe08a);
@@ -2660,7 +2661,6 @@ body.dragging * {
 .walker .torso {
   animation: walk-sway var(--stride) ease-in-out infinite;
 }
-.walker .cat .torso,
 .walker.still .foot,
 .walker.still .torso {
   animation: none;
@@ -2669,11 +2669,77 @@ body.dragging * {
 .walker.still .arm.wipes {
   animation: bar-wipe 2.8s ease-in-out infinite;
 }
-.walker .tail {
-  animation: walk-tail 1.3s ease-in-out infinite alternate;
+/* the animals: tails about where they join the body, heads about the neck */
+.is-pet {
+  opacity: 1;
 }
-.walker .cat .foot {
+.is-pet .foot {
   scale: 1 0.96;
+}
+.walker .tail {
+  transform-origin: 50% 69%;
+}
+.walker .begs .tail {
+  transform-origin: 50% 64%;
+}
+.is-pet:not(.still) .tail {
+  animation: walk-tail 0.8s ease-in-out infinite alternate;
+}
+.is-pet .begs .tail {
+  animation: walk-tail 0.34s ease-in-out infinite alternate;
+}
+.is-pet .pet-head {
+  transform-origin: 50% 33%;
+}
+.is-pet .begs .pet-head {
+  animation: pet-begs 7s ease-in-out infinite;
+}
+.is-pet .breathes {
+  animation: pet-breathes 4.2s ease-in-out infinite;
+}
+@keyframes pet-breathes {
+  50% {
+    transform: scale(1.022);
+  }
+}
+@keyframes pet-begs {
+  0%,
+  34%,
+  100% {
+    transform: none;
+  }
+  40%,
+  62% {
+    transform: rotate(-19deg);
+  }
+  70%,
+  90% {
+    transform: rotate(16deg);
+  }
+}
+/* the doors of the tavern (ui/roomWalls.tsx) */
+.room-door > * {
+  position: absolute;
+}
+.door-leaf.left {
+  transform-origin: 0 50%;
+}
+.door-leaf.right {
+  transform-origin: 100% 50%;
+}
+.door-leaf.right > svg {
+  transform: scaleX(-1);
+}
+.door-light {
+  opacity: 0.12;
+  background: radial-gradient(ellipse 50% 100% at 50% 0, rgba(168, 200, 240, 0.5), rgba(140, 176, 224, 0.2) 45%, transparent 100%);
+}
+.to-rooms .door-light,
+.to-kitchen .door-light {
+  background: radial-gradient(ellipse 50% 100% at 50% 0, rgba(255, 190, 104, 0.5), rgba(255, 168, 80, 0.2) 45%, transparent 100%);
+}
+.moonlight {
+  background: radial-gradient(ellipse 50% 100% at 50% 0, rgba(150, 186, 232, 0.2), rgba(130, 166, 220, 0.08) 50%, transparent 100%);
 }
 /* forward in the air, then planted while the body moves on over it */
 @keyframes walk-foot {
@@ -2743,38 +2809,120 @@ body.dragging * {
     opacity: 0.95;
   }
 }
-.brazier,
-.brazier > * {
+/* the players in their chairs (ui/TableSeats.tsx) */
+.table-seats {
+  position: absolute;
+  left: 0;
+  top: 0;
+  will-change: opacity;
+  pointer-events: none;
+}
+/* only there for a table flip, when the other copy is up in the air with the table */
+.table-seats.on-room .sitter {
+  opacity: 0;
+  animation: none;
+}
+.sitter {
+  position: absolute;
+  animation: sitter-in 0.7s ease-out;
+}
+@keyframes sitter-in {
+  from {
+    opacity: 0;
+  }
+}
+.sitter-parts,
+.sitter-parts div,
+.sitter-parts svg {
   position: absolute;
   inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
 }
-.fire {
-  will-change: transform;
-  animation: room-fire 1.9s ease-in-out infinite alternate;
+.sitter-body,
+.sitter-head,
+.sitter-arm {
+  transition: transform 0.9s cubic-bezier(0.35, 1.2, 0.5, 1);
 }
-.fire.middle {
-  animation-duration: 1.3s;
-  animation-direction: alternate-reverse;
+.sitter [data-part='gaze'] {
+  rotate: var(--gaze);
+  transition: rotate 0.7s ease-in-out;
 }
-.fire.inner {
-  animation-duration: 0.9s;
+/* arms turn at the shoulder, the head on its neck */
+.sitter .left {
+  transform-origin: 28.5% 50%;
 }
-@keyframes room-fire {
-  0% {
-    transform: rotate(-14deg) scale(0.92, 1.04);
-  }
-  45% {
-    transform: rotate(6deg) scale(1.06, 0.94);
-  }
-  100% {
-    transform: rotate(20deg) scale(0.96, 1.08);
+.sitter .right {
+  transform-origin: 71.5% 50%;
+}
+.sitter-arm > div {
+  transform-origin: inherit;
+}
+.sitter-head,
+.sitter-head div {
+  transform-origin: 50% 48.3%;
+}
+.sitter.active .sitter-body {
+  transform: translateY(-2%);
+}
+.sitter.active .sitter-head {
+  transform: translateY(-3.4%);
+}
+.sitter.waiting .sitter-body {
+  transform: translateY(1.4%);
+}
+.sitter.waiting .sitter-head {
+  transform: translateY(2%);
+}
+/* out: cheek on the table, arms folded round it */
+.sitter.out {
+  filter: brightness(0.72) saturate(0.7);
+}
+.sitter.out .sitter-body {
+  transform: translateY(-4%);
+}
+.sitter.out .sitter-head {
+  transform: translateY(-8%) rotate(68deg);
+}
+.sitter.out .left {
+  transform: translate(-1%, -1%) rotate(4deg);
+}
+.sitter.out .right {
+  transform: translate(1%, -1%) rotate(-4deg);
+}
+.sitter-glow {
+  opacity: 0.55;
+  transition: opacity 0.6s;
+}
+.sitter.active .sitter-glow {
+  opacity: 1;
+}
+.sitter.out .sitter-glow {
+  opacity: 0.08;
+}
+.sitter-gear {
+  transform-origin: 50% 62.6%;
+}
+.sitter.busy .sitter-gear {
+  animation: sitter-gear 2.4s linear infinite;
+}
+@keyframes sitter-gear {
+  to {
+    transform: rotate(360deg);
   }
 }
 @media (prefers-reduced-motion: reduce) {
   .room-light,
-  .fire,
-  .walker.still .arm.wipes {
-    animation: none;
+  .sitter,
+  .sitter-gear,
+  .walker.still .arm.wipes,
+  .is-pet * {
+    animation: none !important;
+  }
+  .sitter * {
+    transition: none !important;
   }
 }
 

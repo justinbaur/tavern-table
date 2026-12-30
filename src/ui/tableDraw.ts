@@ -18,6 +18,8 @@ const drop = <T>(list: T[], gone: (x: T) => boolean) => {
 export interface Prop {
   /** The part of the painting it may draw on. */
   readonly rect: Rect;
+  /** Big soft things needn't be drawn as sharp as the rest. */
+  readonly maxScale?: number;
   update(dt: number, t: number): void;
   draw(ctx: Ctx): void;
 }
@@ -63,7 +65,7 @@ export class Flame implements Prop {
   private smoking = 0;
   private sparks: Speck[] = [];
 
-  constructor(readonly spot: FlameSpot) {
+  constructor(readonly spot: Omit<FlameSpot, 'seat'>) {
     const w = spot.hw * 3 + 4;
     const up = spot.h * 2 + 6;
     this.rect = { x: spot.x - w, y: spot.y - up, w: w * 2, h: up + spot.below + FLAME_PAD + 1 };
@@ -222,6 +224,271 @@ export class Flame implements Prop {
     ctx.bezierCurveTo(tip - w * 0.08, by - h * 0.84, x - w * 0.45 + lean * 0.6, by - h * 0.66, x - w * 0.78 + lean * 0.3, by - h * 0.46);
     ctx.bezierCurveTo(x - w * 1.2 + lean * 0.1, by - h * 0.26, x - w * 0.85, by, x, by);
     ctx.closePath();
+  }
+}
+
+// ------------------------------------------------------------------ the brazier
+
+interface Tongue {
+  /** Where it stands in the coals, from the middle. */
+  x: number;
+  y: number;
+  /** How high and how wide it gets. */
+  h: number;
+  w: number;
+  /** Seconds from flaring up to burning out, and how far along it is (0…1). */
+  life: number;
+  k: number;
+  /** Which way the tip curls, changing with this phase. */
+  phase: number;
+}
+
+const TONGUES = 26;
+/** How far from the middle of the coals flames still stand. */
+const BED = 100;
+
+/**
+ * The fire in the brazier, in the style of the painted candles: tongues that
+ * leap up out of the coals one after the other and burn out, sparks, and a
+ * little smoke. All tongues share each layer of colour, so they melt into one fire.
+ */
+export class Blaze implements Prop {
+  readonly rect: Rect;
+  readonly maxScale = 2;
+  private tongues: Tongue[] = [];
+  private embers: { x: number; y: number; r: number; phase: number }[] = [];
+  private sparks: Speck[] = [];
+  private smoke: Speck[] = [];
+  private heat = 0;
+  private wind = 0;
+  private lean = 0;
+  private t = 0;
+
+  constructor(
+    private readonly x: number,
+    private readonly y: number,
+  ) {
+    this.rect = { x: x - 205, y: y - 350, w: 410, h: 490 };
+    for (let i = 0; i < TONGUES; i++) this.tongues.push(this.tongue(i, rand(0, 1)));
+    for (let i = 0; i < 26; i++) {
+      const [a, d] = [i * 2.4, Math.sqrt((i + 0.5) / 26) * 112];
+      this.embers.push({ x: Math.cos(a) * d, y: Math.sin(a) * d, r: rand(9, 20), phase: rand(0, TAU) });
+    }
+  }
+
+  private tongue(i: number, k = 0): Tongue {
+    // spread evenly over the bed, a little different each time
+    const a = i * 2.4 + rand(-0.3, 0.3);
+    const d = Math.sqrt((i + 0.5) / TONGUES) * BED;
+    const mid = 1 - d / BED;
+    return { x: Math.cos(a) * d, y: Math.sin(a) * d * 0.8 + 14, h: rand(66, 100) + mid * 92, w: rand(26, 36) + mid * 14, life: rand(0.8, 1.5), k, phase: rand(0, TAU) };
+  }
+
+  /** Blaze up, throwing sparks. */
+  stoke(strength: number) {
+    this.heat = Math.max(this.heat, strength);
+    for (let i = 0; i < strength * 22; i++) this.spark();
+  }
+
+  blow(strength: number, wind: number) {
+    this.wind = strength * wind;
+    this.stoke(strength * 0.3);
+  }
+
+  private spark() {
+    if (this.sparks.length > 60) return;
+    this.sparks.push({ x: rand(-70, 70), y: rand(-80, 20), vx: rand(-16, 16), vy: -rand(70, 150) * (1 + this.heat * 0.5), age: 0, life: rand(0.7, 1.7) });
+  }
+
+  update(dt: number, t: number) {
+    this.t = t;
+    this.heat = toward(this.heat, 0, 0.9, dt);
+    this.wind = toward(this.wind, 0, 1.4, dt);
+    const air = Math.sin(t * 0.7) * Math.sin(t * 0.23 + 2);
+    this.lean = toward(this.lean, air * 16 + this.wind * 60, 5, dt);
+    this.tongues.forEach((f, i) => {
+      f.k += dt / f.life;
+      if (f.k >= 1) this.tongues[i] = this.tongue(i);
+    });
+    if (Math.random() < dt * (3.2 + this.heat * 14)) this.spark();
+    for (const p of this.sparks) {
+      p.age += dt;
+      p.x += (p.vx + this.lean * 0.8 + Math.sin(p.age * 7 + p.life * 30) * 26) * dt;
+      p.y += p.vy * dt;
+      p.vy *= 1 - 0.35 * dt;
+    }
+    drop(this.sparks, (p) => p.age > p.life);
+    if (Math.random() < dt * 2.4) this.smoke.push({ x: rand(-30, 30), y: -rand(110, 140), vx: rand(-5, 5), vy: -rand(38, 52), age: 0, life: rand(2.2, 3.2) });
+    for (const p of this.smoke) {
+      p.age += dt;
+      p.x += (p.vx + this.lean * 0.7 + Math.sin(t * 1.3 + p.life * 9) * 9) * dt;
+      p.y += p.vy * dt;
+    }
+    drop(this.smoke, (p) => p.age > p.life);
+  }
+
+  draw(ctx: Ctx) {
+    ctx.save();
+    ctx.translate(this.x, this.y);
+    for (const p of this.smoke) {
+      const k = p.age / p.life;
+      const r = 20 + k * 34;
+      const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r);
+      g.addColorStop(0, `rgba(150,146,142,${0.13 * Math.sin(k * Math.PI)})`);
+      g.addColorStop(1, 'rgba(150,146,142,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(p.x - r, p.y - r, r * 2, r * 2);
+    }
+
+    // the coals breathe, each in its own time
+    ctx.globalCompositeOperation = 'lighter';
+    for (const e of this.embers) {
+      const a = 0.3 + 0.22 * Math.sin(this.t * 1.7 + e.phase) + this.heat * 0.2;
+      const g = ctx.createRadialGradient(e.x, e.y, 0, e.x, e.y, e.r);
+      g.addColorStop(0, `rgba(255,150,40,${a})`);
+      g.addColorStop(1, 'rgba(255,70,10,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(e.x - e.r, e.y - e.r, e.r * 2, e.r * 2);
+    }
+    const breath = 0.3 + Math.sin(this.t * 5.1) * 0.03 + Math.sin(this.t * 8.7) * 0.03 + this.heat * 0.15;
+    const halo = ctx.createRadialGradient(0, -30, 10, 0, -30, 190);
+    halo.addColorStop(0, `rgba(255,150,50,${breath})`);
+    halo.addColorStop(0.45, `rgba(255,120,35,${breath * 0.4})`);
+    halo.addColorStop(1, 'rgba(255,100,20,0)');
+    ctx.fillStyle = halo;
+    ctx.fillRect(-190, -220, 380, 380);
+    ctx.globalCompositeOperation = 'source-over';
+
+    // those at the back first
+    const lit = [...this.tongues].sort((a, b) => a.y - b.y);
+    this.layer(ctx, lit, 1, 1, ['rgba(214,74,16,0)', 'rgba(232,96,22,0.8)', 'rgba(222,78,18,0.72)']);
+    this.layer(ctx, lit, 0.76, 0.76, ['rgba(255,150,40,0)', 'rgba(255,164,48,0.92)', 'rgba(250,140,38,0.85)']);
+    this.layer(ctx, lit, 0.52, 0.52, ['rgba(255,214,110,0)', 'rgba(255,220,118,0.95)', 'rgba(255,200,86,0.9)']);
+    this.layer(ctx, lit.filter((f) => Math.hypot(f.x, f.y - 14) < BED * 0.75), 0.3, 0.3, ['rgba(255,250,214,0)', 'rgba(255,250,218,0.95)', 'rgba(255,244,190,0.85)']);
+
+    ctx.globalCompositeOperation = 'lighter';
+    for (const p of this.sparks) {
+      const k = p.age / p.life;
+      ctx.fillStyle = `rgba(255,${Math.round(200 - 110 * k)},70,${(1 - k * k) * Math.max(0, Math.min(1, (p.y + 345) / 70))})`;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 2.5 - k * 1.3, 0, TAU);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  /** Every tongue in one colour, at a share of its width and height. */
+  private layer(ctx: Ctx, tongues: Tongue[], wide: number, high: number, [foot, body, tip]: [string, string, string]) {
+    for (const f of tongues) {
+      // up fast, then thinner and thinner as it burns out
+      const grown = f.k < 0.35 ? Math.sin((f.k / 0.35) * (Math.PI / 2)) : 1 + (f.k - 0.35) * 0.35;
+      const thin = f.k < 0.5 ? 1 : 1 - (f.k - 0.5) * 1.7;
+      const h = f.h * grown * high * (1 + this.heat * 0.3);
+      const w = f.w * wide * Math.max(0.08, thin) * (1 + this.heat * 0.15);
+      const s = this.t * 4.6 + f.phase;
+      // drawn together over the middle, as fire is
+      const pull = -f.x * 0.35 * grown + this.lean;
+      const belly = pull * 0.35 + Math.sin(s) * w * 0.35;
+      const end = pull * high + Math.sin(s - 1.1) * w * 0.9;
+      const { x, y } = f;
+      ctx.beginPath();
+      ctx.moveTo(x - w * 0.55, y);
+      ctx.bezierCurveTo(x - w * 1.25, y - h * 0.24, x + belly - w * 0.95, y - h * 0.4, x + belly - w * 0.32, y - h * 0.62);
+      ctx.quadraticCurveTo(x + (belly + end) / 2 - w * 0.02, y - h * 0.8, x + end, y - h);
+      ctx.quadraticCurveTo(x + (belly + end) / 2 + w * 0.42, y - h * 0.76, x + belly + w * 0.5, y - h * 0.54);
+      ctx.bezierCurveTo(x + belly + w * 1.05, y - h * 0.34, x + w * 1.2, y - h * 0.2, x + w * 0.55, y);
+      ctx.quadraticCurveTo(x, y + w * 0.55, x - w * 0.55, y);
+      const g = ctx.createLinearGradient(0, y + w * 0.4, 0, y - h);
+      g.addColorStop(0, foot);
+      g.addColorStop(0.22, body);
+      g.addColorStop(0.7, tip);
+      g.addColorStop(1, tip);
+      ctx.globalAlpha = Math.min(1, f.k * 8, (1 - f.k) * 3.2);
+      ctx.fillStyle = g;
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+}
+
+/** The lantern on the bar, from above: a flame wandering behind the glass, under its iron cage. */
+export class Lantern implements Prop {
+  readonly rect: Rect;
+  private bright = 1;
+  private gust = 0;
+  private t = 0;
+
+  constructor(
+    private readonly x: number,
+    private readonly y: number,
+    /** Of the glass. */
+    private readonly r: number,
+  ) {
+    this.rect = { x: x - r - 2, y: y - r - 2, w: r * 2 + 4, h: r * 2 + 4 };
+  }
+
+  get light() {
+    return this.bright;
+  }
+
+  blow(strength: number) {
+    this.gust = Math.max(this.gust, strength);
+  }
+
+  update(dt: number, t: number) {
+    this.t = t;
+    this.gust = toward(this.gust, 0, 2, dt);
+    const flicker = 0.9 + Math.sin(t * 2.3) * 0.05 + Math.sin(t * 6.1 + 1) * 0.04 + Math.sin(t * 12.7) * 0.025;
+    this.bright = toward(this.bright, flicker - this.gust * (0.3 + 0.2 * Math.sin(t * 21)), 16, dt);
+  }
+
+  draw(ctx: Ctx) {
+    const { r, t, bright } = this;
+    ctx.save();
+    ctx.translate(this.x, this.y);
+    const [fx, fy] = [Math.sin(t * 1.4) * r * 0.1 + Math.sin(t * 3.7) * r * 0.05, Math.cos(t * 1.1) * r * 0.08];
+    const g = ctx.createRadialGradient(fx, fy, 0, 0, 0, r);
+    g.addColorStop(0, `rgba(255,252,232,${bright})`);
+    g.addColorStop(0.26, `rgba(255,236,166,${bright})`);
+    g.addColorStop(0.6, `rgba(250,186,84,${0.92 * bright})`);
+    g.addColorStop(1, `rgba(176,98,34,${0.85 * bright})`);
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, TAU);
+    ctx.fill();
+    // light caught in the glass
+    ctx.strokeStyle = 'rgba(255,250,226,0.5)';
+    ctx.lineWidth = r * 0.06;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.82, Math.PI * 1.08, Math.PI * 1.42);
+    ctx.stroke();
+    // the cage, and the cap with its ring
+    for (const [width, colour] of [[r * 0.24, '#1d120b'], [r * 0.13, '#5a5450']] as const) {
+      ctx.strokeStyle = colour;
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      for (let i = 0; i < 4; i++) {
+        const a = Math.PI / 4 + (i * Math.PI) / 2;
+        ctx.moveTo(Math.cos(a) * r * 0.2, Math.sin(a) * r * 0.2);
+        ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+      }
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#1d120b';
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.31, 0, TAU);
+    ctx.fill();
+    ctx.fillStyle = '#6d6a68';
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.25, 0, TAU);
+    ctx.fill();
+    ctx.strokeStyle = '#c9a25a';
+    ctx.lineWidth = r * 0.07;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.13, 0, TAU);
+    ctx.stroke();
+    ctx.restore();
   }
 }
 

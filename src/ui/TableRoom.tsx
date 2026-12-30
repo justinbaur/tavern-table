@@ -1,29 +1,32 @@
 // The tavern around the painted table: floor, rug, furniture, a chair per seat
-// in its player's colour, a bar, and the people in it. Shown with the painting's
+// in its player's colour with the player in it (TableSeats.tsx), a bar, and the people. Shown with the painting's
 // animations (`tableMotion`). roomCrowd.ts decides who does what; this draws it.
 // Everyone sees their own crowd; nothing is synced. Walks are plain transform
 // animations that the browser plays by itself.
 
-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type CSSProperties, type RefObject } from 'react';
 import { create } from 'zustand';
-import { TAVERN_BG, areaRects, type Rect } from '../game/geometry';
-import { isOut } from '../game/status';
+import type { Rect } from '../game/geometry';
 import { useStore } from '../store';
-import { BAR_MARGIN, CHAIR_ART_HALF, Chair, Counter, FLOOR_TILE, Furniture, LooseMug, PERSON_ART_HALF, Person, RoomDefs, Rug, Shelf, floorImage } from './roomArt';
+import { BAR_MARGIN, CHAIR_ART_HALF, Chair, Counter, FLOOR_TILE, Furniture, LooseMug, PERSON_ART_HALF, RoomDefs, Rug, Shelf, floorImage, useBitmap } from './roomArt';
+import { PetArt } from './petArt';
+import { Person } from './roomPeople';
 import { Crowd, SPEED, type Slide, type Someone } from './roomCrowd';
-import { BAR, CHAIR_SCALE, FADE, FLOOR_PAST, FURNITURE, LIGHTS, PERSON_SCALE, SHELF, TABLE, chairAt } from './roomRoutes';
+import { PET_SIZE, PET_SPEED, SPOTS, type Pet } from './roomPets';
+import { BAR, CHAIR_SCALE, FADE, FURNITURE, LIGHTS, PERSON_SCALE, PLACES, ROOM, SHELF, TABLE, UNIT, chairAt, doorsUsed, seatOf, type Journey } from './roomRoutes';
+import { Doors, Walls, swing } from './roomWalls';
+import { startRoomFires } from './roomFires';
 import { REDUCED, passBy, subscribeReduced } from './TableLife';
+import { TableSeats, seatsReact, useStirring } from './TableSeats';
 import { tableEvents } from './tableEvents';
-import type { Pt } from './tableProps';
 
-const UNIT = TAVERN_BG.w / 1344;
 /** How often the crowd is moved on. Movement itself is the browser's; this only starts and ends it. */
 const TICK_MS = 200;
 /** The barmaid does her round every few turns, thirsty guests or not. */
 const ROUND_TURNS = 3;
 
-const useRoom = create<{ people: Someone[]; bartender: Someone | null; slides: Slide[] }>(() => ({ people: [], bartender: null, slides: [] }));
-const show = ({ people, bartender, slides }: Crowd) => useRoom.setState({ people, bartender, slides });
+const useRoom = create<{ people: Someone[]; bartender: Someone | null; slides: Slide[]; pets: Pet[] }>(() => ({ people: [], bartender: null, slides: [], pets: [] }));
+const show = ({ people, bartender, slides, pets }: Crowd) => useRoom.setState({ people, bartender, slides, pets: pets.all });
 
 /** What's on screen, in the painting's pixels. */
 function inView(viewport: HTMLElement): Rect {
@@ -32,30 +35,41 @@ function inView(viewport: HTMLElement): Rect {
   return { x: -x / k, y: -y / k, w: viewport.clientWidth / k, h: viewport.clientHeight / k };
 }
 
+const overlap = (a: Rect, b: Rect) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
 const box = (x: number, y: number, w: number, h: number): CSSProperties => ({ left: x * UNIT, top: y * UNIT, width: w * UNIT, height: h * UNIT });
 const at = (s: { x: number; y: number; turn: number }) => `translate(${s.x * UNIT}px, ${s.y * UNIT}px) rotate(${s.turn}deg)`;
 
-const PLACES: Pt[] = [[0, 0], [1, 0], [0, 1], [1, 1]];
-
 export function TableRoom({ viewport }: { viewport: RefObject<HTMLDivElement | null> }) {
   const reduced = useSyncExternalStore(subscribeReduced, () => matchMedia(REDUCED).matches);
-  const { people, bartender, slides } = useRoom();
+  const { people, bartender, slides, pets } = useRoom();
   const root = useRef<HTMLDivElement>(null);
+  const fires = useRef<HTMLDivElement>(null);
+  const tableShows = useCallback(() => !!viewport.current && overlap(inView(viewport.current), TABLE), [viewport]);
+  useStirring(!reduced, tableShows);
 
   useEffect(() => {
+    const burning = startRoomFires(fires.current!, () => ({ w: viewport.current?.clientWidth ?? 0, h: viewport.current?.clientHeight ?? 0 }), reduced);
     const crowd = new Crowd(Date.now());
     show(crowd);
-    if (reduced) return; // the regulars just sit there
+    if (reduced) return burning.stop; // the regulars just sit there
+    let doors: ReturnType<typeof setTimeout>[] = [];
     const timer = setInterval(() => {
       if (document.hidden || !viewport.current) return;
       const setOff = crowd.tick(Date.now(), inView(viewport.current));
       if (!setOff) return;
       show(crowd);
-      for (const p of setOff) if (p.look !== 'cat') passBy(p.steps, p.ms, p.look === 'barmaid');
+      for (const p of setOff) {
+        doors = [...doors.slice(-12), ...doorsUsed(p, SPEED[p.look]).map(({ door, at }) => swing(root.current, door, at))];
+        passBy(p.steps, p.ms, p.look === 'barmaid');
+        burning.passBy(p.steps, p.ms);
+      }
     }, TICK_MS);
     const unsubscribe = useStore.subscribe((s, prev) => {
       if (s.game === prev.game) return;
       for (const e of tableEvents(prev.game, s.game)) {
+        burning.react(e);
+        seatsReact(e);
         if (e.kind === 'turn' && s.game!.turn.number % ROUND_TURNS === 0) crowd.callRound();
         if (e.kind === 'win' || (e.kind === 'cast' && e.commander)) crowd.toast(Date.now());
         if (e.kind === 'flip') root.current?.querySelectorAll('.chair-body').forEach(topple);
@@ -63,16 +77,24 @@ export function TableRoom({ viewport }: { viewport: RefObject<HTMLDivElement | n
     });
     return () => {
       clearInterval(timer);
+      doors.forEach(clearTimeout);
       unsubscribe();
+      burning.stop();
     };
   }, [reduced, viewport]);
 
   return (
     <div className="tavern-room" ref={root} aria-hidden>
       <Scenery />
+      <div className="table-life" ref={fires} />
       <div className="room-layer">
         <Chairs />
       </div>
+      <TableSeats where="room" />
+      <Doors />
+      {pets.map((p) => (
+        <PetView key={p.kind} p={p} />
+      ))}
       {bartender && <PersonView p={bartender} />}
       {people.map((p) => (
         <PersonView key={p.id} p={p} />
@@ -101,17 +123,11 @@ function topple(el: Element) {
   );
 }
 
-function useBitmap(make: () => Promise<string>): string | null {
-  const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    let here = true;
-    make().then((u) => here && setUrl(u), () => {});
-    return () => void (here = false);
-  }, [make]);
-  return url;
-}
-
-const DARK = 'radial-gradient(ellipse 50% 50%, rgba(255, 176, 92, 0.16), rgba(18, 10, 6, 0.25) 55%, rgba(18, 10, 6, 0.8) 80%, #120a06)';
+/** Lit from the middle, darker along the walls. */
+const DARK = [
+  ...['bottom', 'top', 'right', 'left'].map((to) => `linear-gradient(to ${to}, rgba(14, 7, 4, 0.6), transparent ${to === 'bottom' || to === 'top' ? 11 : 6}%)`),
+  'radial-gradient(ellipse 72% 78%, rgba(255, 176, 92, 0.16), rgba(18, 10, 6, 0.2) 52%, rgba(18, 10, 6, 0.55))',
+];
 
 /** How far the rug reaches past the table, and how much bigger its pattern is than drawn. */
 const RUG = { x: 330, y: 330, scale: 1.6 } as const;
@@ -127,9 +143,10 @@ function Scenery() {
         <div className="room-layer">
           <div
             style={{
-              ...box(-FLOOR_PAST, -FLOOR_PAST, TABLE.w + FLOOR_PAST * 2, TABLE.h + FLOOR_PAST * 2),
-              backgroundImage: boards ? `${DARK}, ${boards}` : DARK,
-              backgroundSize: `100% 100%, ${FLOOR_TILE.w * FLOOR_SCALE * UNIT}px ${FLOOR_TILE.h * FLOOR_SCALE * UNIT}px`,
+              ...box(ROOM.x, ROOM.y, ROOM.w, ROOM.h),
+              backgroundColor: '#33221a',
+              backgroundImage: [...DARK, ...(boards ? [boards] : [])].join(', '),
+              backgroundSize: [...DARK.map(() => '100% 100%'), `${FLOOR_TILE.w * FLOOR_SCALE * UNIT}px ${FLOOR_TILE.h * FLOOR_SCALE * UNIT}px`].slice(0, boards ? undefined : DARK.length).join(', '),
             }}
           />
           <div style={box(-RUG.x - 26 * RUG.scale, -RUG.y, TABLE.w + (RUG.x + 26 * RUG.scale) * 2, TABLE.h + RUG.y * 2)}>
@@ -138,6 +155,7 @@ function Scenery() {
         </div>
         <LightPools />
         <div className="room-layer">
+          <Walls />
           {FURNITURE.map(({ kind, x, y, r, turn }) => (
             <div key={`${kind}${x},${y}`} style={{ ...box(x - r * 1.3, y - r * 1.3, r * 2.6, r * 2.6), transform: `rotate(${turn}deg)` }}>
               <Furniture kind={kind} />
@@ -162,11 +180,11 @@ function Chairs() {
   const acrossTable = useStore((s) => s.acrossTable);
   if (!game) return null;
   const half = CHAIR_ART_HALF * CHAIR_SCALE;
-  const rects = Object.entries(areaRects(game.order, me, acrossTable, 'tavern'));
+  const who = seatOf(game.order, me, acrossTable);
   return PLACES.map((seat) => {
-    const id = rects.find(([, r]) => +(r.x > TAVERN_BG.w / 2) === seat[0] && +(r.y > TAVERN_BG.h / 2) === seat[1])?.[0];
+    const id = who(seat);
     const player = id ? game.players[id] : undefined;
-    const spot = chairAt(seat, !player ? 'empty' : game.phase === 'playing' && isOut(player) ? 'fallen' : 'taken');
+    const spot = chairAt(seat, player ? 'taken' : 'empty');
     return (
       <div key={seat.join()} className="room-chair" style={{ ...box(-half, -half, half * 2, half * 2), transform: at(spot) }}>
         <div className="chair-body">
@@ -177,28 +195,50 @@ function Chairs() {
   });
 }
 
+/** Plays a journey on an element. Gives back how to stop. */
+function play(el: HTMLElement, { steps, ms, stops }: Journey): () => void {
+  const going = el.animate(steps.map((s) => ({ transform: at(s), offset: s.at })), { duration: Math.max(1, ms), fill: 'both' });
+  // feet only move while they're going somewhere
+  const stand = (yes: boolean) => el.classList.toggle('still', yes);
+  stand(!ms || stops[0]?.[0] === 0);
+  const timers = [...stops.flatMap(([from, to]) => [[from, true], [to, false]] as const), [ms, true] as const].map(([when, yes]) => setTimeout(stand, when, yes));
+  return () => {
+    going.cancel();
+    timers.forEach(clearTimeout);
+  };
+}
+
 const PersonView = memo(function PersonView({ p }: { p: Someone }) {
   const ref = useRef<HTMLDivElement>(null);
-  const { steps, ms, stops, fadeIn, fadeOut, look } = p;
+  const { steps, ms, stops, done, fadeIn, fadeOut, look } = p;
   useEffect(() => {
     const el = ref.current!;
-    const going = el.animate(steps.map((s) => ({ transform: at(s), offset: s.at })), { duration: Math.max(1, ms), fill: 'both' });
+    const stop = play(el, { steps, ms, stops, done });
     // out of the dark, and back into it
     const f = Math.min(0.4, ((FADE / SPEED[look]) * 1000) / Math.max(1, ms));
     const fade = el.animate([{ opacity: fadeIn ? 0 : 1 }, { opacity: 1, offset: f }, { opacity: 1, offset: 1 - f }, { opacity: fadeOut ? 0 : 1 }], { duration: Math.max(1, ms), fill: 'both' });
-    // feet only move while they're going somewhere
-    const stand = (yes: boolean) => el.classList.toggle('still', yes);
-    stand(!ms || stops[0]?.[0] === 0);
-    const timers = [...stops.flatMap(([from, to]) => [[from, true], [to, false]] as const), [ms, true] as const].map(([when, yes]) => setTimeout(stand, when, yes));
     return () => {
-      [going, fade].forEach((a) => a.cancel());
-      timers.forEach(clearTimeout);
+      stop();
+      fade.cancel();
     };
-  }, [steps, ms, stops, fadeIn, fadeOut, look]);
+  }, [steps, ms, stops, done, fadeIn, fadeOut, look]);
   const half = PERSON_ART_HALF * PERSON_SCALE * UNIT;
   return (
-    <div className="walker" ref={ref} style={{ width: half * 2, height: half * 2, marginLeft: -half, marginTop: -half, ['--stride' as string]: `${((look === 'cat' ? 100 : 133) * PERSON_SCALE) / SPEED[look]}s` }}>
-      <Person look={look} sitting={p.sitting} mug={p.mug} sips={p.sips} carrying={p.carrying} />
+    <div className="walker" ref={ref} style={{ width: half * 2, height: half * 2, marginLeft: -half, marginTop: -half, ['--stride' as string]: `${(133 * PERSON_SCALE) / SPEED[look]}s` }}>
+      <Person look={look} outfit={p.outfit} sitting={p.sitting} mug={p.mug} sips={p.sips} carrying={p.carrying} />
+    </div>
+  );
+});
+
+const PetView = memo(function PetView({ p }: { p: Pet }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const { steps, ms, stops, done, kind } = p;
+  useEffect(() => play(ref.current!, { steps, ms, stops, done }), [steps, ms, stops, done]);
+  const size = PERSON_SCALE * PET_SIZE[kind];
+  const half = PERSON_ART_HALF * size * UNIT;
+  return (
+    <div className="walker is-pet" ref={ref} style={{ width: half * 2, height: half * 2, marginLeft: -half, marginTop: -half, ['--stride' as string]: `${(100 * size) / PET_SPEED[kind]}s` }}>
+      <PetArt kind={kind} pose={p.resting ? SPOTS[p.spot].pose : null} cheers={p.cheers} />
     </div>
   );
 });
@@ -208,7 +248,7 @@ function SlideView({ s }: { s: Slide }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const [from, to] = [s.from, s.to].map(([x, y]) => `translate(${x * UNIT}px, ${y * UNIT}px)`);
-    const a = ref.current!.animate([{ transform: `${from} rotate(-40deg)` }, { transform: `${to} rotate(20deg)` }], { duration: s.ms, easing: 'cubic-bezier(0.2, 0.7, 0.3, 1)', fill: 'both' });
+    const a = ref.current!.animate([{ transform: `${from} rotate(${s.turn - 60}deg)` }, { transform: `${to} rotate(${s.turn}deg)` }], { duration: s.ms, easing: 'cubic-bezier(0.2, 0.7, 0.3, 1)', fill: 'both' });
     return () => a.cancel();
   }, [s]);
   const half = 34 * PERSON_SCALE * UNIT;
