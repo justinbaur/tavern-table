@@ -2,12 +2,17 @@
 // people walk. Pure, so it can be tested. Like tableProps.ts, everything is in
 // the painting's original pixels, with the table itself at 0,0 – 1344,756.
 
-import type { Rect, TableTheme } from '../game/geometry';
+import { TAVERN_BG, areaRects, type Rect, type TableTheme } from '../game/geometry';
+import type { PlayerId } from '../game/types';
 import type { Pt } from './tableProps';
 
+/** One of the painting's pixels, in the table's own units. */
+export const UNIT = TAVERN_BG.w / 1344;
 export const TABLE: Rect = { x: 0, y: 0, w: 1344, h: 756 };
-/** How far the floor goes on past the table before it's lost in the dark. */
-export const FLOOR_PAST = 1900;
+/** The floor, up to the inside of the walls. */
+export const ROOM: Rect = { x: -1290, y: -760, w: 4300, h: 2276 };
+/** How thick the walls are. */
+export const WALL = 110;
 
 /**
  * Sizes follow the mugs painted on the table, about 60 px (10 cm) across, so
@@ -29,9 +34,8 @@ const SEAT_X = [367.5, 975.5] as const;
 export const CHAIR_HALF = 100 * CHAIR_SCALE;
 export const CHAIR_BACK = 124 * CHAIR_SCALE;
 
-export type ChairState = 'taken' | 'empty' | 'fallen';
-/** How far the chair's middle is from the table's edge. */
-const PULLED: Record<ChairState, number> = { taken: 62, empty: -10, fallen: 95 };
+/** How far the chair's middle is from the table's edge: with someone in it, and pushed in. */
+const PULLED = { taken: 62, empty: -10 } as const;
 
 export interface ChairSpot {
   x: number;
@@ -40,11 +44,49 @@ export interface ChairSpot {
   turn: number;
 }
 
-/** The chair at a seat (column, row): pulled up, pushed in, or knocked over. */
-export function chairAt([col, row]: Pt, state: ChairState): ChairSpot {
+/** The four seats, as column and row. */
+export const PLACES: readonly Pt[] = [[0, 0], [1, 0], [0, 1], [1, 1]];
+
+/** Which player sits where, on this player's screen. */
+export function seatOf(order: PlayerId[], me: PlayerId | null, acrossTable: boolean): (seat: Pt) => PlayerId | undefined {
+  const rects = Object.entries(areaRects(order, me, acrossTable, 'tavern'));
+  return ([col, row]) => rects.find(([, r]) => +(r.x > TAVERN_BG.w / 2) === col && +(r.y > TAVERN_BG.h / 2) === row)?.[0];
+}
+
+/** The chair at a seat: pulled up, or pushed in. */
+export function chairAt([col, row]: Pt, state: keyof typeof PULLED): ChairSpot {
   const out = PULLED[state];
-  const askew = state === 'fallen' ? 118 : state === 'taken' ? (col ? -4 : 5) : 0;
+  const askew = state === 'taken' ? (col ? -4 : 5) : 0;
   return { x: SEAT_X[col], y: row ? TABLE.h + out : -out, turn: (row ? 0 : 180) + askew };
+}
+
+/** From the table's edge to the middle of whoever sits at it: their hands just reach the wood in front of the mat. */
+const SITS = 78;
+/** Where the player at a seat sits, straight up to the table. */
+export const sitterAt = ([col, row]: Pt): ChairSpot => ({ x: SEAT_X[col], y: row ? TABLE.h + SITS : -SITS, turn: row ? 0 : 180 });
+
+/** Who that is: an adventurer for a person, a construct for an AI player. Drawn in seatArt.tsx. */
+export type Sitter = 'knight' | 'ranger' | 'mage' | 'noble' | 'brass' | 'stone' | 'wood';
+export const ADVENTURERS = ['knight', 'ranger', 'mage', 'noble'] as const satisfies readonly Sitter[];
+export const CONSTRUCTS = ['brass', 'stone', 'wood'] as const satisfies readonly Sitter[];
+
+/** Everyone at the table looks different, and the same on every screen: it goes by the seating order. */
+export function sitterOf(order: readonly string[], id: string, isBot: (id: string) => boolean): Sitter {
+  const bot = isBot(id);
+  const n = order.filter((x) => isBot(x) === bot).indexOf(id);
+  const kinds: readonly Sitter[] = bot ? CONSTRUCTS : ADVENTURERS;
+  return kinds[Math.max(0, n) % kinds.length];
+}
+
+/** How far someone turns their head at most, in degrees. */
+const NECK = 55;
+/** How far the player at one seat turns their head to look at another. */
+export function gaze(from: Pt, to: Pt): number {
+  const [a, b] = [sitterAt(from), sitterAt(to)];
+  if (a.x === b.x && a.y === b.y) return 0;
+  const turn = (Math.atan2(b.x - a.x, a.y - b.y) * 180) / Math.PI - a.turn;
+  const short = ((((turn + 180) % 360) + 360) % 360) - 180;
+  return Math.max(-NECK, Math.min(NECK, short));
 }
 
 /** The bar, along the left of the room: the counter, and the shelf of kegs and bottles behind it. */
@@ -77,46 +119,94 @@ export type Prop = 'brazier' | 'barrel' | 'crate' | 'sideTable' | 'stool' | 'lan
 /** Half the width of the widest person. */
 export const PERSON_HALF = 104 * PERSON_SCALE;
 /** Walkways: past the backs of the chairs, and close by the table's short sides. */
-const LANE = { top: -426, bottom: TABLE.h + 426, left: -182, right: TABLE.w + 182 } as const;
-const FAR = 1600;
+export const LANE = { top: -426, bottom: TABLE.h + 426, left: -182, right: TABLE.w + 182 } as const;
+/** The barmaid's tray, as drawn: how far she holds it in front of her, and half its width. */
+export const TRAY = { ahead: 112, r: 57 } as const;
+/** Where she stands at the end of the bar: her tray comes right up to the counter, not over it. */
+const AT_BAR = BAR.y - 16 - (TRAY.ahead + TRAY.r) * PERSON_SCALE;
 
-const barSeat = (y: number): Seat => ({ at: 'bar', x: -500, y, face: -90, ways: [-FAR, TABLE.h + FAR].map((from) => [[LANE.left, from], [LANE.left, y], [-500, y]]) });
-const tableSeats = ([x, y]: Pt, lane: number): Seat[] => [
-  { at: 'table', x: x - TUCKED, y, face: 90, ways: [-FAR, TABLE.h + FAR].map((from) => [[LANE.right, from], [LANE.right, y], [x - TUCKED, y]]) },
-  { at: 'table', x: x + TUCKED, y, face: -90, ways: [[[TABLE.w + FAR + 200, lane], [x + TUCKED, lane], [x + TUCKED, y]]] },
-];
-export const SEATS: Seat[] = [...[-60, 285, 630].map(barSeat), ...tableSeats(TABLES_AT[0], LANE.top), ...tableSeats(TABLES_AT[1], LANE.bottom)];
+/** The street, the yard, the stairs up to the rooms, and the kitchen. */
+export type DoorName = 'front' | 'back' | 'rooms' | 'kitchen';
+export interface Door {
+  /** The middle of the doorway, on the inside of the wall. */
+  x: number;
+  y: number;
+  /** Which way out is, in degrees clockwise from up the screen. */
+  out: 0 | 90 | 180 | -90;
+  /** Half as wide as the doorway. */
+  half: number;
+}
+const MIDDLE = TABLE.w / 2;
+export const DOORS: Record<DoorName, Door> = {
+  front: { x: MIDDLE, y: ROOM.y, out: 0, half: 200 },
+  back: { x: MIDDLE, y: ROOM.y + ROOM.h, out: 180, half: 200 },
+  rooms: { x: ROOM.x + ROOM.w, y: LANE.top, out: 90, half: 195 },
+  kitchen: { x: ROOM.x, y: AT_BAR, out: -90, half: 190 },
+};
+/** How far outside people start out and end up, out of sight. */
+export const OUTSIDE = 420;
+const outside = (name: DoorName): Pt => {
+  const { x, y, out } = DOORS[name];
+  const a = (out * Math.PI) / 180;
+  return [Math.round(x + Math.sin(a) * OUTSIDE), Math.round(y - Math.cos(a) * OUTSIDE)];
+};
+const FRONT: Pt[] = [outside('front'), [MIDDLE, LANE.top]];
+const BACK: Pt[] = [outside('back'), [MIDDLE, LANE.bottom]];
+const ROOMS = outside('rooms');
+
+/** The doors someone goes through on a journey, and how many ms in they're in the doorway. */
+export function doorsUsed({ steps, ms }: { steps: readonly Step[]; ms: number }, speed: number): { door: DoorName; at: number }[] {
+  const through = (OUTSIDE / speed) * 1000;
+  return (Object.keys(DOORS) as DoorName[]).flatMap((door) => {
+    const [x, y] = outside(door);
+    const here = (s: Step) => Math.hypot(s.x - x, s.y - y) < 5;
+    return [...(here(steps[0]) ? [{ door, at: through }] : []), ...(here(steps[steps.length - 1]) ? [{ door, at: ms - through }] : [])];
+  });
+}
+
+const barSeat = (y: number): Seat => ({ at: 'bar', x: -500, y, face: -90, ways: [[FRONT, LANE.top], [BACK, LANE.bottom]].map(([door, lane]) => [...(door as Pt[]), [LANE.left, lane as number], [LANE.left, y], [-500, y]]) });
+const tableSeats = ([x, y]: Pt, door: Pt[]): Seat[] => {
+  const lane = door[1][1];
+  const rooms: Pt[][] = lane === LANE.top ? [[ROOMS]] : [];
+  return [
+    { at: 'table', x: x - TUCKED, y, face: 90, ways: [door, ...rooms].map((from) => [...from, [LANE.right, lane], [LANE.right, y], [x - TUCKED, y]]) },
+    { at: 'table', x: x + TUCKED, y, face: -90, ways: [door, ...rooms].map((from) => [...from, [x + TUCKED, lane], [x + TUCKED, y]]) },
+  ];
+};
+export const SEATS: Seat[] = [...[-60, 285, 630].map(barSeat), ...tableSeats(TABLES_AT[0], FRONT), ...tableSeats(TABLES_AT[1], BACK)];
 
 /** In the order they're drawn: stools go under the tables. */
 export const FURNITURE: { kind: Prop; x: number; y: number; r: number; turn: number }[] = [
   ...SEATS.map((s, i) => ({ kind: 'stool' as const, x: s.x, y: s.y, r: 108, turn: i * 37 })),
   ...TABLES_AT.map(([x, y], i) => ({ kind: 'sideTable' as const, x, y, r: TABLE_R, turn: i * 180 })),
   { kind: 'brazier', x: 2570, y: 390, r: 176, turn: 0 },
-  { kind: 'barrel', x: 2800, y: -70, r: 160, turn: 12 },
+  { kind: 'barrel', x: 2835, y: 1340, r: 160, turn: 12 },
   { kind: 'crate', x: 2790, y: 850, r: 160, turn: -9 },
-  { kind: 'barrel', x: -1195, y: 845, r: 160, turn: 70 },
+  { kind: 'barrel', x: -1122, y: 850, r: 160, turn: 70 },
 ];
+/** The candles on the side tables: which cut-out (PILLARS in tableProps.ts), and the top of the wick. */
+export const ROOM_CANDLES = TABLES_AT.map(([x, y], pillar) => ({ pillar, x, y: y - 16 }));
 /** Stands on the counter, between two guests and clear of the bartender's cloth. */
 export const BAR_LANTERN = { x: -682, y: 455, r: 62 } as const;
 
 /**
- * The barmaid's round: tray filled at the end of the bar, then along the top and
- * down to a spot between the side tables, where she can reach both, and away.
+ * The barmaid's round: out of the kitchen, tray filled at the end of the bar, then along the top and
+ * down to a spot between the side tables, where she can reach both, and back to the kitchen.
+ * She backs out to where `away` starts first, so she doesn't turn with her tray over a table or a guest.
  */
 export const ROUND = {
-  toBar: [[-FAR, LANE.top], [BAR.x + BAR.w / 2, LANE.top]],
-  toTables: [[BAR.x + BAR.w / 2, LANE.top], [LANE.right, LANE.top], [LANE.right, 390], [1890, 390]],
-  away: [[1890, 390], [LANE.right, 390], [LANE.right, TABLE.h + FAR]],
+  toBar: [outside('kitchen'), [BAR.x + BAR.w / 2, AT_BAR]],
+  toTables: [[BAR.x + BAR.w / 2, AT_BAR], [LANE.right, AT_BAR], [LANE.right, 390], [1890, 390]],
+  away: [[LANE.right, 390], [LANE.right, AT_BAR], outside('kitchen')],
 } satisfies Record<string, Pt[]>;
 
-export type RouteName = 'top' | 'bottom' | 'left' | 'right' | 'topLeft' | 'topRight';
+/** For those only passing through: from one door to another. */
+export type RouteName = 'left' | 'right' | 'rooms' | 'roomsBack';
 export const ROUTES: Record<RouteName, Pt[]> = {
-  top: [[-FAR, LANE.top], [TABLE.w + FAR, LANE.top]],
-  bottom: [[-FAR, LANE.bottom], [TABLE.w + FAR, LANE.bottom]],
-  left: [[LANE.left, -FAR], [LANE.left, TABLE.h + FAR]],
-  right: [[LANE.right, -FAR], [LANE.right, TABLE.h + FAR]],
-  topLeft: [[TABLE.w + FAR, LANE.top], [LANE.left, LANE.top], [LANE.left, TABLE.h + FAR]],
-  topRight: [[-FAR, LANE.top], [LANE.right, LANE.top], [LANE.right, TABLE.h + FAR]],
+  left: [...FRONT, [LANE.left, LANE.top], [LANE.left, LANE.bottom], ...[...BACK].reverse()],
+  right: [...FRONT, [LANE.right, LANE.top], [LANE.right, LANE.bottom], ...[...BACK].reverse()],
+  rooms: [...FRONT, ROOMS],
+  roomsBack: [...BACK, [LANE.right, LANE.bottom], [LANE.right, LANE.top], ROOMS],
 };
 
 export interface Step {
@@ -134,11 +224,13 @@ export function walk(points: readonly Pt[]): Step[] {
   const path: Pt[] = [points[0]];
   for (let i = 1; i < points.length - 1; i++) {
     const [a, c, b] = [points[i - 1], points[i], points[i + 1]];
-    const near = (p: Pt): Pt => {
+    // half of a short side at most, if there's another corner at the end of it
+    const near = (p: Pt, end: boolean): Pt => {
       const d = Math.hypot(p[0] - c[0], p[1] - c[1]);
-      return [c[0] + ((p[0] - c[0]) / d) * CORNER, c[1] + ((p[1] - c[1]) / d) * CORNER];
+      const r = Math.min(CORNER, end ? d : d / 2);
+      return [c[0] + ((p[0] - c[0]) / d) * r, c[1] + ((p[1] - c[1]) / d) * r];
     };
-    const [p, q] = [near(a), near(b)];
+    const [p, q] = [near(a, i === 1), near(b, i === points.length - 2)];
     for (let k = 0; k <= 8; k++) {
       const t = k / 8;
       const mix = (n: 0 | 1) => (1 - t) ** 2 * p[n] + 2 * t * (1 - t) * c[n] + t * t * q[n];
@@ -163,7 +255,7 @@ export function walk(points: readonly Pt[]): Step[] {
 /** The nearest way of writing `turn` to `from`, so nobody spins the long way round. */
 const nearest = (turn: number, from: number) => from + ((((turn - from) % 360) + 540) % 360) - 180;
 
-export type Leg = { go: readonly Pt[] } | { face: number; hold: number };
+export type Leg = { go: readonly Pt[] } | { face: number; hold: number } | { back: Pt };
 export interface Journey {
   steps: Step[];
   ms: number;
@@ -174,6 +266,8 @@ export interface Journey {
 }
 /** How long it takes to turn right round on the spot. */
 const ABOUT_MS = 900;
+/** How much slower they step backwards. */
+const BACKWARDS = 1.8;
 
 /** Walks and waits one after the other, turning on the spot in between, timed at `speed` pixels a second. */
 export function journey(legs: readonly Leg[], speed: number, from?: { x: number; y: number; turn: number }): Journey {
@@ -206,6 +300,10 @@ export function journey(legs: readonly Leg[], speed: number, from?: { x: number;
         for (const s of steps.slice(out.length ? 1 : 0)) out.push({ x: s.x, y: s.y, turn: s.turn + shift, ms: ms + s.at * time });
         ms += time;
       }
+    } else if ('back' in leg) {
+      const last = out[out.length - 1];
+      ms += (Math.hypot(leg.back[0] - last.x, leg.back[1] - last.y) / speed) * 1000 * BACKWARDS;
+      out.push({ x: leg.back[0], y: leg.back[1], turn: last.turn, ms });
     } else {
       face(leg.face);
       still(leg.hold, out[out.length - 1].turn);
@@ -216,6 +314,9 @@ export function journey(legs: readonly Leg[], speed: number, from?: { x: number;
   if (ms) steps[steps.length - 1].at = 1;
   return { steps, ms, stops, done };
 }
+
+/** The barmaid's whole round, waiting that long at the bar. */
+export const roundLegs = (wait: number): Leg[] => [{ go: ROUND.toBar }, { face: 180, hold: wait }, { go: ROUND.toTables }, { face: 90, hold: 2600 }, { back: ROUND.away[0] }, { go: ROUND.away }];
 
 /** Where they are, `t` from 0 to 1 along. */
 export function placeAt(steps: readonly Step[], t: number): Step {
@@ -255,6 +356,17 @@ export function routeInView(points: readonly Pt[], r: Rect): boolean {
 /** The same walk in small even steps. */
 export const evenly = (steps: readonly Step[], n = 28): Step[] => Array.from({ length: n + 1 }, (_, k) => placeAt(steps, k / n));
 
+/** Where a walk comes closest to a point, and how close. */
+export function nearestStep(steps: readonly Step[], x: number, y: number): { d: number; s: Step } {
+  return evenly(steps, 48).reduce(
+    (best, s) => {
+      const d = Math.hypot(s.x - x, s.y - y);
+      return d < best.d ? { d, s } : best;
+    },
+    { d: Infinity, s: steps[0] },
+  );
+}
+
 // ------------------------------------------------------------------ light
 
 /** What lights the floor. */
@@ -263,5 +375,5 @@ export const LIGHTS: readonly { x: number; y: number; kind: 'fire' | 'lantern' }
   { x: BAR_LANTERN.x, y: BAR_LANTERN.y, kind: 'lantern' }, // on the bar
 ];
 
-/** People come out of the dark, and go back into it, over this many pixels. */
+/** Outside it's dark: people appear, and disappear, over this many pixels on the way to a doorway. */
 export const FADE = 240;

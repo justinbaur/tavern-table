@@ -74,6 +74,10 @@ export interface Prefs {
   acrossTable: boolean;
   /** Play sound effects (e.g. a chime when the turn passes). */
   sounds: boolean;
+  /** The tavern's own sounds: the fire, voices, the bard. */
+  ambience: boolean;
+  /** How loud those are, 0 to 1. */
+  ambienceVolume: number;
   /** The table under the mats: the tavern painting or plain planks. */
   tableTheme: TableTheme;
   /** Animate the tavern painting (candles, potions, drinks). */
@@ -90,6 +94,8 @@ const DEFAULT_PREFS: Prefs = {
   showLog: true,
   acrossTable: false,
   sounds: true,
+  ambience: false,
+  ambienceVolume: 0.5,
   tableTheme: 'tavern',
   tableMotion: !isMobile(), // off on phones, to save their battery
   gameDefaults: DEFAULT_SETTINGS,
@@ -100,6 +106,7 @@ export function loadPrefs(): Prefs {
   // merge nested defaults too, so settings added later get their default value
   const prefs = { ...DEFAULT_PREFS, ...saved, gameDefaults: { ...DEFAULT_SETTINGS, ...saved.gameDefaults } };
   if (prefs.tableTheme !== 'tavern' && prefs.tableTheme !== 'plain') prefs.tableTheme = DEFAULT_PREFS.tableTheme;
+  if (typeof prefs.ambienceVolume !== 'number' || !(prefs.ambienceVolume >= 0 && prefs.ambienceVolume <= 1)) prefs.ambienceVolume = DEFAULT_PREFS.ambienceVolume;
   return prefs;
 }
 

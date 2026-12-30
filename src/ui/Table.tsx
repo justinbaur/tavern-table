@@ -11,6 +11,7 @@ import { PlayerArea } from './PlayerArea';
 import { hasRoom } from './roomRoutes';
 import { TableArt } from './TableArt';
 import { TableRoom } from './TableRoom';
+import { TableSeats } from './TableSeats';
 import { seatView, useTouchCamera } from './touch';
 import { mobileFrame } from './touchCamera';
 
@@ -24,8 +25,8 @@ const handReserve = () => (isMobile() ? 0 : HAND_RESERVE);
 const FIT_PAD = 24;
 /** Fully zoomed out, the whole table takes up this share of the view, leaving a little room around it. */
 const MAX_OUT_FILL = 0.85;
-/** With the tavern around it, you can step back further to see the room. */
-const ROOM_OUT_FILL = 0.38;
+/** With the tavern around it, you can step back until you see the whole room, up to its walls. */
+const ROOM_OUT_FILL = 0.32;
 
 /** How far out you can zoom: just past the whole table fitting the view. */
 function minZoomFor(el: HTMLElement | null): number {
@@ -238,6 +239,7 @@ export function Table() {
         {room && <TableRoom viewport={ref} />}
         <div className="table-top">
           {theme === 'tavern' && <TableArt viewport={ref} />}
+          {room && <TableSeats where="table" />}
           <Areas order={order} rects={rects} />
         </div>
       </div>

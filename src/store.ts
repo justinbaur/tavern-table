@@ -101,6 +101,9 @@ interface Store {
   /** Animate the tavern painting (ui/TableLife.tsx). */
   tableMotion: boolean;
   sounds: boolean;
+  /** The tavern's own sounds (ui/roomSound.ts), and how loud, 0 to 1. */
+  ambience: boolean;
+  ambienceVolume: number;
   showHelp: boolean;
   /** The rules glossary: null when closed, otherwise the search it opened with. */
   glossary: string | null;
@@ -185,6 +188,9 @@ if (typeof window !== 'undefined') window.addEventListener('pagehide', flushSave
 
 const prefs = loadPrefs();
 
+/** What's remembered for next time as soon as it changes. */
+const KEPT = ['snap', 'showLog', 'acrossTable', 'sounds', 'ambience', 'ambienceVolume', 'tableTheme', 'tableMotion'];
+
 export const useStore = create<Store>((set, get) => {
   const autosave = (code: string, state: GameState) => {
     if (saveTimer) clearTimeout(saveTimer);
@@ -221,6 +227,8 @@ export const useStore = create<Store>((set, get) => {
     tableTheme: prefs.tableTheme,
     tableMotion: prefs.tableMotion,
     sounds: prefs.sounds,
+    ambience: prefs.ambience,
+    ambienceVolume: prefs.ambienceVolume,
     showHelp: false,
     glossary: null,
     showSettings: false,
@@ -365,9 +373,9 @@ export const useStore = create<Store>((set, get) => {
     set(partial) {
       set(partial);
       if (partial.botsPaused === false) pokeBots();
-      if ('snap' in partial || 'showLog' in partial || 'acrossTable' in partial || 'sounds' in partial || 'tableTheme' in partial || 'tableMotion' in partial) {
-        const { snap, showLog, acrossTable, sounds, tableTheme, tableMotion } = get();
-        savePrefs({ snap, showLog, acrossTable, sounds, tableTheme, tableMotion });
+      if (KEPT.some((k) => k in partial)) {
+        const { snap, showLog, acrossTable, sounds, ambience, ambienceVolume, tableTheme, tableMotion } = get();
+        savePrefs({ snap, showLog, acrossTable, sounds, ambience, ambienceVolume, tableTheme, tableMotion });
       }
     },
 

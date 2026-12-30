@@ -5,7 +5,8 @@
 
 let ctx: AudioContext | null = null;
 
-function audio(): AudioContext | null {
+/** The page's one audio context; null where there's none. Also wakes it, so call it again on a click. */
+export function audio(): AudioContext | null {
   try {
     ctx ??= new AudioContext();
     // contexts start suspended until the page has had a click; by the time a
@@ -20,7 +21,7 @@ function audio(): AudioContext | null {
 let noiseBuf: AudioBuffer | null = null;
 
 /** One second of white noise, made once and reused for every burst. */
-function noise(ac: AudioContext): AudioBuffer {
+export function noise(ac: AudioContext): AudioBuffer {
   if (noiseBuf && noiseBuf.sampleRate === ac.sampleRate) return noiseBuf;
   const buf = ac.createBuffer(1, ac.sampleRate, ac.sampleRate);
   const data = buf.getChannelData(0);
@@ -29,7 +30,7 @@ function noise(ac: AudioContext): AudioBuffer {
 }
 
 /** A gain node that rises fast and dies away exponentially: the shape of a hit. */
-function envelope(ac: AudioContext, out: AudioNode, at: number, peak: number, decay: number, attack = 0.004): GainNode {
+export function envelope(ac: AudioContext, out: AudioNode, at: number, peak: number, decay: number, attack = 0.004): GainNode {
   const g = ac.createGain();
   g.gain.setValueAtTime(0.0001, at);
   g.gain.exponentialRampToValueAtTime(Math.max(peak, 0.0002), at + attack);
@@ -39,7 +40,7 @@ function envelope(ac: AudioContext, out: AudioNode, at: number, peak: number, de
 }
 
 /** A filtered noise burst: the "body" of knocks, thuds and pops. */
-function burst(
+export function burst(
   ac: AudioContext,
   out: AudioNode,
   at: number,
@@ -57,7 +58,7 @@ function burst(
 }
 
 /** A sine whose pitch slides from `from` to `to`: thumps (falling) and glugs (rising). */
-function sweep(ac: AudioContext, out: AudioNode, at: number, from: number, to: number, dur: number, peak: number) {
+export function sweep(ac: AudioContext, out: AudioNode, at: number, from: number, to: number, dur: number, peak: number) {
   const osc = ac.createOscillator();
   osc.type = 'sine';
   osc.frequency.setValueAtTime(from, at);
@@ -68,7 +69,7 @@ function sweep(ac: AudioContext, out: AudioNode, at: number, from: number, to: n
 }
 
 /** Slight variation so the same sound never plays twice exactly alike. */
-const jitter = (n: number, spread = 0.06) => n * (1 + (Math.random() * 2 - 1) * spread);
+export const jitter = (n: number, spread = 0.06) => n * (1 + (Math.random() * 2 - 1) * spread);
 
 // ------------------------------------------------------------------ the sounds
 
