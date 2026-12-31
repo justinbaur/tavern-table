@@ -96,6 +96,23 @@ export const ALES = [
   { x: 1246.1, y: 433, rx: 15.5, ry: 10 },
 ] as const;
 
+/** Food that isn't in the painting but drawn over it (foodArt.tsx), clear of the mats and of what's painted. */
+export interface Food {
+  kind: 'chowder' | 'mash';
+  /** The middle of the dish, and how far it reaches. */
+  x: number;
+  y: number;
+  r: number;
+  /** Where it bubbles, like the drink in the jug. */
+  bubbles?: FoamSpot;
+}
+export const FOODS: Food[] = [
+  { kind: 'mash', x: 409, y: 328, r: 31 },
+  { kind: 'chowder', x: 719, y: 680, r: 43, bubbles: { x: 719, y: 675.5, rx: 29, ry: 15 } },
+];
+/** Half the size of a dish's picture, in its own units: room for a shadow and a spoon. */
+export const FOOD_HALF = 60;
+
 /** Coins and dice that catch the light. */
 export const GLINTS: Pt[] = [
   [319, 356], [739, 394], [769, 407], [803, 391], [745, 440], [786, 448], [830, 437], [671, 483], [783, 380],

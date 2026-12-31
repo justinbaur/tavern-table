@@ -2600,6 +2600,11 @@ body.dragging * {
   max-width: none;
 }
 
+/* what's to eat (ui/foodArt.tsx) */
+.table-food {
+  position: absolute;
+}
+
 /* the moving parts of the painting (ui/TableLife.tsx) */
 .table-life > * {
   position: absolute;

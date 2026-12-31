@@ -9,8 +9,8 @@ import { useStore } from '../store';
 import { glow, picture, place, runProps } from './propStage';
 import { nearestStep, seatOf, type Step } from './roomRoutes';
 import { candleSize, tableEvents, type TableEvent } from './tableEvents';
-import { Ale, Flame, Foam, Potion } from './tableDraw';
-import { ALES, FLAMES, FLAME_PAD, FOAMS, GLINTS, POTIONS, RUNES } from './tableProps';
+import { Ale, Flame, Foam, Potion, Steam } from './tableDraw';
+import { ALES, FLAMES, FLAME_PAD, FOAMS, FOODS, GLINTS, POTIONS, RUNES } from './tableProps';
 
 /** How far a candle's light falls on the wood, in original pixels. */
 const GLOW_R = 95;
@@ -45,7 +45,7 @@ export let passBy: (steps: readonly Step[], ms: number, knocks: boolean) => void
 function startTableLife(root: HTMLElement, view: () => { w: number; h: number }): () => void {
   const flames = FLAMES.map((f) => new Flame(f));
   const potions = POTIONS.map((p) => new Potion(p));
-  const foams = FOAMS.map((f) => new Foam(f, f.picture === undefined ? null : picture(`foam${f.picture}`)));
+  const foams = [...FOAMS, ...FOODS.flatMap((f) => f.bubbles ?? [])].map((f) => new Foam(f, f.picture === undefined ? null : picture(`foam${f.picture}`)));
   const ales = ALES.map((a) => new Ale(a));
 
   // first the candles without their painted flames, then the light, so it falls on them too
@@ -74,7 +74,7 @@ function startTableLife(root: HTMLElement, view: () => { w: number; h: number })
     return svg;
   });
   let nextGlint = 3;
-  const { after, stop } = runProps(root, [...potions, ...foams, ...ales, ...flames], view, (clock) => {
+  const { after, stop } = runProps(root, [...potions, ...foams, ...ales, ...FOODS.map((f) => new Steam(f)), ...flames], view, (clock) => {
     if (clock > nextGlint) {
       nextGlint = clock + 2 + Math.random() * 5;
       glint();

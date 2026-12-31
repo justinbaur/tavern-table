@@ -1,2 +1,3 @@
 - AI Bot needs to block more often
 - Don't limit the amount of text rsponded with in chat
+- wait for a response

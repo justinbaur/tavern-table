@@ -5,6 +5,7 @@ import { useShallow } from 'zustand/react/shallow';
 import base from '../assets/table/base.webp';
 import { TAVERN_BG } from '../game/geometry';
 import { useStore } from '../store';
+import { TableFood } from './foodArt';
 import { TableLife } from './TableLife';
 import { visibleTiles, type Tile } from './tableTiles';
 
@@ -29,6 +30,7 @@ export const TableArt = memo(function TableArt({ viewport }: { viewport: RefObje
       {tiles.map((t) => (
         <TileImage key={t.id} t={t} />
       ))}
+      <TableFood />
       <TableLife view={view} />
     </div>
   );

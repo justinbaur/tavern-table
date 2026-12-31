@@ -3,7 +3,7 @@
 // original art's pixels. TableLife.tsx owns the canvases and the clock.
 
 import type { Rect } from '../game/geometry';
-import { FLAME_PAD, FOAM_HALF, type ALES, type FlameSpot, type FoamSpot, type PotionSpot, type Pt } from './tableProps';
+import { FLAME_PAD, FOAM_HALF, type ALES, type FlameSpot, type Food, type FoamSpot, type PotionSpot, type Pt } from './tableProps';
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -779,6 +779,48 @@ export class Ale implements Prop {
       ctx.ellipse(x, y, rx * 0.92 * k, ry * 0.92 * k, 0, 0, TAU);
       ctx.strokeStyle = `rgba(255,214,150,${0.6 * r.power * (1 - k)})`;
       ctx.stroke();
+    }
+  }
+}
+
+// ------------------------------------------------------------------ steam
+
+/** Seconds from the dish until it's gone. */
+const STEAM_S = 4.5;
+
+/** Off a hot dish: soft wisps that wander as they rise, and spread until they're gone. */
+export class Steam implements Prop {
+  readonly rect: Rect;
+  /** It's all blur. */
+  readonly maxScale = 2;
+  private puffs: { age: number; x: number; sway: number; phase: number }[] = [];
+  private next = 0;
+
+  constructor(readonly spot: Food) {
+    const { x, y, r } = spot;
+    this.rect = { x: x - r, y: y - r * 1.9, w: r * 2, h: r * 2 };
+  }
+
+  update(dt: number) {
+    for (const p of this.puffs) p.age += dt / STEAM_S;
+    drop(this.puffs, (p) => p.age > 1);
+    if ((this.next -= dt) > 0) return;
+    this.next = rand(0.25, 0.5);
+    this.puffs.push({ age: 0, x: rand(-0.35, 0.35), sway: rand(0.06, 0.16), phase: rand(0, TAU) });
+  }
+
+  draw(ctx: Ctx) {
+    const { x, y, r } = this.spot;
+    for (const p of this.puffs) {
+      const size = r * (0.14 + p.age * 0.3);
+      const px = x + r * (p.x * (1 - p.age * 0.4) + Math.sin(p.phase + p.age * 7) * p.sway);
+      const py = y - r * (0.15 + p.age * 1.25);
+      const g = ctx.createRadialGradient(px, py, 0, px, py, size);
+      const a = 0.3 * Math.sin(Math.PI * Math.min(1, p.age * 1.05)) ** 1.5;
+      g.addColorStop(0, `rgba(255,250,240,${a})`);
+      g.addColorStop(1, 'rgba(255,250,240,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(px - size, py - size, size * 2, size * 2);
     }
   }
 }

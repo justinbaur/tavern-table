@@ -2,10 +2,11 @@ import { readFileSync } from 'node:fs';
 import { expect } from 'chai';
 import type { Action } from '../src/game/actions';
 import { HostEngine } from '../src/game/host';
+import { AREA_H, AREA_W, TAVERN_BG, areaRects } from '../src/game/geometry';
 import { createInitialState } from '../src/game/reducer';
 import type { CardDef, Deck, PlayerId } from '../src/game/types';
 import { candleSize, tableEvents, type TableEvent } from '../src/ui/tableEvents';
-import { FLAMES, FLAME_PAD, FOAMS, GLINTS, PILLARS, POTIONS } from '../src/ui/tableProps';
+import { FLAMES, FLAME_PAD, FOAMS, FOODS, GLINTS, PILLARS, POTIONS } from '../src/ui/tableProps';
 
 const def = (id: string, typeLine: string, colorIdentity: string[]): CardDef => ({
   id, name: id, layout: 'normal', typeLine, cmc: 1, colorIdentity, faces: [{ name: id, typeLine }], images: [`https://cards.scryfall.io/normal/front/${id}.jpg`],
@@ -115,6 +116,20 @@ describe('the pictures match where they are drawn', () => {
   });
   it('foam', () => {
     expect(rows('FOAMS').map((r) => r.slice(0, 2))).to.deep.equal(FOAMS.filter((f) => f.picture !== undefined).map((f) => [f.x, f.y]));
+  });
+  it('food stands on the bare table, clear of the mats and of what is painted there', () => {
+    const k = 1344 / TAVERN_BG.w;
+    const mats = Object.values(areaRects(['a', 'b', 'c', 'd'], 'a', false, 'tavern'));
+    expect(mats).to.have.length(4);
+    for (const { kind, x, y, r } of FOODS) {
+      const gap = (px: number, py: number) => Math.hypot(px - x, py - y) - r;
+      for (const m of mats) {
+        const [l, t] = [(m.x - TAVERN_BG.x) * k, (m.y - TAVERN_BG.y) * k];
+        expect(gap(Math.max(l, Math.min(x, l + AREA_W * k)), Math.max(t, Math.min(y, t + AREA_H * k))), `${kind} and a mat`).to.be.above(3);
+      }
+      for (const f of FLAMES) expect(gap(f.x, f.y - f.h / 2), `${kind} and a flame`).to.be.above(5);
+      for (const [px, py] of [...GLINTS, ...FOAMS.map((f) => [f.x + f.rx, f.y] as const)]) expect(gap(px, py), kind).to.be.above(5);
+    }
   });
   it('every seat has a candle, every colour a potion, and everything is on the table', () => {
     expect(new Set(FLAMES.map((f) => f.seat.join())).size).to.equal(4);
