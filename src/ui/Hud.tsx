@@ -11,6 +11,7 @@ import { isMobile } from '../mobile';
 import { dispatch, lastBotPlay, takeBackBotPlay, useStore, type MenuItem } from '../store';
 import { CardBack, CardFace } from './CardFace';
 import { beginCardPointer, useDrag } from './drag';
+import { menuTop, opensUp } from './menuPlace';
 import { cardMenu, diceMenu, moreMenu, showMenu } from './menus';
 import { canSee, cardOps, libraryOps, turnOps } from './ops';
 
@@ -402,7 +403,7 @@ export function ContextMenu() {
     if (!menu || !ref.current) return;
     const r = ref.current.getBoundingClientRect();
     const x = Math.min(menu.x, window.innerWidth - r.width - 8);
-    setPos({ x, y: Math.min(menu.y, window.innerHeight - r.height - 8) });
+    setPos({ x, y: menuTop(menu.y, menu.y, r.height, opensUp(menu.y, window.innerHeight), window.innerHeight) });
     // open submenus leftwards when there isn't room for one on the right
     setFlip(x + r.width * 2 + 8 > window.innerWidth);
   }, [menu]);
@@ -424,12 +425,24 @@ export function ContextMenu() {
       style={{ left: pos.x, top: pos.y }}
       onContextMenu={(e) => e.preventDefault()}
     >
-      <MenuList items={menu.items} close={() => set({ menu: null })} />
+      <MenuList items={menu.items} close={() => set({ menu: null })} up={opensUp(menu.y, window.innerHeight)} />
     </div>
   );
 }
 
-function MenuList({ items, close }: { items: MenuItem[]; close: () => void }) {
+/** Sets a submenu level with its item, opening the same way as the menu it's in. */
+function placeSubmenu(item: HTMLElement, up: boolean) {
+  const sub = item.querySelector<HTMLElement>(':scope > .ctx-menu.sub');
+  if (!sub) return;
+  sub.style.display = 'block'; // it has no height until it's shown
+  const { height } = sub.getBoundingClientRect();
+  sub.style.display = '';
+  const { top, bottom } = item.getBoundingClientRect();
+  // the menu's own padding and border, so the first (or last) item lines up
+  sub.style.top = `${menuTop(top - 5, bottom + 5, height, up, window.innerHeight) - top}px`;
+}
+
+function MenuList({ items, close, up }: { items: MenuItem[]; close: () => void; up: boolean }) {
   return (
     <ul>
       {items.map((it, i) =>
@@ -439,6 +452,7 @@ function MenuList({ items, close }: { items: MenuItem[]; close: () => void }) {
           <li
             key={i}
             className={`${it.submenu && !it.replace ? 'has-sub' : ''}${it.disabled ? ' disabled' : ''}`}
+            onPointerEnter={(e) => placeSubmenu(e.currentTarget, up)}
             onClick={(e) => {
               if (it.replace && it.submenu) {
                 e.stopPropagation();
@@ -457,7 +471,7 @@ function MenuList({ items, close }: { items: MenuItem[]; close: () => void }) {
             {it.submenu && <span className="arrow">›</span>}
             {it.submenu && !it.replace && (
               <div className="ctx-menu sub">
-                <MenuList items={it.submenu} close={close} />
+                <MenuList items={it.submenu} close={close} up={up} />
               </div>
             )}
           </li>

@@ -1482,7 +1482,7 @@ body.dragging * {
   display: none;
   position: absolute;
   left: 100%;
-  top: -5px;
+  /* `top` is set when it opens (placeSubmenu in Hud.tsx) */
 }
 .ctx-menu li.has-sub:hover > .ctx-menu.sub {
   display: block;
