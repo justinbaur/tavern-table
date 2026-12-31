@@ -9,7 +9,7 @@ describe('spectators', () => {
     const t = hostTable();
     const bob = t.connect();
     bob.say({ t: 'hello', clientId: clientId(), name: 'Bob' });
-    await settle();
+    await until(() => bob.last('welcome'));
     const eve = t.connect();
     eve.say({ t: 'hello', clientId: clientId(), name: 'Eve', spectate: true });
     await settle();
@@ -31,7 +31,6 @@ describe('spectators', () => {
     t.engine.load({ ...t.engine.state, phase: 'playing' });
     const late = t.connect();
     late.say({ t: 'hello', clientId: clientId(), name: 'Late' });
-    // joining hashes the client id first, which can take a few ticks
     await until(() => late.last('reject'));
     expect(late.last('reject')).to.not.equal(undefined);
     const watcher = t.connect();

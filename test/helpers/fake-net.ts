@@ -46,7 +46,11 @@ export async function until(cond: () => unknown, ms = 1000) {
   for (let waited = 0; !cond() && waited < ms; waited += 5) await new Promise((r) => realTimeout(r, 5));
 }
 
-/** Let the host's async hello (it hashes the clientId) finish. */
+/**
+ * A few turns of the event loop. Not enough for a player joining: that hashes the
+ * clientId on another thread, which takes as long as the machine is busy, so wait
+ * for the answer with `until`. Spectators aren't hashed.
+ */
 export const settle = async () => {
   for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
 };
