@@ -663,6 +663,14 @@ input.inline {
   margin-right: 4px;
   font-variant-numeric: tabular-nums;
 }
+.game-timer {
+  margin-left: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: default;
+}
 .step {
   font-size: 12px;
   padding: 3px 7px;

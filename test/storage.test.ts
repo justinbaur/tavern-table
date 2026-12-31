@@ -92,6 +92,17 @@ describe('seat identity and host tokens', () => {
     expect(storage.hostToken('ABCDEF')).to.not.equal(token);
   });
 
+  it('knows when a hosted game was last open, not just when something last happened in it', () => {
+    storage.saveGame('CLOSED', { phase: 'lobby' } as never);
+    const save = storage.loadGame('CLOSED')!;
+    expect(storage.closedAt(save)).to.equal(save.savedAt);
+    const long = { ...save, savedAt: save.savedAt - 600_000 }; // ten minutes of thinking, then closed
+    storage.markClosed('CLOSED');
+    expect(storage.closedAt(long)).to.be.at.least(save.savedAt);
+    storage.deleteSave('CLOSED');
+    expect(storage.closedAt(long)).to.equal(long.savedAt);
+  });
+
   it('keeps the tavern quiet until you ask, and ignores a volume that makes no sense', () => {
     expect(storage.loadPrefs()).to.include({ ambience: false, ambienceVolume: 0.5 });
     storage.savePrefs({ ambience: true, ambienceVolume: 0.2 });

@@ -211,6 +211,8 @@ export interface GameState {
   log: LogEntry[];
   /** Dice sitting on the table (absent in older saves). */
   dice?: Record<DieId, BoardDie>;
+  /** When the game began and, once one player is left, ended, by the host's clock (`game/clock.ts`). Absent in the lobby and in older saves. */
+  clock?: { start: number; end?: number };
 }
 
 export type DieId = string;

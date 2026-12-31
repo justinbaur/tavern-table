@@ -9,7 +9,7 @@ import { isOut, outLabel } from '../game/status';
 import { MAX_HAND, STEP_LABELS, type PlayerId } from '../game/types';
 import { dispatch, useStore, type MenuItem } from '../store';
 import { CardBack } from './CardFace';
-import { AbilityList, HandCard, isLandscape, LargeFace, MulliganBar, TakeBackButton } from './Hud';
+import { AbilityList, GameTimer, HandCard, isLandscape, LargeFace, MulliganBar, TakeBackButton } from './Hud';
 import { areaMenu, attackItems, cardMenu, diceMenu, moreMenu, pileMenu, showMenu } from './menus';
 import { NetDot, NetLabel } from './NetDot';
 import { cardOps, libraryOps, openViewer, turnOps } from './ops';
@@ -97,8 +97,9 @@ export function MobileTopBar() {
             <span className="step on">{STEP_LABELS[turn.step]}</span>
           </>
         )}
+        <GameTimer />
         {spectating && <span className="tag">Watching</span>}
-        {watching > 0 && <span className="muted">👁 {watching}</span>}
+        {watching > 0 && <span className="muted watch-count">👁 {watching}</span>}
         <div className="spacer" />
         {!spectating && <TakeBackButton />}
         {phase === 'playing' && !spectating && (

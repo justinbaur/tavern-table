@@ -23,7 +23,7 @@ export type ClientMsg =
 
 export type HostMsg =
   /** `you` is null for a spectator. Sent a second time, with a seat, when the host lets them take one over. */
-  | { t: 'welcome'; you: PlayerId | null; state: GameState; online: PlayerId[]; watching?: string[] }
+  | { t: 'welcome'; you: PlayerId | null; state: GameState; online: PlayerId[]; watching?: string[]; /** The host's clock, for the game timer. */ now?: number }
   | { t: 'action'; env: ActionEnvelope }
   | { t: 'snapshot'; state: GameState }
   /** `watching`: the names of everyone spectating. */

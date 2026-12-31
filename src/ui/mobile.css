@@ -164,6 +164,14 @@
     gap: 6px;
     padding: 5px 8px;
     min-width: 0;
+    flex-wrap: wrap; /* or Pass ends up off the screen next to the host's extra buttons */
+  }
+  .m-turn .game-timer {
+    margin-left: 0;
+    font-size: 12px;
+  }
+  .m-turn .watch-count {
+    white-space: nowrap;
   }
   .m-turn {
     padding-top: 0;

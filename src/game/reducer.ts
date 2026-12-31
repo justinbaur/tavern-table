@@ -6,6 +6,7 @@ import { hasKeyword, isCreatureCard, spellFace } from './keywords';
 import { original, produce, type Draft } from 'immer';
 import { CORRECTIONS, ActionError, type Action, type ActionEnvelope, type Dest } from './actions';
 import { normalizeCounterKind } from './counters';
+import { durationText } from './clock';
 import { isOut, outLabel } from './status';
 import { clampDie, clampDieOffset, clampToPlay, dieOnCardToArea, freeSpot, MAT, rowForType } from './geometry';
 import {
@@ -341,12 +342,23 @@ function noteStanding(d: D, p: Draft<Player>, wasOut: boolean, t: number) {
   const now = isOut(p);
   if (now === wasOut) return;
   if (!now) {
+    if (standing(d).length > 1) delete d.clock?.end;
     log(d, null, t, `${p.name} is back in the game`, { kind: 'system' });
     return;
   }
   log(d, null, t, `${p.name} is ${outLabel(p)}. Their turns will be skipped.`, { kind: 'system' });
-  const left = d.order.filter((id) => !isOut(d.players[id]));
-  if (d.order.length > 1 && left.length === 1) log(d, null, t, `🏆 ${pname(d, left[0])} is the last one standing!`, { kind: 'system' });
+  callWinner(d, t);
+}
+
+const standing = (d: D) => d.order.filter((id) => !isOut(d.players[id]));
+
+/** Someone just went out: if that leaves one player, say so and stop the game's clock. */
+function callWinner(d: D, t: number) {
+  const left = standing(d);
+  if (d.order.length < 2 || left.length !== 1 || d.phase === 'lobby') return;
+  if (d.clock) d.clock.end = t;
+  const took = d.clock ? ` The game took ${durationText(t - d.clock.start)}, ${d.turn.number} turn${d.turn.number === 1 ? '' : 's'}.` : '';
+  log(d, null, t, `🏆 ${pname(d, left[0])} is the last one standing!${took}`, { kind: 'system' });
 }
 
 function beginTurn(d: D, pid: PlayerId | null, t: number) {
@@ -674,6 +686,7 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
       }
       for (const pid of d.order) drawCards(d, pid, 7);
       d.phase = 'mulligan';
+      d.clock = { start: t };
       d.turn = { active: first, number: 0, step: 'untap' };
       d.decks = {};
       const rounds = a.firstRolls!;
@@ -1107,10 +1120,7 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
       const wasOut = isOut(p);
       p.conceded = true;
       log(d, null, t, `${p.name} has conceded`, { kind: 'system' });
-      if (!wasOut && d.phase === 'playing') {
-        const left = d.order.filter((id) => !isOut(d.players[id]));
-        if (d.order.length > 1 && left.length === 1) log(d, null, t, `🏆 ${pname(d, left[0])} is the last one standing!`, { kind: 'system' });
-      }
+      if (!wasOut) callWinner(d, t);
       if (d.phase === 'mulligan') maybeFinishMulligans(d, t);
       else if (d.turn.active === p.id) beginTurn(d, nextActive(d, p.id), t);
       return;

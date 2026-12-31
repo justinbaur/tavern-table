@@ -3,13 +3,20 @@
 import { useEffect, useState } from 'react';
 import { MAX_PLAYERS } from '../game/types';
 import { normalizeCode } from '../net/protocol';
-import { deleteSave, listDecks, listSaves, loadGame, loadPrefs, savePrefs, type SavedDeck } from '../storage';
+import { closedAt, deleteSave, listDecks, listSaves, loadGame, loadPrefs, savePrefs, type HostSave, type SavedDeck } from '../storage';
+import { durationText, playedFor } from '../game/clock';
 import { askSeat, dispatch, removeWatcher, unban, useStore } from '../store';
 import { DeckManager, deckSummary } from './DeckManager';
 import { AddBotButton, BotDeckPicker, BotNotice } from './BotUi';
 import { banWatcher } from './menus';
 import { NetDot, NetLabel } from './NetDot';
 import logo from '../assets/logo.webp';
+
+/** " · 1h 12m", for the list of saved games. */
+function played(s: HostSave): string {
+  const ms = playedFor(s.state, closedAt(s));
+  return ms === null ? '' : ` · ${durationText(ms)}`;
+}
 
 export function Home() {
   const prefs = loadPrefs();
@@ -87,10 +94,11 @@ export function Home() {
                     <span>
                       <b>{s.room}</b> · {Object.values(s.state.players).map((p) => p.name).join(', ')} ·{' '}
                       <span className="muted">
-                        {s.state.phase === 'lobby' ? 'lobby' : `turn ${s.state.turn.number}`} · {new Date(s.savedAt).toLocaleString()}
+                        {s.state.phase === 'lobby' ? 'lobby' : `turn ${s.state.turn.number}`}
+                        {played(s)} · {new Date(s.savedAt).toLocaleString()}
                       </span>
                     </span>
-                    <button disabled={!ready} onClick={() => hostGame(name.trim(), { code: s.room, state: s.state })}>
+                    <button disabled={!ready} onClick={() => hostGame(name.trim(), s)}>
                       Resume
                     </button>
                     <button

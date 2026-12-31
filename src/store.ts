@@ -3,6 +3,7 @@
 import { create } from 'zustand';
 import type { Action } from './game/actions';
 import { HostEngine, prepareResume } from './game/host';
+import { skipAway } from './game/clock';
 import { createInitialState, reduce } from './game/reducer';
 import { cryptoRng } from './game/resolve';
 import type { CardId, DieId, GameState, PileZone, PlayerId } from './game/types';
@@ -11,7 +12,8 @@ import { newRoomCode, type Ban, type Watcher } from './net/protocol';
 import type { NetLink } from './net/latency';
 import type { TableTheme } from './game/geometry';
 import { isMobile } from './mobile';
-import { adoptSeat, clientId, hostToken, loadActive, loadBans, loadGame, loadPrefs, saveActive, saveBans, saveGame, savePrefs, seatId } from './storage';
+import { adoptSeat, clientId, closedAt, hostToken, loadActive, loadBans, loadGame, loadPrefs, markClosed, saveActive, saveBans, saveGame, savePrefs, seatId } from './storage';
+import type { HostSave } from './storage';
 import { BotDriver } from './bot/driver';
 import { loadBotSettings, makeProvider } from './bot/providers';
 import { findToken, toCardDef } from './deck/scryfall';
@@ -83,6 +85,8 @@ interface Store {
   bans: Ban[];
   /** While spectating: the AI player whose seat we've asked the host for. */
   askedSeat: PlayerId | null;
+  /** How far the host's clock is ahead of this one, ms. */
+  clockSkew: number;
   /** Each guest's link to the host (the host's own seat has none). */
   net: Record<PlayerId, NetLink>;
   /** Client only: nothing heard from the host for a while. */
@@ -123,7 +127,7 @@ interface Store {
   flipFx: { by: PlayerId | null; id: number } | null;
   focusRequest: { player: PlayerId | 'all'; n: number } | null;
 
-  hostGame(name: string, resume?: { code: string; state: GameState }): void;
+  hostGame(name: string, resume?: HostSave): void;
   joinGame(code: string, name: string, spectate?: boolean): void;
   /**
    * Go back to a table: the one this tab was in before a reload (`'reload'`),
@@ -207,7 +211,11 @@ export function flushSave() {
   pendingSave = null;
 }
 
-if (typeof window !== 'undefined') window.addEventListener('pagehide', flushSave);
+if (typeof window !== 'undefined') window.addEventListener('pagehide', () => {
+    flushSave();
+    const { role, code } = useStore.getState();
+    if (role === 'host' && code) markClosed(code);
+  });
 
 const prefs = loadPrefs();
 
@@ -234,6 +242,7 @@ export const useStore = create<Store>((set, get) => {
     watchers: [],
     bans: [],
     askedSeat: null,
+    clockSkew: 0,
     net: {},
     hostSilent: false,
     toasts: [],
@@ -265,9 +274,9 @@ export const useStore = create<Store>((set, get) => {
 
     hostGame(name, resume) {
       get().leave();
-      const code = resume?.code ?? newRoomCode();
+      const code = resume?.room ?? newRoomCode();
       // resuming (maybe in another tab): the host seat is local, so just re-key the save
-      const fixed: GameState = resume ? prepareResume(resume.state) : createInitialState(name, loadPrefs().gameDefaults);
+      const fixed: GameState = resume ? skipAway(prepareResume(resume.state), closedAt(resume), Date.now()) : createInitialState(name, loadPrefs().gameDefaults);
       const engine = new HostEngine(fixed, cryptoRng);
       const bans = loadBans(code);
       host = new NetHost(
@@ -327,10 +336,10 @@ export const useStore = create<Store>((set, get) => {
       // the same identity for this room from any tab, so the seat can be reclaimed
       const id = seatId(code);
       client = new NetClient(code, id, name, {
-        onWelcome: (you, state, online, watching) => {
+        onWelcome: (you, state, online, watching, clockSkew) => {
           const first = get().game === null;
           const seated = you !== null && get().spectating;
-          set({ me: you, game: state, online, watching, spectating: you === null, askedSeat: null });
+          set({ me: you, game: state, online, watching, spectating: you === null, askedSeat: null, clockSkew });
           if (first) get().focus('all');
           if (!seated) return;
           // the host gave us an AI player's seat: a reload comes back to it, not to watching
@@ -380,7 +389,7 @@ export const useStore = create<Store>((set, get) => {
       if (room.role === 'host') {
         const save = loadGame(room.code);
         if (!save) return false;
-        get().hostGame(name.trim(), { code: room.code, state: save.state });
+        get().hostGame(name.trim(), save);
       } else {
         // saves from before per-room seats kept the identity only in lastRoom
         const legacy = (room as { clientId?: unknown }).clientId;
@@ -391,13 +400,15 @@ export const useStore = create<Store>((set, get) => {
     },
 
     leave() {
+      const { role, code: left } = get();
+      if (role === 'host' && left) markClosed(left);
       bots?.stop();
       bots = null;
       host?.close();
       client?.close();
       host = client = null;
       saveActive(null);
-      set({ role: 'none', code: null, game: null, me: null, net: {}, hostSilent: false, spectating: false, watching: [], watchers: [], bans: [], askedSeat: null, botStatus: {}, botsPaused: false, status: 'closed', statusMsg: null, viewer: null, menu: null });
+      set({ role: 'none', code: null, game: null, me: null, net: {}, hostSilent: false, spectating: false, watching: [], watchers: [], bans: [], askedSeat: null, clockSkew: 0, botStatus: {}, botsPaused: false, status: 'closed', statusMsg: null, viewer: null, menu: null });
     },
 
     dispatch(action) {

@@ -3,6 +3,7 @@ import { ActionError, type Action, type ActionEnvelope } from '../src/game/actio
 import { AREA_H, AREA_W, CARD_H, CARD_W, DIE_SIZE, MAT, TAVERN_BG, areaRects, tableBounds, type Rect, areaToDieOnCard, areaToWorld, dieOnCardToArea, worldToArea } from '../src/game/geometry';
 import { HostEngine } from '../src/game/host';
 import { normalizeCounterKind, parsePtKind, ptBonus } from '../src/game/counters';
+import { clockText, durationText, playedFor, skipAway } from '../src/game/clock';
 import { createInitialState, reduce } from '../src/game/reducer';
 import { rollForFirst } from '../src/game/resolve';
 import { visibleTiles } from '../src/ui/tableTiles';
@@ -494,6 +495,42 @@ describe('turns', () => {
     expect(t.engine.state.turn.step).to.equal('main1');
   });
 
+  it('times the game: from the start until one player is left, unless that is put right', () => {
+    let now = 1_000_000;
+    const engine = new HostEngine(createInitialState('Alice'), Math.random, () => now);
+    const alice = engine.state.hostId;
+    engine.apply(null, { type: 'join', seatKey: '1'.repeat(64), name: 'Bob' });
+    const bob = engine.state.order[1];
+    const cards = { name: 'x', defs: [{ id: 'f', name: 'Forest', layout: 'normal', typeLine: 'Basic Land — Forest', cmc: 0, colorIdentity: [], faces: [{ name: 'Forest', typeLine: 'Basic Land — Forest' }], images: [] }], entries: [{ defId: 'f', qty: 20, section: 'main' }] };
+    for (const id of [alice, bob]) engine.apply(id, { type: 'setDeck', deck: cards });
+    now += 600_000; // waiting in the lobby isn't playing
+    expect(playedFor(engine.state, now)).to.equal(null);
+    engine.apply(alice, { type: 'start' });
+    now += 60_000;
+    for (const id of [alice, bob]) engine.apply(id, { type: 'keep' });
+    now += 71 * 60_000;
+    expect(playedFor(engine.state, now)).to.equal(72 * 60_000);
+    engine.apply(bob, { type: 'concede' });
+    expect(engine.state.log.find((e) => e.text.startsWith('🏆'))!.text).to.match(/The game took 1h 12m, 1 turn\.$/);
+    now += 5000;
+    expect(playedFor(engine.state, now)).to.equal(72 * 60_000); // it stopped
+    engine.apply(bob, { type: 'undo' });
+    expect(playedFor(engine.state, now)).to.equal(72 * 60_000 + 5000);
+    engine.apply(bob, { type: 'life', player: bob, delta: -40 });
+    expect(engine.state.clock!.end).to.equal(now);
+    engine.apply(bob, { type: 'life', player: bob, delta: 5 });
+    expect(engine.state.clock).to.not.have.property('end');
+
+    // a night with the page closed doesn't count
+    const morning = now + 8 * 3_600_000;
+    expect(playedFor(skipAway(engine.state, now, morning), morning)).to.equal(playedFor(engine.state, now));
+    expect(skipAway(engine.state, morning, now)).to.equal(engine.state); // a clock that was set back
+    expect([0, 59_000, 247_000, 4_325_000].map(clockText)).to.deep.equal(['0:00', '0:59', '4:07', '1:12:05']);
+    expect([0, 59_000, 247_000, 4_325_000].map(durationText)).to.deep.equal(['under a minute', 'under a minute', '4m', '1h 12m']);
+    const { clock: _none, ...old } = engine.state;
+    expect(playedFor(old, now)).to.equal(null); // a save from before the timer
+  });
+
   it('skips players who are out: 0 life, 10 poison or 21 commander damage', () => {
     const { engine, run } = playing(4);
     const order = engine.state.order;
@@ -506,7 +543,7 @@ describe('turns', () => {
     expect(engine.state.turn.active).to.equal(seat(3));
     // 21 from one commander knocks the last opponent out too, leaving a winner
     run(seat(3), { type: 'cmdDamage', player: seat(3), source: active, delta: 21 });
-    expect(engine.state.log.at(-1)!.text).to.equal(`🏆 ${engine.state.players[active].name} is the last one standing!`);
+    expect(engine.state.log.at(-1)!.text).to.match(new RegExp(`^🏆 ${engine.state.players[active].name} is the last one standing! The game took .+, 2 turns\\.$`));
     run(seat(3), { type: 'passTurn' });
     expect(engine.state.turn.active).to.equal(active);
   });

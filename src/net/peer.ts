@@ -376,7 +376,7 @@ export class NetHost {
     const info = this.conns.get(conn)!;
     info.watcher = rawName.trim().slice(0, 24) || 'Someone';
     info.key = key;
-    send(conn, { t: 'welcome', you: null, state: this.engine.state, online: this.online(), watching: this.watching() });
+    send(conn, { t: 'welcome', you: null, state: this.engine.state, online: this.online(), watching: this.watching(), now: Date.now() });
     this.presence();
   }
 
@@ -416,7 +416,7 @@ export class NetHost {
         this.broadcast(res);
         info.watcher = null;
         info.player = seat;
-        send(conn, { t: 'welcome', you: seat, state: this.engine.state, online: this.online(), watching: this.watching() });
+        send(conn, { t: 'welcome', you: seat, state: this.engine.state, online: this.online(), watching: this.watching(), now: Date.now() });
         this.cb.onState(this.engine.state);
         return this.presence(); // which turns down anyone else who asked for it
       } catch (e) {
@@ -494,7 +494,7 @@ export class NetHost {
       setTimeout(() => c.close(), 500);
     }
     mine.player = id;
-    send(conn, { t: 'welcome', you: id, state: this.engine.state, online: this.online(), watching: this.watching() });
+    send(conn, { t: 'welcome', you: id, state: this.engine.state, online: this.online(), watching: this.watching(), now: Date.now() });
     this.presence();
   }
 
@@ -581,7 +581,8 @@ export class NetHost {
 
 export interface ClientCallbacks {
   /** `you` is null when spectating. */
-  onWelcome(you: PlayerId | null, state: GameState, online: PlayerId[], watching: string[]): void;
+  /** `skew`: how many ms the host's clock is ahead of ours. */
+  onWelcome(you: PlayerId | null, state: GameState, online: PlayerId[], watching: string[], skew: number): void;
   onAction(env: ActionEnvelope): void;
   onSnapshot(state: GameState): void;
   onPresence(online: PlayerId[], watching: string[]): void;
@@ -797,7 +798,7 @@ export class NetClient {
         // the host has us in a seat (even if we'd just stopped asking): from now on
         // we come back as a player, or a reconnect would leave that seat empty
         if (typeof msg.you === 'string') this.spectate = false;
-        this.cb.onWelcome(typeof msg.you === 'string' ? msg.you : null, msg.state, sanitizeOnline(msg.online), sanitizeWatching(msg.watching));
+        this.cb.onWelcome(typeof msg.you === 'string' ? msg.you : null, msg.state, sanitizeOnline(msg.online), sanitizeWatching(msg.watching), Number.isFinite(msg.now) ? msg.now! - Date.now() : 0);
         return;
       case 'action':
         if (looksLikeEnvelope(msg.env)) this.cb.onAction(msg.env);

@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { MAX_HAND, STEP_LABELS, turnSteps, type CardDef, type CardId } from '../game/types';
 import { largeImage } from '../deck/scryfall';
+import { clockText, durationText, playedFor } from '../game/clock';
 import { isOut } from '../game/status';
 import { safeImage } from '../game/validate';
 import { isMobile } from '../mobile';
@@ -111,6 +112,7 @@ export function TopBar() {
         </div>
       )}
       {phase === 'mulligan' && <div className="steps"><span className="step on">Mulligans</span></div>}
+      <GameTimer />
       <div className="spacer" />
       {isHost && (watching.length > 0 || hasBans) ? (
         <button onClick={(e) => showMenu(e, watcherMenu())} title={watching.length ? `Watching: ${watching.join(', ')}. Click to remove or ban someone` : 'Nobody is watching. Click to let someone back in'}>
@@ -161,6 +163,31 @@ export function TopBar() {
         ☰
       </button>
     </header>
+  );
+}
+
+/** How long the game has been going, by the host's clock. Stops when one player is left. */
+export function GameTimer() {
+  const game = useStore((s) => s.game!);
+  const skew = useStore((s) => s.clockSkew);
+  const over = game.clock?.end !== undefined;
+  const running = game.clock !== undefined && !over;
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!running) return;
+    const t = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, [running]);
+  const ms = playedFor(game, Date.now() + skew);
+  if (ms === null) return null;
+  return (
+    <span
+      className="game-timer"
+      role="timer"
+      title={over ? `The game took ${durationText(ms)}` : "How long this game has been going. Time while the host's page is closed doesn't count."}
+    >
+      {over ? '🏁' : '⏱'} {clockText(ms)}
+    </span>
   );
 }
 

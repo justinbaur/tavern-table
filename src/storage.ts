@@ -13,6 +13,7 @@ const K = {
   clientId: 'tt:clientId',
   seats: 'tt:seats',
   hostToken: (room: string) => `tt:hostToken:${room}`,
+  closed: (room: string) => `tt:closed:${room}`,
   bans: (room: string) => `tt:bans:${room}`,
   active: 'tt:active',
 };
@@ -233,6 +234,17 @@ export function loadGame(room: string): HostSave | null {
   return read<HostSave | null>(local, K.save(room), null);
 }
 
+/** The host's page for `room` is going away: what isn't played from here on doesn't count (`savedAt` only says when something last happened). */
+export function markClosed(room: string) {
+  write(local, K.closed(room), Date.now());
+}
+
+/** When the host last had this game open. */
+export function closedAt(save: HostSave): number {
+  const at = read<unknown>(local, K.closed(save.room), 0);
+  return typeof at === 'number' ? Math.max(at, save.savedAt) : save.savedAt;
+}
+
 export function listSaves(): HostSave[] {
   const out: HostSave[] = [];
   try {
@@ -264,6 +276,7 @@ export function deleteSave(room: string) {
     local?.removeItem(K.save(room));
     local?.removeItem(K.hostToken(room));
     local?.removeItem(K.bans(room));
+    local?.removeItem(K.closed(room));
   } catch {
     /* ignore */
   }
