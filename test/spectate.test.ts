@@ -240,4 +240,38 @@ describe('spectators', () => {
     await until(() => back.last('welcome') ?? back.last('reject'));
     expect(back.last('welcome')).to.not.equal(undefined);
   });
+
+  it('get their own seat back when they have one, instead of leaving it empty', async () => {
+    const t = botTable();
+    t.engine.load({ ...t.engine.state, phase: 'playing' });
+    const id = clientId();
+    const eve = await watcher(t, 'Eve', id);
+    eve.say({ t: 'askSeat', seat: t.bot });
+    t.host.answerSeat(t.watchers[0].id, true);
+    // a second tab may watch while she plays in the first
+    expect((await watcher(t, 'Eve', id)).last('welcome')!.you).to.equal(null);
+    eve.emit('close');
+    expect(t.host.online()).to.not.include(t.bot);
+    const back = await watcher(t, 'Eve', id);
+    expect(back.last('welcome')!.you).to.equal(t.bot);
+    expect(t.host.online()).to.include(t.bot);
+    t.pingRound();
+    back.say({ t: 'pong', id: back.last('ping')!.id });
+    t.pingRound();
+    expect(back.last('net')!.links[t.bot].rtt).to.be.a('number');
+    // nobody else can come in that way
+    expect((await watcher(t, 'Eve')).last('welcome')!.you).to.equal(null);
+  });
+
+  it('give up their seat in the lobby by coming back to watch', async () => {
+    const t = hostTable();
+    const id = clientId();
+    const bob = t.connect();
+    bob.say({ t: 'hello', clientId: id, name: 'Bob' });
+    await until(() => bob.last('welcome'));
+    bob.emit('close');
+    expect((await watcher(t, 'Bob', id)).last('welcome')!.you).to.equal(null);
+    expect(t.engine.state.order).to.deep.equal([t.engine.state.hostId]);
+    expect(t.host.watching()).to.deep.equal(['Bob']);
+  });
 });

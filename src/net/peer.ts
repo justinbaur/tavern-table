@@ -364,6 +364,12 @@ export class NetHost {
   private async watch(conn: DataConnection, clientId: string, rawName: string) {
     const key = await seatKeyOf(clientId);
     if (!this.conns.has(conn)) return; // dropped while hashing
+    const own = Object.values(this.engine.state.players).find((p) => p.seatKey === key);
+    // someone who has a seat and isn't in it: watching would leave it empty for good
+    if (own && ![...this.conns.values()].some((i) => i.player === own.id)) {
+      if (this.engine.state.phase !== 'lobby') return this.seat(conn, own.id);
+      this.run(this.engine.state.hostId, { type: 'kick', player: own.id }, conn); // nothing to lose yet, so it's free again
+    }
     if (this.banned(key)) return this.reject(conn, BANNED);
     const watchers = [...this.conns.values()].filter((i) => i.watcher !== null).length;
     if (watchers >= MAX_WATCHERS) return this.reject(conn, 'Too many people are already watching this table');
@@ -467,23 +473,28 @@ export class NetHost {
       player = find()!;
       this.cb.onState(this.engine.state);
     }
+    this.seat(conn, player.id);
+  }
+
+  /** Link this connection to its seat, in place of any older one. */
+  private seat(conn: DataConnection, id: PlayerId) {
     // the host's seat is only ever driven locally (it has no claimable key, but be explicit)
-    if (player.id === this.engine.state.hostId) return this.reject(conn, 'Could not join');
+    if (id === this.engine.state.hostId) return this.reject(conn, 'Could not join');
     const mine = this.conns.get(conn)!;
     const sameSession = (other: ConnInfo) => mine.session !== '' && other.session === mine.session;
     // a late hello from an older attempt of the same session must not unseat the newer one
     for (const [c, other] of this.conns)
-      if (c !== conn && other.player === player.id && sameSession(other) && other.attempt > mine.attempt)
+      if (c !== conn && other.player === id && sameSession(other) && other.attempt > mine.attempt)
         return this.reject(conn, 'Replaced by a newer connection', true);
     // otherwise the newest arrival wins: a reconnect replaces its old link, a second tab replaces the first
     for (const [c, other] of this.conns) {
-      if (other.player !== player.id || c === conn) continue;
+      if (other.player !== id || c === conn) continue;
       this.conns.delete(c);
       send(c, sameSession(other) ? { t: 'reject', message: 'Replaced by a newer connection', retry: true } : { t: 'reject', message: 'You joined this table from another tab' });
       setTimeout(() => c.close(), 500);
     }
-    mine.player = player.id;
-    send(conn, { t: 'welcome', you: player.id, state: this.engine.state, online: this.online(), watching: this.watching() });
+    mine.player = id;
+    send(conn, { t: 'welcome', you: id, state: this.engine.state, online: this.online(), watching: this.watching() });
     this.presence();
   }
 
@@ -603,7 +614,6 @@ export class NetClient {
   /** Counts the connections this session opens; sent in hello so the host can order them. */
   private attempt = 0;
   private readonly session = crypto.randomUUID();
-  private asking: PlayerId | null = null;
 
   constructor(
     readonly code: string,
@@ -639,7 +649,6 @@ export class NetClient {
 
   /** Ask the host for an AI player's seat, or (null) stop asking. */
   askSeat(seat: PlayerId | null) {
-    this.asking = seat;
     if (this.conn?.open) send(this.conn, { t: 'askSeat', seat });
     else this.cb.onSeatDenied('Not connected to the host');
   }
@@ -785,10 +794,10 @@ export class NetClient {
         this.welcomed = true;
         this.failures = 0;
         this.cb.onStatus('connected');
-        // a seat we asked for: from now on we come back as a player
-        if (typeof msg.you === 'string' && msg.you === this.asking) this.spectate = false;
-        this.asking = null;
-        this.cb.onWelcome(typeof msg.you === 'string' && !this.spectate ? msg.you : null, msg.state, sanitizeOnline(msg.online), sanitizeWatching(msg.watching));
+        // the host has us in a seat (even if we'd just stopped asking): from now on
+        // we come back as a player, or a reconnect would leave that seat empty
+        if (typeof msg.you === 'string') this.spectate = false;
+        this.cb.onWelcome(typeof msg.you === 'string' ? msg.you : null, msg.state, sanitizeOnline(msg.online), sanitizeWatching(msg.watching));
         return;
       case 'action':
         if (looksLikeEnvelope(msg.env)) this.cb.onAction(msg.env);
@@ -801,7 +810,6 @@ export class NetClient {
       case 'error':
         return this.cb.onError(messageText(msg.message, 'Something went wrong'));
       case 'seatDenied':
-        this.asking = null;
         return this.cb.onSeatDenied(messageText(msg.message, 'The host said no'));
       case 'reject':
         if (msg.retry === true) return this.retry(messageText(msg.message, 'Trying again…'));
