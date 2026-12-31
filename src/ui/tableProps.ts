@@ -105,10 +105,20 @@ export interface Food {
   r: number;
   /** Where it bubbles, like the drink in the jug. */
   bubbles?: FoamSpot;
+  /** What's floating in it lies the other way round, so two bowls don't look like copies. */
+  flip?: boolean;
 }
+const chowder = (x: number, y: number, r: number, flip = false): Food => {
+  const k = r / 43;
+  return { kind: 'chowder', x, y, r, flip, bubbles: { x, y: y - 4.5 * k, rx: 29 * k, ry: 15 * k } };
+};
 export const FOODS: Food[] = [
   { kind: 'mash', x: 409, y: 328, r: 31 },
-  { kind: 'chowder', x: 719, y: 680, r: 43, bubbles: { x: 719, y: 675.5, rx: 29, ry: 15 } },
+  chowder(719, 680, 43),
+  chowder(631, 539, 38, true),
+  chowder(733, 221, 28, true),
+  chowder(1303, 319, 32),
+  chowder(35, 313, 29, true),
 ];
 /** Half the size of a dish's picture, in its own units: room for a shadow and a spoon. */
 export const FOOD_HALF = 60;

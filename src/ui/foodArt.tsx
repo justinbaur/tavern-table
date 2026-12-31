@@ -1,5 +1,5 @@
-// Food on the tavern table that isn't in the painting: clam chowder in a bread
-// bowl, and mashed potatoes. Drawn over it, seen from the same angle: from above,
+// Food on the tavern table that isn't in the painting: clam chowder in bread
+// bowls, and mashed potatoes. Drawn over it, seen from the same angle: from above,
 // a little from the front. FOODS in tableProps.ts says where; the steam is
 // `Steam` in tableDraw.ts.
 
@@ -28,7 +28,7 @@ const many = (at: readonly (readonly [number, number, number])[], draw: (i: numb
 /** The liquid lies a little below the rim, so at the back you see the inside of the loaf. */
 const SOUP = 'M-34.4 -5 C-33 -14 -21 -21 -6 -22.4 C10 -23.6 30 -18 34.4 -6 C34.6 5 18 13 0 13 C-18 13 -33.6 5 -34.4 -5 Z';
 
-const CHOWDER = (
+const chowder = (flip = false) => (
   <>
     <defs>
       <Shade id="food-crust" from="#f7cf85" mid="#df9f4c" to="#a5601f" />
@@ -56,19 +56,21 @@ const CHOWDER = (
     </g>
     <path d={SOUP} fill="none" strokeWidth={1.5} />
     <path d="M-22 -14.6 L-18 -15.8 M3 -17.6 C8 -14.4 13 -14 18 -15.4" {...THIN} strokeWidth={0.8} />
-    {[[-15, 3.4], [-24, -2], [2, -11], [9, 5], [26, -7.6], [-9, -10]].map(([x, y]) => <ellipse key={x} cx={x} cy={y} rx={0.9} ry={0.7} fill="#3a2018" stroke="none" />)}
-    <path d="M-12.6 7.4 L-13 9.4 M19.6 3 L19 5 M23.6 0.4 L26 -0.4 M-26.4 3.4 L-25.4 5" {...THIN} stroke="#a04a30" />
-    {/* bubbles gathered at the edge; the ones that come and go are the jug's too (`bubbles` in FOODS) */}
-    {[[-30, -2, 1.9], [-27, 0.8, 1.3], [-30.4, 1.6, 1], [29.4, 1, 1.8], [26.6, 3.2, 1.2], [-1, 10.4, 1.5], [2.2, 10.8, 1]].map(([x, y, r]) => (
-      <g key={x}>
-        <circle cx={x} cy={y} r={r} fill="#f3e6ca" fillOpacity={0.85} stroke="#a87f52" strokeWidth={0.6} />
-        <circle cx={x - r * 0.35} cy={y - r * 0.35} r={r * 0.28} fill="#ffffff" stroke="none" />
-      </g>
-    ))}
-    {/* and what's in it: potatoes, bacon and parsley, half sunk */}
-    {many([[-11, -5, 16], [12, -10, -18], [15, 2, 30]], () => <path d="M-4.4 -3 L3 -4 L4.6 2 L-3 3.6 Z" fill="#f1cf74" strokeWidth={0.9} />)}
-    {many([[-2, -14, 28], [22, -9, -40], [-20, 3, -24]], () => <path d="M-3.2 -1.4 C-1 -2.2 1 -0.6 3.2 -1.4 V1.4 C1 2.2 -1 0.6 -3.2 1.4 Z" fill="#a8402c" strokeWidth={0.7} />)}
-    {many([[3, -4, 20], [-18, -11, 70], [7, -15, 0], [-15.6, -1, 100], [20, 4.6, 40], [-6, 3, 60]], () => <path d="M-2.4 0 C-1 -2.2 1 -2.2 2.4 0 C1 1.8 -1 1.8 -2.4 0 Z" fill="#5f9440" strokeWidth={0.6} />)}
+    <g transform={flip ? 'scale(-1 1)' : undefined}>
+      {[[-15, 3.4], [-24, -2], [2, -11], [9, 5], [26, -7.6], [-9, -10]].map(([x, y]) => <ellipse key={x} cx={x} cy={y} rx={0.9} ry={0.7} fill="#3a2018" stroke="none" />)}
+      <path d="M-12.6 7.4 L-13 9.4 M19.6 3 L19 5 M23.6 0.4 L26 -0.4 M-26.4 3.4 L-25.4 5" {...THIN} stroke="#a04a30" />
+      {/* bubbles gathered at the edge; the ones that come and go are the jug's too (`bubbles` in FOODS) */}
+      {[[-30, -2, 1.9], [-27, 0.8, 1.3], [-30.4, 1.6, 1], [29.4, 1, 1.8], [26.6, 3.2, 1.2], [-1, 10.4, 1.5], [2.2, 10.8, 1]].map(([x, y, r]) => (
+        <g key={x}>
+          <circle cx={x} cy={y} r={r} fill="#f3e6ca" fillOpacity={0.85} stroke="#a87f52" strokeWidth={0.6} />
+          <circle cx={x - r * 0.35} cy={y - r * 0.35} r={r * 0.28} fill="#ffffff" stroke="none" />
+        </g>
+      ))}
+      {/* and what's in it: potatoes, bacon and parsley, half sunk */}
+      {many([[-11, -5, 16], [12, -10, -18], [15, 2, 30]], () => <path d="M-4.4 -3 L3 -4 L4.6 2 L-3 3.6 Z" fill="#f1cf74" strokeWidth={0.9} />)}
+      {many([[-2, -14, 28], [22, -9, -40], [-20, 3, -24]], () => <path d="M-3.2 -1.4 C-1 -2.2 1 -0.6 3.2 -1.4 V1.4 C1 2.2 -1 0.6 -3.2 1.4 Z" fill="#a8402c" strokeWidth={0.7} />)}
+      {many([[3, -4, 20], [-18, -11, 70], [7, -15, 0], [-15.6, -1, 100], [20, 4.6, 40], [-6, 3, 60]], () => <path d="M-2.4 0 C-1 -2.2 1 -2.2 2.4 0 C1 1.8 -1 1.8 -2.4 0 Z" fill="#5f9440" strokeWidth={0.6} />)}
+    </g>
   </>
 );
 
@@ -105,18 +107,19 @@ const MASH = (
   </>
 );
 
-const ART: Record<Food['kind'], ReactNode> = { chowder: CHOWDER, mash: MASH };
+const art = ({ kind, flip }: Food) => (kind === 'mash' ? MASH : chowder(flip));
 
 /** In percent of the painting, so it goes wherever that does. */
 const pct = (v: number, of: number) => `${(v / of) * 100}%`;
 
 /** Never changes, so it's drawn once. */
 export const TableFood = memo(function TableFood() {
-  return FOODS.map(({ kind, x, y, r }) => {
+  return FOODS.map((food, i) => {
+    const { kind, x, y, r } = food;
     const half = (r * FOOD_HALF) / 46; // the dishes are 46 or so from the middle to the edge
     return (
       <svg
-        key={kind}
+        key={i}
         className="table-food"
         viewBox={`${-FOOD_HALF} ${-FOOD_HALF} ${FOOD_HALF * 2} ${FOOD_HALF * 2}`}
         style={{ left: pct(x - half, 1344), top: pct(y - half, 756), width: pct(half * 2, 1344), height: pct(half * 2, 756) }}
@@ -133,7 +136,7 @@ export const TableFood = memo(function TableFood() {
           </radialGradient>
         </defs>
         <ellipse cx={5} cy={14} rx={54} ry={44} fill={`url(#food-under-${kind})`} stroke="none" />
-        {ART[kind]}
+        {art(food)}
       </svg>
     );
   });

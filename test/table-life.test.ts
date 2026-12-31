@@ -6,7 +6,7 @@ import { AREA_H, AREA_W, TAVERN_BG, areaRects } from '../src/game/geometry';
 import { createInitialState } from '../src/game/reducer';
 import type { CardDef, Deck, PlayerId } from '../src/game/types';
 import { candleSize, tableEvents, type TableEvent } from '../src/ui/tableEvents';
-import { FLAMES, FLAME_PAD, FOAMS, FOODS, GLINTS, PILLARS, POTIONS } from '../src/ui/tableProps';
+import { FLAMES, FLAME_PAD, FOAMS, FOODS, GLINTS, PILLARS, POTIONS, RUNES } from '../src/ui/tableProps';
 
 const def = (id: string, typeLine: string, colorIdentity: string[]): CardDef => ({
   id, name: id, layout: 'normal', typeLine, cmc: 1, colorIdentity, faces: [{ name: id, typeLine }], images: [`https://cards.scryfall.io/normal/front/${id}.jpg`],
@@ -129,6 +129,9 @@ describe('the pictures match where they are drawn', () => {
       }
       for (const f of FLAMES) expect(gap(f.x, f.y - f.h / 2), `${kind} and a flame`).to.be.above(5);
       for (const [px, py] of [...GLINTS, ...FOAMS.map((f) => [f.x + f.rx, f.y] as const)]) expect(gap(px, py), kind).to.be.above(5);
+      for (const [px, py] of RUNES.flat()) expect(gap(px, py), `${kind} and a rune`).to.be.above(5);
+      for (const o of FOODS) if (o.x !== x) expect(gap(o.x, o.y) - o.r, 'two dishes').to.be.above(5);
+      expect(Math.min(x - r, y - r, 1344 - x - r, 756 - y - r), `${kind} and the edge of the table`).to.be.above(3);
     }
   });
   it('every seat has a candle, every colour a potion, and everything is on the table', () => {
