@@ -1,4 +1,2 @@
 - AI Bot needs to block more often
-- Allow us to pet the dog
-- The big gray dog doesn't move its legs
 - Don't limit the amount of text rsponded with in chat

@@ -53,6 +53,30 @@ export function listeners(s: GameState, e: LogEntry, bots: PlayerId[], last: Par
   return between.length ? [] : [partner];
 }
 
+/**
+ * A stop for a model that never finishes, not a length to aim for: some 700
+ * words. With the prompt it fits Ollama's default context of 4096 tokens.
+ */
+export const REPLY_TOKENS = 1000;
+
+/**
+ * What the model wrote as one chat line: all of it, without its own name in
+ * front, quotes around it or markdown. Small models sometimes go on to write the
+ * other side of the talk as well; that part goes. `ranOut`: it hit
+ * `REPLY_TOKENS`, so end on a whole sentence.
+ */
+export function spoken(text: string, me: string, names: readonly string[], ranOut = false): string {
+  const own = (l: string) => l.toLowerCase().startsWith(`${me.toLowerCase()}:`);
+  const lines = text.split('\n').map((l) => l.replace(/\*\*|^\s*#+ /g, '').trim());
+  const end = lines.findIndex((l) => !own(l) && names.some((n) => l.toLowerCase().startsWith(`${n.toLowerCase()}:`)));
+  const all = (end < 0 ? lines : lines.slice(0, end))
+    .map((l) => (own(l) ? l.slice(me.length + 1).trim() : l).replace(/^["“]([^"“”]*)["”]$/, '$1'))
+    .filter(Boolean)
+    .join(' ');
+  const finished = /[.!?]["”)]?$/;
+  return ranOut && !finished.test(all) ? all.replace(/^(.*[.!?]["”)]?)\s.*$/, '$1') : all;
+}
+
 const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
 
 /**
@@ -91,13 +115,13 @@ export function conversation(s: GameState, me: PlayerId, line: { seq: number; fr
   const lines = s.log.filter((e) => e.kind === 'chat' && e.actor && e.seq < line.seq).slice(-6);
   for (const e of lines) {
     // its own calls ("🛡️ I block…", "Murder on Bear: …") aren't small talk to go on in the style of
-    if (e.actor === me && /^[^\p{L}"]|: /u.test(e.text)) continue;
-    const text = clip(e.text, 200);
+    if (e.actor === me && /^[^\p{L}"]|^[^.!?]*: /u.test(e.text)) continue;
+    const text = clip(e.text, 500);
     if (e.actor === me) out.push({ role: 'assistant', text, toolCalls: [] });
     else out.push({ role: 'user', text: `${s.players[e.actor!]?.name ?? 'Someone'}: ${text}` });
   }
   while (out[0]?.role === 'assistant') out.shift();
-  out.push({ role: 'user', text: `${line.from}: ${line.text.slice(0, 300)}` });
+  out.push({ role: 'user', text: `${line.from}: ${line.text}` });
   // one message per turn of the talk: some servers insist on it
   return out.reduce<ChatMsg[]>((all, m) => {
     const prev = all.at(-1);

@@ -4,7 +4,7 @@
 // model as text; nothing here throws into the UI.
 
 import type { Action, Dest } from '../game/actions';
-import type { CardDef, CardId, CardInstance, GameState, PlayerId } from '../game/types';
+import { MAX_BOT_CHAT, type CardDef, type CardId, type CardInstance, type GameState, type PlayerId } from '../game/types';
 import { lastSeq } from './combat';
 import { bestFinds, comesIn } from './autopilot';
 import { effectCalls, effectHints, searchDest, searchFor, type Place } from './effects';
@@ -133,7 +133,7 @@ export const TOOLS: ToolDef[] = [
       required: ['attackers', 'player'],
     },
   },
-  { name: 'chat', description: 'Say something to the table (short, in character).', parameters: { type: 'object', properties: { text: { type: 'string', maxLength: 300 } }, required: ['text'] } },
+  { name: 'chat', description: 'Say something to the table, in character.', parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } },
   { name: 'roll', description: 'Roll a die for everyone to see.', parameters: { type: 'object', properties: { sides: { type: 'integer', minimum: 2, maximum: 100 } }, required: ['sides'] } },
   {
     name: 'create_token',
@@ -516,7 +516,7 @@ async function run(call: Pick<ToolCall, 'name' | 'input'>, ctx: ToolCtx): Promis
     }
 
     case 'chat': {
-      const text = str(input.text).slice(0, 300);
+      const text = str(input.text).slice(0, MAX_BOT_CHAT);
       if (!text) return 'Nothing to say.';
       return act({ type: 'chat', text }, 'Said.');
     }

@@ -80,6 +80,8 @@ export const LIMITS = {
   triggers: 40,
   /** Guided play: how long one question may take before the standard play is used. */
   askMs: 20_000,
+  /** How long a chat reply may take: they can be long, and nothing waits for them. */
+  chatMs: 90_000,
 };
 
 type Job = {
@@ -626,7 +628,7 @@ export class BotDriver {
       case 'react':
         return `It's ${s.players[s.turn.active!]?.name}'s turn, ${s.turn.step} step. You have open mana. Do you want to respond with an instant or an ability? If not, just call done.${memory}`;
       case 'chat':
-        return `${job.from} said to you in chat: "${job.text.slice(0, 300)}". Reply with a short chat line (or act, if it calls for it), then call done.${memory}`;
+        return `${job.from} said to you in chat: "${job.text}". Reply in chat (or act, if it calls for it), then call done.${memory}`;
       default:
         return '';
     }
@@ -745,7 +747,7 @@ export class BotDriver {
         if (!model || !live()) return null;
         const abort = new AbortController();
         this.aborts.add(abort);
-        const timer = setTimeout(() => abort.abort(), LIMITS.askMs);
+        const timer = setTimeout(() => abort.abort(), job.kind === 'chat' ? LIMITS.chatMs : LIMITS.askMs);
         status('thinking…');
         try {
           return await model.complete(system, messages, tools, abort.signal, opts);

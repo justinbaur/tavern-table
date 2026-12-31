@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import type { CardId } from '../game/types';
+import { MAX_CHAT, type CardId } from '../game/types';
 import { isOut } from '../game/status';
 import { isMobile } from '../mobile';
 import { dispatch, useStore, type ViewerMode } from '../store';
@@ -286,7 +286,7 @@ export function LogPanel() {
         <div className="chat chat-off muted small">You're watching, so you can't chat.</div>
       ) : (
         <form onSubmit={send} className="chat">
-          <input placeholder={talksTo ? `Chat, or talk to ${talksTo}…` : 'Chat…'} value={text} onChange={(e) => setText(e.target.value)} maxLength={500} />
+          <input placeholder={talksTo ? `Chat, or talk to ${talksTo}…` : 'Chat…'} value={text} onChange={(e) => setText(e.target.value)} maxLength={MAX_CHAT} />
         </form>
       )}
     </aside>

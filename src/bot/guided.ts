@@ -7,7 +7,7 @@
 // Every move still goes through runTool, so the same checks apply as for a
 // model that plays the turn itself.
 
-import type { CardDef, CardId, CardInstance, GameState, PlayerId } from '../game/types';
+import { MAX_BOT_CHAT, type CardDef, type CardId, type CardInstance, type GameState, type PlayerId } from '../game/types';
 import {
   aimsOf,
   priceOf,
@@ -53,7 +53,7 @@ import { canAttack, isCreature, ptNums, type PendingAttack } from './options';
 import type { AskOptions, ChatMsg, Completion } from './providers';
 import { cameIn } from './sickness';
 import { arrive, runTool, tapFor, TOOLS, type ToolCall, type ToolCtx, type ToolDef } from './tools';
-import { conversation, mentions, plainAnswer, scene, smallTalk } from './talk';
+import { REPLY_TOKENS, conversation, mentions, plainAnswer, scene, smallTalk, spoken } from './talk';
 import { attackTriggers, type Trigger } from './triggers';
 import { frontFace, isLand } from './view';
 
@@ -96,6 +96,8 @@ const HARD_CARD_TOOLS = ['draw', 'create_token', 'add_counter', 'change_life', '
 
 const nameOf = (s: GameState, c: CardInstance) => (s.defs[c.defId] && !c.faceDown ? frontFace(s.defs[c.defId], c.transformed).name : 'a face-down card');
 const oneLine = (t: string, n = 160) => t.replace(/\s*\n\s*/g, ' / ').slice(0, n);
+/** The same, for saying it in chat: nothing left out. */
+const whole = (t: string) => oneLine(t, Infinity);
 
 /** The effect without "When this creature enters," in front. */
 const effectOnly = (line: string) => line.replace(/^when(ever)? [^,]*\benters( the battlefield)?, (.)/i, (_, __, ___, c: string) => c.toUpperCase());
@@ -152,7 +154,7 @@ export class GuidedPlay {
   }
 
   private say(text: string) {
-    this.d.ctx.act({ type: 'chat', text: text.slice(0, 480) });
+    this.d.ctx.act({ type: 'chat', text: text.slice(0, MAX_BOT_CHAT) });
   }
 
   /** Ask the model to choose. Option 0 is the standard play, used whenever there's no usable answer. */
@@ -367,7 +369,7 @@ export class GuidedPlay {
   }
 
   private async modes(id: CardId, name: string, modes: GoodMode[], t?: Trigger) {
-    this.say(`${name}: I choose "${modes.map((m) => oneLine(m.text, 120)).join('" and "')}"`);
+    this.say(`${name}: I choose "${modes.map((m) => whole(m.text)).join('" and "')}"`);
     for (const m of modes) {
       // "destroy target artifact" and "destroy target creature": not the same artifact creature twice
       const again = m.target && !this.fresh([m.target]).length;
@@ -421,7 +423,7 @@ export class GuidedPlay {
       // "…to your hand. Create a Food token."
       const more = line.split(/(?<=\.) /).filter((x) => !recursion(x));
       const rest = more.filter((x) => ['announce', 'wipe', 'target'].includes(lineRoute(x))).join(' ');
-      if (rest) this.say(`${name}: ${oneLine(rest)}`);
+      if (rest) this.say(`${name}: ${whole(rest)}`);
       return this.run(more.flatMap((x) => ownHalf(x, this.h(id))), times, id);
     }
     if (route === 'target' || target) return this.target(id, title, line, times, target);
@@ -566,7 +568,7 @@ export class GuidedPlay {
     for (const t of ts) if ('card' in t && who(t) !== this.me) this.aimed.add(t.card.id);
     const on = ts.map((t) => ('player' in t ? p(t.player) : `${who(t) === this.me ? 'my' : `${p(who(t))}'s`} ${nameOf(this.s, t.card)}`));
     const others = [...new Set(ts.map(who))].filter((id) => id !== this.me).map(p);
-    this.say(`${name} on ${on.join(' and ')}: ${oneLine(effectOnly(line), 180)}${others.length ? ` ${others.join(' and ')}, please do that.` : ''}`);
+    this.say(`${name} on ${on.join(' and ')}: ${whole(effectOnly(line))}${others.length ? ` ${others.join(' and ')}, please do that.` : ''}`);
   }
 
   /** Text the code can't read: a short tool run about this one card, with only the tools that could matter. */
@@ -598,7 +600,7 @@ export class GuidedPlay {
     }
     ctx.finished.done = false;
     // be open about it, so the table can put it right
-    if (!did) this.say(`${name}: "${oneLine(line, 200)}" I didn't do anything for this. If I should have, the host can right-click my cards to put it right.`);
+    if (!did) this.say(`${name}: "${whole(line)}" I didn't do anything for this. If I should have, the host can right-click my cards to put it right.`);
   }
 
   private async planeswalkers() {
@@ -759,23 +761,14 @@ export class GuidedPlay {
     if (known) return this.say(known);
     const res = await this.d.complete(
       `You are ${this.name}, an AI player with the manner of a cheerful, slightly boastful tavern regular. You are playing Magic: The Gathering against ${from}, and ${from} is talking to you.
-Reply to what ${from} just said with one short sentence of your own, like a friend across the table: answer the question if there is one, tease back if you're teased. Say "I" and "my" for your side and "you" for ${from}'s. If you mention a card or a number, it must be one of these facts:
+Reply to what ${from} just said in your own words, like a friend across the table: answer the question if there is one, tease back if you're teased. Keep small talk to a sentence or two, but when ${from} asks for a story or an explanation, take all the room it needs and finish it. Plain text only, no lists. Say "I" and "my" for your side and "you" for ${from}'s. If you mention a card or a number, it must be one of these facts:
 
 ${scene(this.s, this.me)}`,
       conversation(this.s, this.me, { seq, from, text }),
       [],
-      { maxTokens: 70, temperature: 0.6 },
+      { maxTokens: REPLY_TOKENS, temperature: 0.6 },
     );
-    const said = (res?.text ?? '')
-      .split('\n')
-      .map((l) => l.trim())
-      .find(Boolean);
-    const reply = (said ?? '')
-      .replace(new RegExp(`^${this.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*:\\s*`, 'i'), '')
-      .replace(/^["“]|["”]$/g, '')
-      // cut off by the length limit: end on a whole sentence
-      .replace(/([.!?])[^.!?]*$/, (all, end: string) => (res?.stop === 'max' ? end : all))
-      .trim();
+    const reply = spoken(res?.text ?? '', this.name, this.s.order.map((id) => this.s.players[id].name), res?.stop === 'max');
     this.say(this.givesAway(reply) || !reply ? smallTalk(from, text, seq) : reply);
   }
 
@@ -818,7 +811,7 @@ ${scene(this.s, this.me)}`,
         this.say(`${name}, ${from}? ${ask.what} Tell me the number.`);
         return { ...q, kind: 'number' };
       }
-      this.say(`${name}, ${from}: which one? ${ask.options.map((o, i) => `(${i + 1}) ${oneLine(o, 90)}`).join(' ')}`);
+      this.say(`${name}, ${from}: which one? ${ask.options.map((o, i) => `(${i + 1}) ${whole(o)}`).join(' ')}`);
       return { ...q, kind: 'mode', options: ask.options };
     }
 
@@ -854,7 +847,7 @@ ${scene(this.s, this.me)}`,
       // "…4 damage instead" doesn't matter to a creature that's gone
       const gone = c && this.s.cards[c.id]?.zone !== 'battlefield';
       const unsure: Reading['unsure'] = r.unsure.filter((x) => !(gone && /\binstead\b/i.test(x)));
-      if (unsure.length) said.push(`I can't work this out myself: "${oneLine(unsure.join(' '), 150)}" If it does something to me, tell me, like "your ${label ?? 'Bear'} dies".`);
+      if (unsure.length) said.push(`I can't work this out myself: "${whole(unsure.join(' '))}" If it does something to me, tell me, like "your ${label ?? 'Bear'} dies".`);
     }
     this.say(`${name}: ${said.join(' ') || 'nothing changes for me.'}`);
     return q;

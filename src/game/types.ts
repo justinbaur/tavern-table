@@ -280,3 +280,6 @@ export const ABILITY_MARKERS = [
 /** Maximum hand size at cleanup. Only ever warned about, never enforced. */
 export const MAX_HAND = 7;
 export const LOG_LIMIT = 300;
+/** Longest chat line, in characters. An AI player's is only there to keep the saved game small: `REPLY_TOKENS` runs out first. */
+export const MAX_CHAT = 500;
+export const MAX_BOT_CHAT = 6000;

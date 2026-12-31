@@ -4,7 +4,7 @@ import { HostEngine } from '../src/game/host';
 import { createInitialState } from '../src/game/reducer';
 import type { CardDef, Deck, PlayerId } from '../src/game/types';
 import { BotDriver, LIMITS, canRespond, mulliganAction, type DriverDeps } from '../src/bot/driver';
-import { listeners, mentions, TALK_MS } from '../src/bot/talk';
+import { listeners, mentions, TALK_MS, spoken } from '../src/bot/talk';
 import { incoming } from '../src/bot/incoming';
 import { runTool, type ToolCtx } from '../src/bot/tools';
 import { buildView, landColors, newBook } from '../src/bot/view';
@@ -1623,7 +1623,7 @@ describe('AI players: guided responses and chat', () => {
     d.start();
     t.act(t.host, { type: 'chat', text: 'hi Grimble' });
     await settle();
-    expect(chats(t).at(-1)).to.equal('Well met!');
+    expect(chats(t).at(-1)).to.equal('Well met! more');
     expect(asked.join()).to.not.include('Secret Beast');
     t.act(t.host, { type: 'chat', text: 'Grimble, your Bear dies' });
     await settle();
@@ -2440,6 +2440,45 @@ describe('AI players: table talk', () => {
     const at = said.findIndex((e) => e.text === 'Fine evening for it.');
     expect(at).to.be.greaterThan(-1);
     expect(t.state().log.findIndex((e) => e.text === 'Fine evening for it.')).to.be.lessThan(t.state().log.findIndex((e) => /turn/i.test(e.text) && e.seq > said[at].seq));
+  });
+
+  it('says all of a long reply, over several paragraphs', async () => {
+    const t = guidedTable([], 0);
+    t.act(t.host, { type: 'passTurn' });
+    const story = Array.from({ length: 60 }, (_, i) => `Sentence ${i} of the tale of the dragon and the cook.`);
+    const { p } = guidedProvider(() => `${story.slice(0, 30).join(' ')}\n\n${story.slice(30).join(' ')}`);
+    const { d } = driverFor(t, p);
+    d.start();
+    t.act(t.host, { type: 'chat', text: 'tell me a story' });
+    await settle();
+    d.stop();
+    expect(story.join(' ').length).to.be.greaterThan(3000);
+    expect(chats(t).at(-1)).to.equal(story.join(' '));
+  });
+
+  it('tidies what the model wrote without losing any of its own words', () => {
+    const say = (text: string, ranOut = false) => spoken(text, 'Grimble', ['Alice', 'Grimble'], ranOut);
+    expect(say('Grimble: "Well met!"')).to.equal('Well met!');
+    expect(say('**Ha!** You said "nice try".\n\nSo did I.')).to.equal('Ha! You said "nice try". So did I.');
+    expect(say('Two reasons: a dragon.\n- And another dragon')).to.equal('Two reasons: a dragon. - And another dragon');
+    // it went on to write the other side too
+    expect(say('Your turn.\nAlice: I pass.\nGrimble: Good.')).to.equal('Your turn.');
+    // only a reply that hit the stop loses its unfinished end
+    expect(say('One. Two at 3.5 mana! And th', true)).to.equal('One. Two at 3.5 mana!');
+    expect(say('One. Two.', true)).to.equal('One. Two.');
+    expect(say('One. And th')).to.equal('One. And th');
+  });
+
+  it('reads out all of a long card text', async () => {
+    const long = `Target creature an opponent controls ${'gets a very long and winding curse, and '.repeat(8)}is put on the bottom of its owner's library.`;
+    const t = guidedTable([sorcery('Long Curse', '{G}', long)], 1);
+    put(t, t.host, 'Ogre', 'Creature — Ogre', { power: '4', toughness: '4' });
+    const { d } = driverFor(t, guidedProvider(() => '{"pick":1}').p);
+    d.start();
+    await settle();
+    d.stop();
+    const about = chats(t).filter((c) => c.includes('Long Curse'));
+    expect(about.join('\n')).to.include("is put on the bottom of its owner's library.");
   });
 
   it('knows who a line is for', () => {

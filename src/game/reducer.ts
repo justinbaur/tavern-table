@@ -13,6 +13,8 @@ import {
   HIDDEN_ZONES,
   ABILITY_MARKERS,
   LOG_LIMIT,
+  MAX_BOT_CHAT,
+  MAX_CHAT,
   MAX_ABILITIES,
   MAX_BOARD_DICE,
   MAX_COUNTER_KINDS,
@@ -1216,7 +1218,7 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
       return;
     }
     case 'chat': {
-      const text = a.text.trim().slice(0, 500);
+      const text = a.text.trim().slice(0, d.players[actor!]?.bot ? MAX_BOT_CHAT : MAX_CHAT);
       if (text) log(d, actor, t, text, { kind: 'chat' });
       return;
     }

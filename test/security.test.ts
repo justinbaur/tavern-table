@@ -6,7 +6,7 @@ import type { DataConnection } from 'peerjs';
 import { ActionError } from '../src/game/actions';
 import { HostEngine, prepareResume } from '../src/game/host';
 import { createInitialState } from '../src/game/reducer';
-import { MAX_COUNTER_KINDS, MAX_TOKEN_KINDS, MAX_TOKENS, TOKEN_DEFS_KEPT, type CardDef, type Deck, type GameState } from '../src/game/types';
+import { MAX_BOT_CHAT, MAX_CHAT, MAX_COUNTER_KINDS, MAX_TOKEN_KINDS, MAX_TOKENS, TOKEN_DEFS_KEPT, type CardDef, type Deck, type GameState } from '../src/game/types';
 import { isSafeImageUrl, safeImage, validateIntent } from '../src/game/validate';
 import { NetClient, type ClientCallbacks } from '../src/net/peer';
 import { CODE_LENGTH, HOST_RX_LIMITS, looksLikeEnvelope, looksLikeState, messageCost, newRoomCode, Receiver, seatKeyOf, send } from '../src/net/protocol';
@@ -190,6 +190,18 @@ describe('security: resource limits (M2)', () => {
     send({ open: true, send: (d: string) => out.push(d) } as unknown as DataConnection, msg as never);
     return out;
   }
+
+  it('keeps the long chat lines for AI players', () => {
+    const { engine, host, guest } = lobby();
+    engine.apply(host, { type: 'addBot', name: 'Grimble', via: 'x' });
+    const bot = engine.state.order.find((id) => engine.state.players[id].bot)!;
+    const last = () => engine.state.log.at(-1)!.text.length;
+    engine.apply(guest, { type: 'chat', text: 'x'.repeat(MAX_BOT_CHAT) });
+    expect(last()).to.equal(MAX_CHAT);
+    engine.apply(bot, { type: 'chat', text: 'x'.repeat(MAX_BOT_CHAT) });
+    expect(last()).to.equal(MAX_BOT_CHAT);
+    expect(() => engine.apply(bot, { type: 'chat', text: 'x'.repeat(MAX_BOT_CHAT + 1) })).to.throw(ActionError);
+  });
 
   it('reassembles chunked messages and ignores replayed chunks', () => {
     const got: unknown[] = [];
