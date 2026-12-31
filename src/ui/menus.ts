@@ -7,7 +7,7 @@ import { isMine } from '../game/reducer';
 import { isOut } from '../game/status';
 import { ABILITY_MARKERS, MAX_DICE, type CardId, type PileZone, type PlayerId } from '../game/types';
 import { isMobile } from '../mobile';
-import { dispatch, useStore, type MenuItem } from '../store';
+import { askSeat, dispatch, removeWatcher, unban, useStore, type MenuItem } from '../store';
 import { aimChoices, reachOf } from './aim';
 import { hasRoom } from './roomRoutes';
 import { askNumber, canFix, cardOps, dispatchFor, fixOps, fixTargets, libraryOps, openViewer, targets, type CardOps } from './ops';
@@ -18,7 +18,7 @@ const S = () => useStore.getState();
 export function showMenu(e: { clientX: number; clientY: number; preventDefault(): void }, items: MenuItem[], forSpectators = false) {
   e.preventDefault();
   if (!items.length) return; // nothing you may do here (e.g. another player's cards)
-  if (S().spectating && !forSpectators) return; // spectators can't change anything
+  if (S().spectating && !forSpectators) return; // spectators can't move cards
   S().set({ menu: { x: e.clientX, y: e.clientY, items } });
 }
 
@@ -328,9 +328,36 @@ export function diceMenu(): MenuItem[] {
 }
 
 /** The ☰ button: view options, help and leaving. Spectators get it too. */
+/** For a spectator: the AI players whose seat they can ask for. */
+export function seatMenu(): MenuItem[] {
+  const { game, askedSeat } = S();
+  const name = (id: PlayerId) => game!.players[id]?.name ?? 'the AI player';
+  if (askedSeat) return [{ label: `Stop asking for ${name(askedSeat)}'s seat`, onClick: () => askSeat(null) }];
+  return (game?.order ?? []).filter((id) => game!.players[id].bot && !isOut(game!.players[id])).map((id) => ({ label: `Take over from 🤖 ${name(id)}`, onClick: () => askSeat(id) }));
+}
+
+export const banWatcher = (id: number, name: string) =>
+  confirm(`Ban ${name} from this table? They can't watch or join it again unless you let them back in.`) && removeWatcher(id, true);
+
+/** For the host: who's watching, and who isn't let in. */
+export function watcherMenu(): MenuItem[] {
+  const { watchers, bans } = S();
+  return [
+    ...watchers.flatMap((w): MenuItem[] => [
+      { label: `👁 ${w.name}`, disabled: true },
+      { label: `Remove ${w.name}`, onClick: () => removeWatcher(w.id) },
+      { label: `Ban ${w.name}…`, onClick: () => void banWatcher(w.id, w.name) },
+    ]),
+    ...(watchers.length && bans.length ? [{ divider: true, label: '' }] : []),
+    ...bans.map((b) => ({ label: `Let ${b.name} back in`, onClick: () => unban(b.key) })),
+  ];
+}
+
 export function moreMenu(): MenuItem[] {
   const { snap, showLog, sounds, ambience, tableTheme, tableMotion, botsPaused, spectating, role, game, set, leave } = S();
   const hasBots = role === 'host' && Object.values(game?.players ?? {}).some((p) => p.bot);
+  const seats = spectating ? seatMenu() : [];
+  const watchers = role === 'host' ? watcherMenu() : [];
   return [
     { label: `${snap ? '✓ ' : ''}Snap to grid`, onClick: () => set({ snap: !snap }) },
     { label: `${showLog ? '✓ ' : ''}Show log`, hint: 'L', onClick: () => set({ showLog: !showLog }) },
@@ -340,6 +367,8 @@ export function moreMenu(): MenuItem[] {
     { label: isMobile() ? 'Touch controls' : 'Keyboard shortcuts', hint: '?', onClick: () => set({ showHelp: true }) },
     { label: 'Rules glossary', hint: '⇧G', onClick: () => set({ glossary: '' }) },
     ...(hasBots ? [{ label: botsPaused ? '▶ Resume AI players' : '⏸ Pause AI players', onClick: () => set({ botsPaused: !botsPaused }) }] : []),
+    ...(watchers.length ? [{ label: 'Spectators', submenu: watchers }] : []),
+    ...seats,
     { divider: true, label: '' },
     ...(spectating ? [] : [{ label: 'Concede', onClick: () => confirm('Concede the game?') && dispatch({ type: 'concede' }) }]),
     { label: spectating ? 'Stop watching' : 'Leave table', onClick: () => confirm('Leave this table?') && leave() },

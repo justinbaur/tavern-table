@@ -7,7 +7,7 @@
 // Every move still goes through runTool, so the same checks apply as for a
 // model that plays the turn itself.
 
-import { MAX_BOT_CHAT, type CardDef, type CardId, type CardInstance, type GameState, type PlayerId } from '../game/types';
+import { MAX_CHAT, type CardDef, type CardId, type CardInstance, type GameState, type PlayerId } from '../game/types';
 import {
   aimsOf,
   priceOf,
@@ -154,7 +154,7 @@ export class GuidedPlay {
   }
 
   private say(text: string) {
-    this.d.ctx.act({ type: 'chat', text: text.slice(0, MAX_BOT_CHAT) });
+    this.d.ctx.act({ type: 'chat', text: text.slice(0, MAX_CHAT) });
   }
 
   /** Ask the model to choose. Option 0 is the standard play, used whenever there's no usable answer. */
@@ -746,29 +746,29 @@ export class GuidedPlay {
     for (const c of line?.cards ?? []) if (this.d.live()) await this.cast(c);
   }
 
-  /** Someone spoke to it: do what the table says happened to its cards, or just answer. */
-  async chat(from: string, text: string, seq: number) {
+  /** Someone spoke to it: do what the table says happened to its cards, or just answer. A spectator (`watching`) only gets an answer. */
+  async chat(from: string, text: string, seq: number, watching = false) {
     // attackers first: "your Bear dies" in a fight is the one that's fighting
     const mine = controlledBy(this.s, this.me).sort((a, b) => Number(b.tapped) - Number(a.tapped)).map((c) => ({ id: c.id, name: nameOf(this.s, c) }));
     // "I sacrifice Goblin" is about their own, unless they say the bot's name or "your"
-    const fates = mentions(text, this.name) || /\byours?\b/i.test(text) ? cardFates(text, mine) : [];
+    const fates = !watching && (mentions(text, this.name) || /\byours?\b/i.test(text)) ? cardFates(text, mine) : [];
     if (fates.length) {
       const done = this.d.heed(seq) ? this.applyFates(fates) : [];
       if (done.length) this.say(`OK: ${done.join(', ')}.`);
       return;
     }
-    const known = plainAnswer(this.s, this.me, text);
+    const known = plainAnswer(this.s, this.me, text, watching);
     if (known) return this.say(known);
     const res = await this.d.complete(
-      `You are ${this.name}, an AI player with the manner of a cheerful, slightly boastful tavern regular. You are playing Magic: The Gathering against ${from}, and ${from} is talking to you.
-Reply to what ${from} just said in your own words, like a friend across the table: answer the question if there is one, tease back if you're teased. Keep small talk to a sentence or two, but when ${from} asks for a story or an explanation, take all the room it needs and finish it. Plain text only, no lists. Say "I" and "my" for your side and "you" for ${from}'s. If you mention a card or a number, it must be one of these facts:
+      `You are ${this.name}, an AI player with the manner of a cheerful, slightly boastful tavern regular. ${watching ? `You are in a game of Magic: The Gathering. ${from} isn't playing. They're a friend who has pulled up a chair to watch, and they're talking to you.` : `You are playing Magic: The Gathering against ${from}, and ${from} is talking to you.`}
+Reply to what ${from} just said in your own words, like a friend across the table: answer the question if there is one, tease back if you're teased. Keep small talk to a sentence or two, but when ${from} asks for a story or an explanation, take all the room it needs and finish it. Plain text only, no lists. Say "I" and "my" for your side${watching ? '' : ` and "you" for ${from}'s`}. If you mention a card or a number, it must be one of these facts:
 
 ${scene(this.s, this.me)}`,
       conversation(this.s, this.me, { seq, from, text }),
       [],
       { maxTokens: REPLY_TOKENS, temperature: 0.6 },
     );
-    const reply = spoken(res?.text ?? '', this.name, this.s.order.map((id) => this.s.players[id].name), res?.stop === 'max');
+    const reply = spoken(res?.text ?? '', this.name, [from, ...this.s.order.map((id) => this.s.players[id].name)], res?.stop === 'max');
     this.say(this.givesAway(reply) || !reply ? smallTalk(from, text, seq) : reply);
   }
 

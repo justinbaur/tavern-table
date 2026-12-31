@@ -157,8 +157,10 @@ export interface LogEntry {
   /** Def ids referenced by the entry, rendered as hoverable thumbnails. */
   cards?: string[];
   kind?: 'chat' | 'system' | 'action';
-  /** The spectator who said this (`actor` is null): AI players don't listen to them. */
+  /** The spectator who said this (`actor` is null). AI players answer them, but nothing they say moves a card. */
   from?: string;
+  /** The AI player who said this, when someone has taken over its seat since. */
+  by?: string;
   /** Structured outcome of a die roll / coin flip, for the table animation. */
   roll?: LogRoll;
   /** A table-wide effect to play when this entry arrives. */
@@ -282,6 +284,5 @@ export const ABILITY_MARKERS = [
 /** Maximum hand size at cleanup. Only ever warned about, never enforced. */
 export const MAX_HAND = 7;
 export const LOG_LIMIT = 300;
-/** Longest chat line, in characters. An AI player's is only there to keep the saved game small: `REPLY_TOKENS` runs out first. */
-export const MAX_CHAT = 500;
-export const MAX_BOT_CHAT = 6000;
+/** Longest chat line, in characters: about two pages. It's only there to keep the saved game small. */
+export const MAX_CHAT = 6000;

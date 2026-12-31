@@ -5,7 +5,7 @@ import type { DataConnection } from 'peerjs';
 import { HostEngine } from '../../src/game/host';
 import { createInitialState } from '../../src/game/reducer';
 import { NetHost } from '../../src/net/peer';
-import type { HostMsg } from '../../src/net/protocol';
+import type { Ban, HostMsg, Watcher } from '../../src/net/protocol';
 
 /** A stand-in data channel: records what the host sends, and lets a test send messages to it. */
 export class FakeConn {
@@ -47,9 +47,9 @@ export async function until(cond: () => unknown, ms = 1000) {
 }
 
 /**
- * A few turns of the event loop. Not enough for a player joining: that hashes the
+ * A few turns of the event loop. Not enough for someone joining: that hashes the
  * clientId on another thread, which takes as long as the machine is busy, so wait
- * for the answer with `until`. Spectators aren't hashed.
+ * for the answer with `until`.
  */
 export const settle = async () => {
   for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
@@ -61,10 +61,16 @@ export const newClientId = () => `00000000-0000-4000-8000-${String(++ids).padSta
 export function hostTable() {
   const engine = new HostEngine(createInitialState('Alice'), Math.random);
   const presence: { online: string[]; watching: string[] }[] = [];
+  const watchers: Watcher[] = [];
+  const bans: Ban[] = [];
   const host = new NetHost('ABCDEF', engine, {
     onState: () => {},
     onStatus: () => {},
     onPresence: (online, watching) => presence.push({ online, watching }),
+    onWatchers: (w, b) => {
+      watchers.splice(0, watchers.length, ...w);
+      bans.splice(0, bans.length, ...b);
+    },
     onNet: () => {},
     onError: () => {},
   });
@@ -75,7 +81,7 @@ export function hostTable() {
   };
   /** One latency round, as the host's ping timer would run it. */
   const pingRound = () => (host as unknown as { pingAll(): void }).pingAll();
-  return { engine, host, presence, connect, pingRound };
+  return { engine, host, presence, watchers, bans, connect, pingRound };
 }
 
 /**

@@ -7,7 +7,7 @@
 // Any other provider plays through the tools itself (`loop`).
 //
 // Triggers: the bot's own turn, an attack on it (the Attack action, or one
-// declared in chat), a spell pointed at it, a chat line for it, and (if the host allows) a
+// declared in chat), a spell pointed at it, a chat line for it (spectators' too), and (if the host allows) a
 // chance to respond on other players' turns. Mulligans are decided in
 // code with no model call.
 //
@@ -70,10 +70,16 @@ export const LIMITS = {
   combatQuietPolls: 8,
   /** After announcing its blocks: quiet looks before damage, unless someone says "wait". */
   tricksQuietPolls: 10,
-  /** Chat lines and attacks waiting for one bot; more than this are ignored. */
+  /** Attacks and spells waiting for one bot; more than this are ignored. */
   waiting: 5,
-  /** Chat lines one person can have answered per minute, since each can be a model run on the host's computer or bill. */
-  chatPerMinute: 10,
+  /** The same for chat lines. */
+  chatWaiting: 20,
+  /**
+   * Chat lines one person can have answered per minute, since each can be a
+   * model run on the host's computer or bill. More than anyone types: it's
+   * there to stop a script.
+   */
+  chatPerMinute: 60,
   /** Spells and abilities one person can have answered per minute. */
   aimsPerMinute: 40,
   /** Triggers waiting to be carried out, for all bots together. */
@@ -89,7 +95,7 @@ type Job = {
   epoch?: number;
 } & (
   | { key: string; kind: 'turn'; bot: PlayerId; turn: number }
-  | { key: string; kind: 'chat'; bot: PlayerId; from: string; text: string; seq: number }
+  | { key: string; kind: 'chat'; bot: PlayerId; from: string; text: string; seq: number; /** A spectator: they get an answer, and nothing else happens. */ watching?: boolean }
   /** A spell or ability was pointed at it; `pick`: the card the caster chose from its hand. */
   | { key: string; kind: 'aim'; bot: PlayerId; aim: Aimed; answers?: Answers; pick?: { question: Extract<Question, { kind: 'card' }>; card: CardId } }
   | { key: string; kind: 'react'; bot: PlayerId; turn: number; step: string }
@@ -172,6 +178,12 @@ export function canRespond(s: GameState, bot: PlayerId): boolean {
   return instant || ability;
 }
 
+/** What a spectator is remembered by; no player id looks like it. */
+const watcherKey = (name: string) => `👁 ${name}`;
+
+/** All a model that plays through the tools may do when a spectator talks to it. */
+const TALK_TOOLS = new Set(['chat', 'look', 'done']);
+
 /** Jobs that run one after another, whatever else is going on. */
 interface Lane {
   jobs: Job[];
@@ -184,15 +196,15 @@ export class BotDriver {
   private aimLane: Lane = { jobs: [], busy: false };
   /** What a bot has asked about a spell pointed at it, until the caster says. */
   private asked = new Map<PlayerId, Question>();
-  /** Which bot each person last spoke with. */
-  private partners = new Map<PlayerId, Partner>();
+  /** Which bot each person last spoke with, by player id, or `watcherKey` for a spectator. */
+  private partners = new Map<string, Partner>();
   /** Chat lines whose "your Bear dies" has been done. */
   private heeded = new Set<number>();
   /** Counts spells being answered, so waiting for blocks doesn't take one for an answer to the attack. */
   private aims = 0;
   private seen = new Set<string>();
   /** When each person's recent lines to a bot were taken up. */
-  private talked = new Map<PlayerId, number[]>();
+  private talked = new Map<string, number[]>();
   private shot = new Map<PlayerId, number[]>();
   private running = false;
   private stopped = false;
@@ -304,17 +316,27 @@ export class BotDriver {
    * don't go into `seen`, which would grow all game.)
    */
   private room(job: Job, queue = this.queue): boolean {
-    return !queue.some((j) => j.key === job.key) && queue.filter((j) => j.kind === job.kind && j.bot === job.bot).length < LIMITS.waiting;
+    return !queue.some((j) => j.key === job.key) && queue.filter((j) => j.kind === job.kind && j.bot === job.bot).length < (job.kind === 'chat' ? LIMITS.chatWaiting : LIMITS.waiting);
   }
 
   /** Counts something this person wants answered; false once they've had their share for the minute. */
-  private mayTalk(from: PlayerId, had = this.talked, share = LIMITS.chatPerMinute): boolean {
+  private mayTalk(from: string, had = this.talked, share = LIMITS.chatPerMinute): boolean {
     const now = this.now();
     const recent = (had.get(from) ?? []).filter((t) => now - t < 60_000);
     had.set(from, recent);
     if (recent.length >= share) return false;
     recent.push(now);
     return true;
+  }
+
+  /** Someone said something to a bot: queue its answer. `who` is what they're remembered by. */
+  private spokenTo(bot: PlayerId, e: LogEntry, who: string, from: string, watching: boolean) {
+    const job: Job = { key: `chat:${bot}:${e.seq}`, kind: 'chat', bot, from, text: e.text, seq: e.seq, ...(watching ? { watching } : {}) };
+    // a model that plays through the tools does so here too, and one of those runs at a time is enough
+    const provider = this.deps.provider();
+    const queue = typeof provider === 'string' || provider.guided ? this.chatLane.jobs : this.queue;
+    this.partners.set(who, { bot, t: e.t });
+    if (this.room(job, queue) && this.mayTalk(who)) queue.push(job);
   }
 
   /** What died or arrived since the last look, and what that sets off for the bots. */
@@ -367,6 +389,12 @@ export class BotDriver {
     for (const bot of new Set(this.triggers.map((t) => t.bot))) this.blockFirst({ key: `trigger:${bot}`, kind: 'trigger', bot });
     if (s.phase !== 'lobby') {
       for (const e of fresh) {
+        // spectators only talk: they declare no attacks, move no cards and answer no questions about spells
+        if (e.kind === 'chat' && e.from !== undefined) {
+          const who = watcherKey(e.from);
+          for (const bot of listeners(s, e, bots, this.partners.get(who))) this.spokenTo(bot, e, who, e.from, true);
+          continue;
+        }
         if (!e.actor || s.players[e.actor]?.bot) continue; // a bot's attack is answered in combatResult
         if (e.attack && bots.includes(e.attack.defender)) {
           this.blockFirst({ key: `block:${e.seq}`, kind: 'block', bot: e.attack.defender, attack: { attacker: e.actor, cards: e.attack.cards, seq: e.seq } });
@@ -383,14 +411,7 @@ export class BotDriver {
           if (cards) {
             if (cards.length) this.blockFirst({ key: `block:${e.seq}`, kind: 'block', bot, attack: { attacker: e.actor, cards: cards.map((c) => c.id) } });
             else if (this.mayTalk(e.actor)) this.deps.act(bot, { type: 'chat', text: 'Attack me with what? Right-click your creatures and pick Attack, or name them.' });
-          } else if (named) {
-            const job: Job = { key: `chat:${bot}:${e.seq}`, kind: 'chat', bot, from: s.players[e.actor].name, text: e.text, seq: e.seq };
-            // a model that plays through the tools does so here too, and one of those runs at a time is enough
-            const provider = this.deps.provider();
-            const queue = typeof provider === 'string' || provider.guided ? this.chatLane.jobs : this.queue;
-            this.partners.set(e.actor, { bot, t: e.t });
-            if (this.room(job, queue) && this.mayTalk(e.actor)) queue.push(job);
-          }
+          } else if (named) this.spokenTo(bot, e, e.actor, s.players[e.actor].name, false);
         }
       }
     }
@@ -628,6 +649,10 @@ export class BotDriver {
       case 'react':
         return `It's ${s.players[s.turn.active!]?.name}'s turn, ${s.turn.step} step. You have open mana. Do you want to respond with an instant or an ability? If not, just call done.${memory}`;
       case 'chat':
+        if (job.watching) {
+          const talk = s.log.filter((e) => e.kind === 'chat' && e.seq < job.seq && (e.from === job.from || e.actor === job.bot)).slice(-6);
+          return `${job.from} is watching the game, not playing in it, and said to you in chat: "${job.text}".${talk.length ? ` Before that:\n${talk.map((e) => `${e.from ?? 'You'}: ${e.text.slice(0, 500)}`).join('\n')}\n` : ' '}Reply in chat, then call done. Never tell them what's in your hand.`;
+        }
         return `${job.from} said to you in chat: "${job.text}". Reply in chat (or act, if it calls for it), then call done.${memory}`;
       default:
         return '';
@@ -774,7 +799,7 @@ export class BotDriver {
       this.unsettled.delete(job.bot);
       await play.turn(late);
     } else if (job.kind === 'react') await play.react();
-    else if (job.kind === 'chat') await play.chat(job.from, job.text, job.seq);
+    else if (job.kind === 'chat') await play.chat(job.from, job.text, job.seq, job.watching);
     else if (job.kind === 'block') await play.block(job.attack);
     else if (job.kind === 'aim') {
       if (job.pick) return play.handOver(job.pick.question, job.pick.card);
@@ -791,7 +816,8 @@ export class BotDriver {
     const maxSteps = job.kind === 'turn' ? LIMITS.turnSteps : job.kind === 'chat' ? LIMITS.chatSteps : LIMITS.reactSteps;
     let deadline = this.now() + LIMITS.turnMs;
     const messages: ChatMsg[] = [{ role: 'user', text: `${this.intro(job, s0, book)}\n\n${briefing(s0, job.bot, book, memo)}` }];
-    const tools = toolsFor(job.kind === 'turn' || job.kind === 'react' ? job.kind : 'chat');
+    const talkOnly = job.kind === 'chat' && !!job.watching;
+    const tools = toolsFor(job.kind === 'turn' || job.kind === 'react' ? job.kind : 'chat').filter((t) => !talkOnly || TALK_TOOLS.has(t.name));
     const did: string[] = [];
     let calls = 0;
 
@@ -826,7 +852,8 @@ export class BotDriver {
         }
         calls++;
         if (call.name !== 'look' && call.name !== 'done') await this.sleep(LIMITS.paceMs);
-        let out = await runTool(call, ctx);
+        // a model can call a tool it wasn't offered
+        let out = talkOnly && !TALK_TOOLS.has(call.name) ? "Refused: a spectator can't have you play. Just talk to them." : await runTool(call, ctx);
         let combat = '';
         if (memo.pendingAttack) {
           const attack = memo.pendingAttack;

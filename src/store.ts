@@ -7,11 +7,11 @@ import { createInitialState, reduce } from './game/reducer';
 import { cryptoRng } from './game/resolve';
 import type { CardId, DieId, GameState, PileZone, PlayerId } from './game/types';
 import { NetClient, NetHost, type NetStatus } from './net/peer';
-import { newRoomCode } from './net/protocol';
+import { newRoomCode, type Ban, type Watcher } from './net/protocol';
 import type { NetLink } from './net/latency';
 import type { TableTheme } from './game/geometry';
 import { isMobile } from './mobile';
-import { adoptSeat, clientId, hostToken, loadActive, loadGame, loadPrefs, saveActive, saveGame, savePrefs, seatId } from './storage';
+import { adoptSeat, clientId, hostToken, loadActive, loadBans, loadGame, loadPrefs, saveActive, saveBans, saveGame, savePrefs, seatId } from './storage';
 import { BotDriver } from './bot/driver';
 import { loadBotSettings, makeProvider } from './bot/providers';
 import { findToken, toCardDef } from './deck/scryfall';
@@ -78,6 +78,11 @@ interface Store {
   spectating: boolean;
   /** The names of everyone spectating this table. */
   watching: string[];
+  /** Host only: the same people, with what they ask for, and who isn't let in. */
+  watchers: Watcher[];
+  bans: Ban[];
+  /** While spectating: the AI player whose seat we've asked the host for. */
+  askedSeat: PlayerId | null;
   /** Each guest's link to the host (the host's own seat has none). */
   net: Record<PlayerId, NetLink>;
   /** Client only: nothing heard from the host for a while. */
@@ -170,6 +175,22 @@ export function addBot(name: string, deck: Deck | null): string | null {
   return deck ? actAsBot(id, { type: 'setDeck', deck }) : null;
 }
 
+/** Host only: send a spectator away, for good with `ban`. */
+export const removeWatcher = (id: number, ban = false) => host?.removeWatcher(id, ban);
+
+/** Host only: let someone banned from this table back in. */
+export const unban = (key: string) => host?.unban(key);
+
+/** Host only: may this spectator have the AI player's seat they asked for? */
+export const answerSeat = (id: number, yes: boolean) => host?.answerSeat(id, yes);
+
+/** While spectating: ask the host for an AI player's seat, or (null) stop asking. */
+export function askSeat(player: PlayerId | null) {
+  if (!client || !useStore.getState().spectating) return;
+  useStore.setState({ askedSeat: player });
+  client.askSeat(player);
+}
+
 /** Re-check what the AI players owe (after resuming or changing AI settings). */
 export function pokeBots() {
   bots?.poke();
@@ -210,6 +231,9 @@ export const useStore = create<Store>((set, get) => {
     online: [],
     spectating: false,
     watching: [],
+    watchers: [],
+    bans: [],
+    askedSeat: null,
     net: {},
     hostSilent: false,
     toasts: [],
@@ -245,6 +269,7 @@ export const useStore = create<Store>((set, get) => {
       // resuming (maybe in another tab): the host seat is local, so just re-key the save
       const fixed: GameState = resume ? prepareResume(resume.state) : createInitialState(name, loadPrefs().gameDefaults);
       const engine = new HostEngine(fixed, cryptoRng);
+      const bans = loadBans(code);
       host = new NetHost(
         code,
         engine,
@@ -255,12 +280,17 @@ export const useStore = create<Store>((set, get) => {
         },
         onStatus: (status, msg) => set({ status, statusMsg: msg ?? null }),
         onPresence: (online, watching) => set({ online, watching }),
+        onWatchers: (watchers, bans) => {
+          if (bans !== get().bans) saveBans(code, bans);
+          set({ watchers, bans });
+        },
         onNet: (net) => set({ net }),
         onError: (m) => get().toast(m),
         },
         hostToken(code),
+        bans,
       );
-      set({ role: 'host', code, me: fixed.hostId, game: fixed, online: [fixed.hostId], selection: [] });
+      set({ role: 'host', code, me: fixed.hostId, game: fixed, online: [fixed.hostId], bans, selection: [] });
       savePrefs({ name, lastRoom: { code, role: 'host', clientId: clientId() } });
       saveActive({ code, role: 'host' });
       saveGame(code, fixed);
@@ -299,8 +329,15 @@ export const useStore = create<Store>((set, get) => {
       client = new NetClient(code, id, name, {
         onWelcome: (you, state, online, watching) => {
           const first = get().game === null;
-          set({ me: spectate ? null : you, game: state, online, watching });
+          const seated = you !== null && get().spectating;
+          set({ me: you, game: state, online, watching, spectating: you === null, askedSeat: null });
           if (first) get().focus('all');
+          if (!seated) return;
+          // the host gave us an AI player's seat: a reload comes back to it, not to watching
+          savePrefs({ lastRoom: { code, role: 'client', clientId: id } });
+          saveActive({ code, role: 'client' });
+          get().focus(you);
+          get().toast(`You're playing now: this seat is yours`, 'info');
         },
         onAction: (env) => {
           const g = get().game;
@@ -322,6 +359,10 @@ export const useStore = create<Store>((set, get) => {
         onHostSilent: (hostSilent) => set({ hostSilent }),
         onStatus: (status, msg) => set({ status, statusMsg: msg ?? null }),
         onError: (m) => get().toast(m),
+        onSeatDenied: (m) => {
+          set({ askedSeat: null });
+          get().toast(m, 'info');
+        },
         onRejected: (m) => {
           get().leave(); // also forgets the active room, so a reload doesn't knock again
           get().toast(m);
@@ -356,7 +397,7 @@ export const useStore = create<Store>((set, get) => {
       client?.close();
       host = client = null;
       saveActive(null);
-      set({ role: 'none', code: null, game: null, me: null, net: {}, hostSilent: false, spectating: false, watching: [], botStatus: {}, botsPaused: false, status: 'closed', statusMsg: null, viewer: null, menu: null });
+      set({ role: 'none', code: null, game: null, me: null, net: {}, hostSilent: false, spectating: false, watching: [], watchers: [], bans: [], askedSeat: null, botStatus: {}, botsPaused: false, status: 'closed', statusMsg: null, viewer: null, menu: null });
     },
 
     dispatch(action) {

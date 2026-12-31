@@ -30,16 +30,28 @@ export interface Partner {
   t: number;
 }
 
+/** Spectators, other than the one speaking, who said something lately. Only the log knows about them. */
+const watchersTalking = (s: GameState, e: LogEntry): string[] => [
+  ...new Set(s.log.flatMap((x) => (x.kind === 'chat' && x.from !== undefined && x.from !== e.from && x.seq < e.seq && e.t - x.t <= TALK_MS ? [x.from] : []))),
+];
+
 /**
  * Which bots a person's chat line is for. By name; without one, the bot they
  * were just talking with, or any bot when there are no other people to talk to.
+ * For a spectator, and for a player with spectators around, only those who've
+ * been talking count as other people: most watch in silence.
  */
 export function listeners(s: GameState, e: LogEntry, bots: PlayerId[], last: Partner | undefined): PlayerId[] {
   const named = bots.filter((id) => mentions(e.text, s.players[id].name));
   if (named.length) return named;
-  if (SIGNAL.test(e.text.trim()) || !/[\p{L}\p{N}?]/u.test(e.text)) return [];
-  const people = s.order.filter((id) => id !== e.actor && !s.players[id].bot);
-  if (people.some((id) => mentions(e.text, s.players[id].name))) return [];
+  const watching = e.from !== undefined;
+  // a spectator has no say in how the game goes on, so theirs is just talk
+  if ((!watching && SIGNAL.test(e.text.trim())) || !/[\p{L}\p{N}?]/u.test(e.text)) return [];
+  const players = s.order.filter((id) => id !== e.actor && !s.players[id].bot);
+  const watchers = watchersTalking(s, e);
+  if ([...players.map((id) => s.players[id].name), ...watchers].some((name) => mentions(e.text, name))) return [];
+  const talking = (id: PlayerId) => s.log.some((x) => x.kind === 'chat' && x.actor === id && x.seq < e.seq && e.t - x.t <= TALK_MS);
+  const people = [...(watching ? players.filter(talking) : players), ...watchers];
   const partner = last && bots.includes(last.bot) ? last.bot : null;
   // "your Bear dies": whoever has a Bear
   if (/\byour\b/i.test(e.text)) {
@@ -49,7 +61,7 @@ export function listeners(s: GameState, e: LogEntry, bots: PlayerId[], last: Par
   if (!people.length) return partner ? [partner] : bots.slice(e.seq % Math.max(1, bots.length)).slice(0, 1);
   if (!partner || e.t - last!.t > TALK_MS) return [];
   // someone else joined in: it's no longer just the two of them
-  const between = s.log.filter((x) => x.kind === 'chat' && x.seq < e.seq && x.t >= last!.t && x.actor !== e.actor && x.actor && !s.players[x.actor]?.bot);
+  const between = s.log.filter((x) => x.kind === 'chat' && x.seq < e.seq && x.t >= last!.t && (x.from !== undefined ? x.from !== e.from : x.actor !== e.actor && x.actor && !s.players[x.actor]?.bot));
   return between.length ? [] : [partner];
 }
 
@@ -112,13 +124,13 @@ export function scene(s: GameState, me: PlayerId): string {
 /** The talk so far as the model should see it, ending with the line to answer. */
 export function conversation(s: GameState, me: PlayerId, line: { seq: number; from: string; text: string }): ChatMsg[] {
   const out: ChatMsg[] = [];
-  const lines = s.log.filter((e) => e.kind === 'chat' && e.actor && e.seq < line.seq).slice(-6);
+  const lines = s.log.filter((e) => e.kind === 'chat' && (e.actor || e.from !== undefined) && e.seq < line.seq).slice(-6);
   for (const e of lines) {
     // its own calls ("🛡️ I block…", "Murder on Bear: …") aren't small talk to go on in the style of
     if (e.actor === me && /^[^\p{L}"]|^[^.!?]*: /u.test(e.text)) continue;
     const text = clip(e.text, 500);
     if (e.actor === me) out.push({ role: 'assistant', text, toolCalls: [] });
-    else out.push({ role: 'user', text: `${s.players[e.actor!]?.name ?? 'Someone'}: ${text}` });
+    else out.push({ role: 'user', text: `${e.from ?? e.by ?? s.players[e.actor!]?.name ?? 'Someone'}: ${text}` });
   }
   while (out[0]?.role === 'assistant') out.shift();
   out.push({ role: 'user', text: `${line.from}: ${line.text}` });
@@ -145,11 +157,13 @@ function standing(s: GameState, me: PlayerId): string {
 /**
  * Questions with one right answer, answered by code: a small model gets the
  * numbers wrong, and makes up buttons that don't exist. Null for anything else.
+ * `watching`: a spectator asks.
  */
-export function plainAnswer(s: GameState, me: PlayerId, text: string): string | null {
+export function plainAnswer(s: GameState, me: PlayerId, text: string, watching = false): string | null {
   const t = text.toLowerCase();
   const p = s.players[me];
   if (/\bhow\b|\bcan i\b|\bwhat do i (do|press|click)\b/.test(t)) {
+    if (watching && (/\b(can|could|may|do) i (join|play|take over|get a seat)\b/.test(t) || /\b(attack|swing|target|cast)\b.*\b(you|yours?|bots?|ai)\b/.test(t))) return 'You need a seat for that. Ask to take over mine: pick "Take over a seat" and the host decides.';
     if (/\b(attack|swing)\b.*\b(you|bots?|ai)\b|\battack with\b/.test(t)) return 'Right-click your creatures and pick Attack, or press A. I choose my blocks after that.';
     if (/\b(target|cast)\b.*\b(you|yours?|bots?|ai|on|at|spells?|instants?|sorcer(y|ies))\b/.test(t)) return 'Drop the spell on my card or my mat, or right-click it and pick "Cast on…". I do my side of it.';
   }

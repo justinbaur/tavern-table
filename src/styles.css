@@ -3334,6 +3334,47 @@ body.dragging * {
 .watching-line {
   margin: 6px 0 0;
 }
+.watcher-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.watcher-list li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.watcher-list span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* a spectator asking for an AI player's seat: waits for the host's answer */
+.seat-requests {
+  position: fixed;
+  top: 130px; /* below the notice about AI players */
+  left: 50%;
+  transform: translateX(-50%);
+  display: grid;
+  gap: 6px;
+  width: max-content;
+  max-width: calc(100vw - 16px);
+  z-index: 1001;
+}
+.seat-requests > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+}
 /* read-only mats: life, counters and commander damage can't be clicked */
 .game.spectating .life-zone button {
   pointer-events: none;

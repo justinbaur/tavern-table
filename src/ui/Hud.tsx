@@ -8,11 +8,11 @@ import { largeImage } from '../deck/scryfall';
 import { isOut } from '../game/status';
 import { safeImage } from '../game/validate';
 import { isMobile } from '../mobile';
-import { dispatch, lastBotPlay, takeBackBotPlay, useStore, type MenuItem } from '../store';
+import { answerSeat, dispatch, lastBotPlay, takeBackBotPlay, useStore, type MenuItem } from '../store';
 import { CardBack, CardFace } from './CardFace';
 import { beginCardPointer, useDrag } from './drag';
 import { menuTop, opensUp } from './menuPlace';
-import { cardMenu, diceMenu, moreMenu, showMenu } from './menus';
+import { cardMenu, diceMenu, moreMenu, seatMenu, showMenu, watcherMenu } from './menus';
 import { canSee, cardOps, libraryOps, turnOps } from './ops';
 
 import logoMark from '../assets/logo-mark.webp';
@@ -39,6 +39,10 @@ export function TopBar() {
   const canFlip = useStore((s) => s.game!.settings.tableFlip && s.game!.phase !== 'lobby');
   const spectating = useStore((s) => s.spectating);
   const watching = useStore((s) => s.watching);
+  const isHost = me === hostId;
+  const hasBans = useStore((s) => s.bans.length > 0);
+  const asked = useStore((s) => s.askedSeat !== null);
+  const canTakeOver = order.some((pid) => players[pid].bot && !isOut(players[pid]));
   const [copied, setCopied] = useState(false);
 
   const copy = () => {
@@ -74,7 +78,7 @@ export function TopBar() {
             {players[pid].bot && <span title="AI player">🤖 </span>}
             {players[pid].name}
             {pid === me && <small> (you)</small>}
-            {botStatus[pid] && <small className="bot-status"> {botStatus[pid]}</small>}
+            {players[pid].bot && botStatus[pid] && <small className="bot-status"> {botStatus[pid]}</small>}
             {order.length > 1 && pid !== hostId && <NetLabel pid={pid} />}
           </button>
         ))}
@@ -108,15 +112,28 @@ export function TopBar() {
       )}
       {phase === 'mulligan' && <div className="steps"><span className="step on">Mulligans</span></div>}
       <div className="spacer" />
-      {watching.length > 0 && (
-        <span className="watchers" title={`Watching: ${watching.join(', ')}`}>
+      {isHost && (watching.length > 0 || hasBans) ? (
+        <button onClick={(e) => showMenu(e, watcherMenu())} title={watching.length ? `Watching: ${watching.join(', ')}. Click to remove or ban someone` : 'Nobody is watching. Click to let someone back in'}>
           👁 {watching.length}
-        </span>
+        </button>
+      ) : (
+        watching.length > 0 && (
+          <span className="watchers" title={`Watching: ${watching.join(', ')}`}>
+            👁 {watching.length}
+          </span>
+        )
       )}
       {spectating ? (
-        <span className="tag watch-tag" title="You're watching: you see the table, not anyone's hand. You can chat (L), but not change anything">
-          Watching
-        </span>
+        <>
+          <span className="tag watch-tag" title="You're watching: you see the table, not anyone's hand. Chat in the log (L)">
+            Watching
+          </span>
+          {canTakeOver && (
+            <button onClick={(e) => showMenu(e, seatMenu(), true)} title="Ask the host to let you play on in an AI player's place">
+              {asked ? 'Waiting for the host…' : 'Take over a seat'}
+            </button>
+          )}
+        </>
       ) : (
         <>
           <button onClick={() => dispatch({ type: 'undo' })} title="Undo your last action (Ctrl+Z)">
@@ -181,6 +198,29 @@ export function useOutageSeconds(): number | null {
 /** "45s" or "2m 05s". */
 export function formatOutage(sec: number): string {
   return sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m ${String(sec % 60).padStart(2, '0')}s`;
+}
+
+/** Host only: spectators who'd like to play on in an AI player's place. Stays until it's answered. */
+export function SeatRequests() {
+  const watchers = useStore((s) => s.watchers);
+  const players = useStore((s) => s.game?.players);
+  const asking = watchers.filter((w) => w.asks !== null && players?.[w.asks]);
+  if (!asking.length) return null;
+  return (
+    <div className="seat-requests" role="status">
+      {asking.map((w) => (
+        <div key={w.id}>
+          <span>
+            👁 <b>{w.name}</b> wants to take over from 🤖 <b>{players![w.asks!].name}</b>
+          </span>
+          <button className="primary" onClick={() => answerSeat(w.id, true)}>
+            Let them play
+          </button>
+          <button onClick={() => answerSeat(w.id, false)}>No</button>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 export function ConnectionBanner() {

@@ -4,7 +4,7 @@
 // model as text; nothing here throws into the UI.
 
 import type { Action, Dest } from '../game/actions';
-import { MAX_BOT_CHAT, type CardDef, type CardId, type CardInstance, type GameState, type PlayerId } from '../game/types';
+import { MAX_CHAT, type CardDef, type CardId, type CardInstance, type GameState, type PlayerId } from '../game/types';
 import { lastSeq } from './combat';
 import { bestFinds, comesIn } from './autopilot';
 import { effectCalls, effectHints, searchDest, searchFor, type Place } from './effects';
@@ -516,7 +516,7 @@ async function run(call: Pick<ToolCall, 'name' | 'input'>, ctx: ToolCtx): Promis
     }
 
     case 'chat': {
-      const text = str(input.text).slice(0, MAX_BOT_CHAT);
+      const text = str(input.text).slice(0, MAX_CHAT);
       if (!text) return 'Nothing to say.';
       return act({ type: 'chat', text }, 'Said.');
     }

@@ -4,6 +4,7 @@
 import type { TableTheme } from './game/geometry';
 import { DEFAULT_SETTINGS, type Deck, type GameState, type Settings } from './game/types';
 import { isMobile } from './mobile';
+import type { Ban } from './net/protocol';
 
 const K = {
   decks: 'tt:decks',
@@ -12,6 +13,7 @@ const K = {
   clientId: 'tt:clientId',
   seats: 'tt:seats',
   hostToken: (room: string) => `tt:hostToken:${room}`,
+  bans: (room: string) => `tt:bans:${room}`,
   active: 'tt:active',
 };
 
@@ -247,10 +249,21 @@ export function listSaves(): HostSave[] {
   return out.sort((a, b) => b.savedAt - a.savedAt);
 }
 
+/** Who the host of `room` has banned. Kept out of the game state, which everyone at the table gets. */
+export function loadBans(room: string): Ban[] {
+  const all = read<unknown>(local, K.bans(room), []);
+  return Array.isArray(all) ? all.filter((b): b is Ban => typeof b?.key === 'string' && typeof b?.name === 'string') : [];
+}
+
+export function saveBans(room: string, bans: Ban[]) {
+  if (bans.length || loadBans(room).length) write(local, K.bans(room), bans);
+}
+
 export function deleteSave(room: string) {
   try {
     local?.removeItem(K.save(room));
     local?.removeItem(K.hostToken(room));
+    local?.removeItem(K.bans(room));
   } catch {
     /* ignore */
   }

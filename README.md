@@ -78,7 +78,6 @@ If you can, host from a computer: phones pause the browser when you switch apps,
 ## Not yet supported
 
 - Importing ManaBox share links (`manabox.app/decks/…`). Those pages block cross-origin requests from the browser, so this needs a small proxy. Planned for v2.
-- Spectators.
 
 ## License
 

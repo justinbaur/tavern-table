@@ -18,6 +18,8 @@ export type Action =
   | { type: 'kick'; player: PlayerId }
   /** Host only: seat an AI player (removed again with kick). */
   | { type: 'addBot'; name: string; via: string }
+  /** A spectator takes over an AI player's seat, once the host has said yes. Only the host's own code makes these (`NetHost`), like `join`. */
+  | { type: 'takeSeat'; player: PlayerId; seatKey: string; name: string }
   | { type: 'start'; perms?: Record<PlayerId, number[]>; planarPerm?: number[]; firstRolls?: FirstRollRound[] }
   // ---- mulligan ----
   | { type: 'mulligan'; order?: CardId[] }

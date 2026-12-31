@@ -1,2 +1,2 @@
 - AI Bot needs to block more often
-- wait for a response
+- wait for a response 

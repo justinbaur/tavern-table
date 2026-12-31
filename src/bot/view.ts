@@ -207,7 +207,7 @@ export function buildView(s: GameState, me: PlayerId, opts: { logLines?: number;
     out.push('', '== Recent table log (oldest first) ==');
     for (const e of log) {
       const who = e.actor ? pname(e.actor) : '';
-      out.push(e.kind === 'chat' ? `${who} says: "${e.text}"` : `· ${e.text}`);
+      out.push(e.kind === 'chat' ? `${e.by ?? who} says: "${e.text}"` : `· ${e.text}`);
     }
   }
 

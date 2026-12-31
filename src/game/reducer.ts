@@ -13,7 +13,6 @@ import {
   HIDDEN_ZONES,
   ABILITY_MARKERS,
   LOG_LIMIT,
-  MAX_BOT_CHAT,
   MAX_CHAT,
   MAX_ABILITIES,
   MAX_BOARD_DICE,
@@ -575,6 +574,21 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
       d.order.push(p.id);
       d.decks[p.id] = null;
       log(d, null, t, `🤖 ${p.name} (an AI player run by ${pname(d, d.hostId)}) joined the table`, { kind: 'system' });
+      return;
+    }
+    case 'takeSeat': {
+      const p = player(d, a.player);
+      if (!p.bot) fail("That seat isn't an AI player's");
+      if (isOut(p)) fail(`${p.name} is out of the game`);
+      if (Object.values(d.players).some((x) => x.seatKey === a.seatKey)) fail('They already have a seat at this table');
+      const was = p.name;
+      // what the AI player said stays its own
+      for (const e of d.log) if (e.kind === 'chat' && e.actor === p.id && e.by === undefined) e.by = was;
+      p.seatKey = a.seatKey;
+      p.name = a.name.trim().slice(0, 24) || 'Player';
+      delete p.bot;
+      delete p.botVia;
+      log(d, null, t, `🪑 ${p.name} takes over from 🤖 ${was}`, { kind: 'system' });
       return;
     }
     case 'setName': {
@@ -1218,7 +1232,7 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
       return;
     }
     case 'chat': {
-      const text = a.text.trim().slice(0, d.players[actor!]?.bot ? MAX_BOT_CHAT : MAX_CHAT);
+      const text = a.text.trim().slice(0, MAX_CHAT);
       if (text) log(d, actor, t, text, { kind: 'chat' });
       return;
     }

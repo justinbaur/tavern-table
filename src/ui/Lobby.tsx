@@ -4,9 +4,10 @@ import { useEffect, useState } from 'react';
 import { MAX_PLAYERS } from '../game/types';
 import { normalizeCode } from '../net/protocol';
 import { deleteSave, listDecks, listSaves, loadGame, loadPrefs, savePrefs, type SavedDeck } from '../storage';
-import { dispatch, useStore } from '../store';
+import { askSeat, dispatch, removeWatcher, unban, useStore } from '../store';
 import { DeckManager, deckSummary } from './DeckManager';
 import { AddBotButton, BotDeckPicker, BotNotice } from './BotUi';
+import { banWatcher } from './menus';
 import { NetDot, NetLabel } from './NetDot';
 import logo from '../assets/logo.webp';
 
@@ -122,6 +123,7 @@ export function Room() {
   const leave = useStore((s) => s.leave);
   const spectating = useStore((s) => s.spectating);
   const isHost = me === game.hostId;
+  const asked = useStore((s) => s.askedSeat);
   const [deckId, setDeckId] = useState<string | null>(loadPrefs().deckId);
   const [copied, setCopied] = useState(false);
 
@@ -188,6 +190,11 @@ export function Room() {
                     <span className={`muted${deck ? '' : ' warn'}`}>
                       {deck ? `${deck.name}${sum?.commanders.length ? ` — ${sum.commanders.join(' & ')}` : ''}` : p.bot ? 'no deck yet' : 'choosing a deck…'}
                     </span>
+                  )}
+                  {spectating && p.bot && (
+                    <button className="small" onClick={() => askSeat(asked === pid ? null : pid)} title="Ask the host to let you play in its place, with its deck or your own">
+                      {asked === pid ? 'Waiting for the host… ✕' : 'Take over'}
+                    </button>
                   )}
                   {isHost && pid !== me && (
                     <button className="danger small" onClick={() => dispatch({ type: 'kick', player: pid })}>
@@ -271,7 +278,7 @@ export function Room() {
               <h3>👁 You're watching</h3>
               <p className="muted">
                 You'll see everything on the table as the game goes, but not anyone's hand or library. Once it starts you can chat,
-                but not move cards. To play instead, leave and join with the room code.
+                with the AI players too. To play instead, leave and join with the room code, or ask to take over an AI player's seat.
               </p>
             </div>
           ) : (
@@ -286,6 +293,35 @@ export function Room() {
 /** Who's spectating, for everyone at the table. */
 function Watching() {
   const watching = useStore((s) => s.watching);
+  const isHost = useStore((s) => s.role === 'host');
+  const watchers = useStore((s) => s.watchers);
+  const bans = useStore((s) => s.bans);
+  if (isHost) {
+    if (!watchers.length && !bans.length) return null;
+    return (
+      <ul className="watcher-list">
+        {watchers.map((w) => (
+          <li key={w.id}>
+            <span>👁 {w.name}</span>
+            <button className="small" onClick={() => removeWatcher(w.id)}>
+              Remove
+            </button>
+            <button className="danger small" onClick={() => banWatcher(w.id, w.name)}>
+              Ban
+            </button>
+          </li>
+        ))}
+        {bans.map((b) => (
+          <li key={b.key}>
+            <span className="muted">🚫 {b.name}</span>
+            <button className="small" onClick={() => unban(b.key)}>
+              Let back in
+            </button>
+          </li>
+        ))}
+      </ul>
+    );
+  }
   if (!watching.length) return null;
   return (
     <p className="muted small watching-line">

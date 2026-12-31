@@ -76,7 +76,7 @@ export function MobileTopBar() {
               {order.length > 1 && <NetDot pid={pid} />}
               <span className="name">
                 {pid === me ? 'You' : players[pid].name}
-                {botStatus[pid] && <small> {botStatus[pid]}</small>}
+                {players[pid].bot && botStatus[pid] && <small> {botStatus[pid]}</small>}
               </span>
               <b>{players[pid].life}</b>
             </button>

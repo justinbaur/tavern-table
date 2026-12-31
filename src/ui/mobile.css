@@ -439,6 +439,10 @@
     top: 98px;
     max-width: calc(100% - 16px);
   }
+  .seat-requests {
+    left: 8px;
+    transform: none;
+  }
   .toasts {
     top: 104px;
     bottom: auto;

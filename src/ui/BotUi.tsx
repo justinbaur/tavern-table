@@ -172,6 +172,7 @@ export function BotNotice({ compact = false }: { compact?: boolean }) {
           (isMobile()
             ? ' Hold a creature to attack it, or drop a spell on its cards or mat. Talk to it in the log.'
             : ' Right-click a creature to attack it, or drop a spell on its cards or mat. Talk to it in the log (L).')}
+        {compact && !me && (isMobile() ? ' Talk to it in the log, or ask for its seat in the ☰ menu.' : ' Talk to it in the log (L), or ask to take over its seat.')}
         {compact && me && (mine ? ' If it gets something wrong, right-click its cards to fix them.' : ` If it gets something wrong, ask ${host} to fix it.`)}
       </span>
       {compact && (

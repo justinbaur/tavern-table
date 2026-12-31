@@ -9,7 +9,7 @@ import type { NetLink } from './latency';
 
 export type ClientMsg =
   /**
-   * `spectate`: watch the table without a seat: read-only, but for chat.
+   * `spectate`: watch the table without a seat: chat, and ask for one, but nothing else.
    * `session` + `attempt`: a random id per client session and a count of the
    * connections it has opened, so the host can tell a late hello from an old
    * attempt (ignored) from a reconnect or another tab (replaces the old link).
@@ -17,16 +17,20 @@ export type ClientMsg =
   | { t: 'hello'; clientId: string; name: string; spectate?: boolean; attempt?: number; session?: string }
   | { t: 'intent'; action: Action }
   | { t: 'resync' }
+  /** A spectator asks to take over this AI player's seat, or (null) no longer wants to. */
+  | { t: 'askSeat'; seat: PlayerId | null }
   | { t: 'pong'; id: number };
 
 export type HostMsg =
-  /** `you` is null for a spectator. */
+  /** `you` is null for a spectator. Sent a second time, with a seat, when the host lets them take one over. */
   | { t: 'welcome'; you: PlayerId | null; state: GameState; online: PlayerId[]; watching?: string[] }
   | { t: 'action'; env: ActionEnvelope }
   | { t: 'snapshot'; state: GameState }
   /** `watching`: the names of everyone spectating. */
   | { t: 'presence'; online: PlayerId[]; watching?: string[] }
   | { t: 'error'; message: string }
+  /** The answer to `askSeat` is no; a yes is a new `welcome`. */
+  | { t: 'seatDenied'; message: string }
   /** `retry`: a temporary refusal (busy, or a stale attempt). The guest keeps trying instead of leaving. */
   | { t: 'reject'; message: string; retry?: boolean }
   /** Latency probe: echo the id back as a pong. */
@@ -70,6 +74,20 @@ export async function seatKeyOf(clientId: string): Promise<string> {
 /** Most spectators one table accepts. */
 export const MAX_WATCHERS = 6;
 
+/** A spectator as the host sees them; everyone else only gets the names. */
+export interface Watcher {
+  id: number;
+  name: string;
+  /** The AI player whose seat they'd like to take over. */
+  asks: PlayerId | null;
+}
+
+/** Someone the host doesn't want back at this table: their seat key, and the name they had. */
+export interface Ban {
+  key: string;
+  name: string;
+}
+
 /** Spectator names from the host: strings only, short, and not too many. */
 export function sanitizeWatching(v: unknown): string[] {
   if (!Array.isArray(v)) return [];
@@ -110,6 +128,7 @@ export function send(conn: DataConnection, msg: ClientMsg | HostMsg) {
  * host answers by sending everybody a lot of data cost more.
  */
 export function messageCost(msg: ClientMsg): number {
+  if (msg.t === 'askSeat') return 4;
   if (msg.t !== 'intent') return 1;
   const type = (msg.action as { type?: unknown } | null | undefined)?.type;
   return type === 'setDeck' ? 8 : type === 'undo' ? 4 : 1;

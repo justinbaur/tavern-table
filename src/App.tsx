@@ -1,5 +1,5 @@
 import { useStore } from './store';
-import { ContextMenu, ConnectionBanner, DragLayer, formatOutage, HandBar, NumberPromptDialog, Preview, Toasts, TopBar, useOutageSeconds } from './ui/Hud';
+import { ContextMenu, ConnectionBanner, DragLayer, formatOutage, HandBar, NumberPromptDialog, Preview, SeatRequests, Toasts, TopBar, useOutageSeconds } from './ui/Hud';
 import { Home, Room } from './ui/Lobby';
 import { HelpOverlay, LogPanel, PlanarPanel, ZoneViewer } from './ui/Panels';
 import { TokenPanel } from './ui/TokenPanel';
@@ -33,6 +33,7 @@ export function App() {
     <>
       {body}
       <ConnectionBanner />
+      <SeatRequests />
       {mobile ? <MobileMenu /> : <ContextMenu />}
       <NumberPromptDialog />
       <SettingsPanel />

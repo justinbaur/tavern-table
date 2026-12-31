@@ -223,7 +223,6 @@ export function LogPanel() {
   const log = useStore((s) => s.game!.log);
   const players = useStore((s) => s.game!.players);
   const defs = useStore((s) => s.game!.defs);
-  const spectating = useStore((s) => s.spectating);
   // an AI player who'll answer here
   const talksTo = useStore((s) => Object.values(s.game!.players).find((p) => p.bot && !isOut(p))?.name);
   const ref = useRef<HTMLDivElement>(null);
@@ -271,7 +270,7 @@ export function LogPanel() {
                 (l.from !== undefined ? (
                   <b title="Watching, not playing">👁 {l.from}: </b>
                 ) : (
-                  <b>{actor?.bot ? '🤖 ' : ''}{actor?.name ?? '?'}: </b>
+                  <b>{actor?.bot || l.by ? '🤖 ' : ''}{l.by ?? actor?.name ?? '?'}: </b>
                 ))}
               {l.text}
               {l.cards && l.cards.length > 0 && (
@@ -288,7 +287,7 @@ export function LogPanel() {
         })}
       </div>
       <form onSubmit={send} className="chat">
-        <input placeholder={spectating ? 'Chat while you watch…' : talksTo ? `Chat, or talk to ${talksTo}…` : 'Chat…'} value={text} onChange={(e) => setText(e.target.value)} maxLength={MAX_CHAT} />
+        <input placeholder={talksTo ? `Chat, or talk to ${talksTo}…` : 'Chat…'} value={text} onChange={(e) => setText(e.target.value)} maxLength={MAX_CHAT} />
       </form>
     </aside>
   );

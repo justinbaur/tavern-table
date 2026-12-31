@@ -42,7 +42,9 @@ export class HostEngine {
     const env: ActionEnvelope = { seq: this.state.seq + 1, actor, t: this.now(), action };
     const prev = this.state;
     this.state = reduce(prev, env);
-    if (prev.phase !== 'lobby' && !NOT_UNDOABLE.has(intent.type)) {
+    // going back to before it would give the seat back to the AI player
+    if (intent.type === 'takeSeat') this.history = [];
+    else if (prev.phase !== 'lobby' && !NOT_UNDOABLE.has(intent.type)) {
       this.history.push({ actor, prev, play });
       if (this.history.length > HISTORY_LIMIT) this.history.shift();
     }

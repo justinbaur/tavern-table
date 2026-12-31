@@ -23,8 +23,10 @@ import {
   sanitizeWatching,
   seatKeyOf,
   send,
+  type Ban,
   type ClientMsg,
   type HostMsg,
+  type Watcher,
 } from './protocol';
 
 export type NetStatus = 'connecting' | 'connected' | 'reconnecting' | 'closed';
@@ -45,16 +47,17 @@ const CLIENT_RETRY_MAX_MS = 5000;
 export const CONNECT_TIMEOUT_MS = 8000;
 /** PeerJS errors about the signaling server, not about a connection to another peer. */
 const SIGNALING_ERRORS = new Set(['network', 'disconnected', 'server-error', 'socket-error', 'socket-closed']);
-const WATCHING = "You're watching this table: you can chat, but not change anything";
+const WATCHING = "You're watching. Chat all you like, or ask to take over an AI player's seat to play";
+const BANNED = "The host doesn't want you back at this table";
 /** Most characters in a hello's session id. */
 const MAX_SESSION = 40;
 /** Per-connection token bucket: bursts of 40 messages, 10/second sustained. */
 const RATE_BURST = 40;
 const RATE_PER_SEC = 10;
-/** What a spectator's line costs from that: five at once, then about one a second, so they can't push the game out of the log. */
-const WATCHER_CHAT_COST = 8;
 /** A guest that asks for the whole state again waits this long after the last copy. */
 export const RESYNC_GAP_MS = 2000;
+/** Most people one table keeps out; the oldest is let back in beyond that. */
+const MAX_BANS = 100;
 /** Connections being told "busy" at once; any more are closed without a word. */
 const MAX_BUSY = 8;
 /**
@@ -68,6 +71,11 @@ interface ConnInfo {
   player: PlayerId | null;
   /** A spectator's name: they get every update and can chat, but can't act. */
   watcher: string | null;
+  /** What the host's own page calls this connection by. */
+  id: number;
+  /** A spectator's seat key, for a ban or a seat, and the AI player's seat they've asked for. */
+  key: string;
+  asks: PlayerId | null;
   /** hello is accepted once per connection. */
   greeted: boolean;
   /** The client session that opened this connection, and which of its attempts this is. */
@@ -94,6 +102,8 @@ export interface HostCallbacks {
   onState(state: GameState): void;
   onStatus(status: NetStatus, message?: string): void;
   onPresence(online: PlayerId[], watching: string[]): void;
+  /** Who's watching and what they ask for, and who isn't let in, whenever either changes. */
+  onWatchers(watchers: Watcher[], bans: Ban[]): void;
   onNet(links: Record<PlayerId, NetLink>): void;
   onError(message: string): void;
 }
@@ -109,6 +119,7 @@ export class NetHost {
   private pingSeq = 0;
   /** Connections turned away with "busy" that haven't closed yet. */
   private busy = 0;
+  private ids = 0;
 
   constructor(
     readonly code: string,
@@ -120,6 +131,7 @@ export class NetHost {
      * gets the room code back at once instead of waiting for the old one to expire.
      */
     private token?: string,
+    private bans: Ban[] = [],
   ) {}
 
   start() {
@@ -137,6 +149,7 @@ export class NetHost {
       this.failures = 0;
       this.cb.onStatus('connected');
       this.cb.onPresence(this.online(), this.watching());
+      this.tellWatchers();
     });
     peer.on('connection', (conn) => (peer === this.peer ? this.accept(conn) : conn.close()));
     // nobody calls anybody here; PeerJS has already set up a connection for it
@@ -238,7 +251,7 @@ export class NetHost {
     if (conn.serialization !== SERIALIZATION) return conn.close();
     if (this.conns.size >= MAX_CONNECTIONS) this.pruneDead();
     if (this.conns.size >= MAX_CONNECTIONS) return this.turnAway(conn);
-    this.conns.set(conn, { player: null, watcher: null, greeted: false, session: '', attempt: 0, tokens: RATE_BURST, refilled: Date.now(), warned: false, synced: -Infinity, syncTimer: null, link: new LinkTracker() });
+    this.conns.set(conn, { player: null, watcher: null, id: ++this.ids, key: '', asks: null, greeted: false, session: '', attempt: 0, tokens: RATE_BURST, refilled: Date.now(), warned: false, synced: -Infinity, syncTimer: null, link: new LinkTracker() });
     const rx = new Receiver<ClientMsg>((msg) => this.onMessage(conn, msg), HOST_RX_LIMITS);
     conn.on('data', (data) => rx.push(data));
     setTimeout(() => {
@@ -313,7 +326,7 @@ export class NetHost {
       info.link.pong((msg as { id?: unknown }).id, performance.now());
       return;
     }
-    if (!this.allow(info, conn, info.watcher !== null && msg.t === 'intent' ? WATCHER_CHAT_COST : messageCost(msg))) return;
+    if (!this.allow(info, conn, messageCost(msg))) return;
     switch (msg.t) {
       case 'hello': {
         if (info.greeted) return;
@@ -322,7 +335,7 @@ export class NetHost {
         if (!isClientId(clientId)) return this.reject(conn, 'Could not join');
         info.session = typeof session === 'string' ? session.slice(0, MAX_SESSION) : '';
         info.attempt = attemptOf(attempt);
-        if (spectate === true) return this.watch(conn, typeof name === 'string' ? name : '');
+        if (spectate === true) return void this.watch(conn, clientId, typeof name === 'string' ? name : '');
         void this.hello(conn, clientId, typeof name === 'string' ? name : '');
         return;
       }
@@ -330,6 +343,9 @@ export class NetHost {
         // the action is untrusted; HostEngine validates it
         if (info.player) this.run(info.player, (msg as { action?: unknown }).action, conn);
         else if (info.watcher !== null) this.watcherIntent(info.watcher, (msg as { action?: unknown }).action, conn);
+        return;
+      case 'askSeat':
+        if (info.watcher !== null) this.asked(conn, info, (msg as { seat?: unknown }).seat);
         return;
       case 'resync':
         if (joined(info)) this.resync(conn, info);
@@ -345,11 +361,15 @@ export class NetHost {
   }
 
   /** A spectator: no seat, nothing in the game state, just the updates. */
-  private watch(conn: DataConnection, rawName: string) {
+  private async watch(conn: DataConnection, clientId: string, rawName: string) {
+    const key = await seatKeyOf(clientId);
+    if (!this.conns.has(conn)) return; // dropped while hashing
+    if (this.banned(key)) return this.reject(conn, BANNED);
     const watchers = [...this.conns.values()].filter((i) => i.watcher !== null).length;
     if (watchers >= MAX_WATCHERS) return this.reject(conn, 'Too many people are already watching this table');
     const info = this.conns.get(conn)!;
     info.watcher = rawName.trim().slice(0, 24) || 'Someone';
+    info.key = key;
     send(conn, { t: 'welcome', you: null, state: this.engine.state, online: this.online(), watching: this.watching() });
     this.presence();
   }
@@ -361,12 +381,84 @@ export class NetHost {
     else send(conn, { t: 'error', message: WATCHING });
   }
 
+  private banned(key: string): boolean {
+    return this.bans.some((b) => b.key === key);
+  }
+
+  /** A spectator wants an AI player's seat. The host decides (`answerSeat`). */
+  private asked(conn: DataConnection, info: ConnInfo, seat: unknown) {
+    const p = typeof seat === 'string' && Object.hasOwn(this.engine.state.players, seat) ? this.engine.state.players[seat] : null;
+    if (seat !== null && !p?.bot) return send(conn, { t: 'seatDenied', message: "That seat isn't an AI player's" });
+    info.asks = p?.id ?? null;
+    this.tellWatchers();
+  }
+
+  private find(id: number): [DataConnection, ConnInfo] | null {
+    return [...this.conns].find(([, i]) => i.id === id && i.watcher !== null) ?? null;
+  }
+
+  /** The host's answer to a spectator who asked for an AI player's seat. */
+  answerSeat(id: number, yes: boolean) {
+    const [conn, info] = this.find(id) ?? [];
+    if (!conn || !info || info.asks === null) return;
+    const seat = info.asks;
+    info.asks = null;
+    let denied = 'The host said no to you taking over that seat';
+    if (yes) {
+      try {
+        const res = this.engine.apply(null, { type: 'takeSeat', player: seat, seatKey: info.key, name: info.watcher });
+        this.broadcast(res);
+        info.watcher = null;
+        info.player = seat;
+        send(conn, { t: 'welcome', you: seat, state: this.engine.state, online: this.online(), watching: this.watching() });
+        this.cb.onState(this.engine.state);
+        return this.presence(); // which turns down anyone else who asked for it
+      } catch (e) {
+        if (!(e instanceof ActionError)) console.error(e);
+        denied = "You can't take over that seat right now";
+        this.cb.onError(e instanceof ActionError ? e.message : 'Something went wrong');
+      }
+    }
+    send(conn, { t: 'seatDenied', message: denied });
+    this.tellWatchers();
+  }
+
+  /** Send a spectator away. They can come back, unless they're banned: then this browser can't join or watch this table again. */
+  removeWatcher(id: number, ban = false) {
+    const [conn, info] = this.find(id) ?? [];
+    if (!conn || !info) return;
+    if (!ban) return this.reject(conn, 'The host removed you from the table');
+    if (!this.banned(info.key)) this.bans = [...this.bans, { key: info.key, name: info.watcher! }].slice(-MAX_BANS);
+    // all their tabs
+    for (const [c, i] of [...this.conns]) if (i.watcher !== null && i.key === info.key) this.reject(c, BANNED);
+  }
+
+  unban(key: string) {
+    this.bans = this.bans.filter((b) => b.key !== key);
+    this.tellWatchers();
+  }
+
+  /** Tell the host's own page who's watching, dropping requests for seats that aren't an AI player's any more. */
+  private tellWatchers() {
+    const list: Watcher[] = [];
+    for (const [c, i] of this.conns) {
+      if (i.watcher === null) continue;
+      if (i.asks !== null && !this.engine.state.players[i.asks]?.bot) {
+        i.asks = null;
+        send(c, { t: 'seatDenied', message: 'That seat is taken now' });
+      }
+      list.push({ id: i.id, name: i.watcher, asks: i.asks });
+    }
+    this.cb.onWatchers(list, this.bans);
+  }
+
   private async hello(conn: DataConnection, clientId: string, name: string) {
     const seatKey = await seatKeyOf(clientId);
     if (!this.conns.has(conn)) return; // dropped while hashing
     const find = () => Object.values(this.engine.state.players).find((p) => p.seatKey === seatKey);
     let player = find();
     if (!player) {
+      if (this.banned(seatKey)) return this.reject(conn, BANNED);
       try {
         this.broadcast(this.engine.apply(null, { type: 'join', seatKey, name }));
       } catch (e) {
@@ -428,6 +520,7 @@ export class NetHost {
     const online = this.online();
     const watching = this.watching();
     this.cb.onPresence(online, watching);
+    this.tellWatchers();
     for (const [c, info] of this.conns) if (joined(info)) send(c, { t: 'presence', online, watching });
     this.shareNet();
   }
@@ -486,6 +579,8 @@ export interface ClientCallbacks {
   onHostSilent(silent: boolean): void;
   onStatus(status: NetStatus, message?: string): void;
   onError(message: string): void;
+  /** The host won't give us the AI player's seat we asked for. */
+  onSeatDenied(message: string): void;
   /** The host refused us (table full, game in progress, kicked). No retry. */
   onRejected(message: string): void;
 }
@@ -508,14 +603,15 @@ export class NetClient {
   /** Counts the connections this session opens; sent in hello so the host can order them. */
   private attempt = 0;
   private readonly session = crypto.randomUUID();
+  private asking: PlayerId | null = null;
 
   constructor(
     readonly code: string,
     private clientId: string,
     private name: string,
     private cb: ClientCallbacks,
-    /** Watch without a seat. */
-    readonly spectate = false,
+    /** Watch without a seat, until the host gives us one. */
+    private spectate = false,
   ) {}
 
   start() {
@@ -539,6 +635,13 @@ export class NetClient {
     if (this.spectate && action.type !== 'chat') this.cb.onError(WATCHING);
     else if (this.conn?.open) send(this.conn, { t: 'intent', action });
     else this.cb.onError('Not connected to the host');
+  }
+
+  /** Ask the host for an AI player's seat, or (null) stop asking. */
+  askSeat(seat: PlayerId | null) {
+    this.asking = seat;
+    if (this.conn?.open) send(this.conn, { t: 'askSeat', seat });
+    else this.cb.onSeatDenied('Not connected to the host');
   }
 
   resync() {
@@ -682,7 +785,10 @@ export class NetClient {
         this.welcomed = true;
         this.failures = 0;
         this.cb.onStatus('connected');
-        this.cb.onWelcome(typeof msg.you === 'string' ? msg.you : null, msg.state, sanitizeOnline(msg.online), sanitizeWatching(msg.watching));
+        // a seat we asked for: from now on we come back as a player
+        if (typeof msg.you === 'string' && msg.you === this.asking) this.spectate = false;
+        this.asking = null;
+        this.cb.onWelcome(typeof msg.you === 'string' && !this.spectate ? msg.you : null, msg.state, sanitizeOnline(msg.online), sanitizeWatching(msg.watching));
         return;
       case 'action':
         if (looksLikeEnvelope(msg.env)) this.cb.onAction(msg.env);
@@ -694,6 +800,9 @@ export class NetClient {
         return this.cb.onPresence(sanitizeOnline(msg.online), sanitizeWatching(msg.watching));
       case 'error':
         return this.cb.onError(messageText(msg.message, 'Something went wrong'));
+      case 'seatDenied':
+        this.asking = null;
+        return this.cb.onSeatDenied(messageText(msg.message, 'The host said no'));
       case 'reject':
         if (msg.retry === true) return this.retry(messageText(msg.message, 'Trying again…'));
         this.close();

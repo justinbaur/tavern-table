@@ -6,7 +6,7 @@
 // unknown keys, including JSON-parsed "__proto__" keys, never survive.
 
 import { CORRECTIONS, ActionError, type Action, type Dest } from './actions';
-import { MAX_AIMS, MAX_BOT_CHAT, MAX_DICE, MAX_PLAYERS, PILE_ZONES, type CardDef, type CardFace, type Deck, type DeckEntry, type DeckSection, type Settings } from './types';
+import { MAX_AIMS, MAX_CHAT, MAX_DICE, MAX_PLAYERS, PILE_ZONES, type CardDef, type CardFace, type Deck, type DeckEntry, type DeckSection, type Settings } from './types';
 
 export const LIMITS = {
   name: 24,
@@ -230,6 +230,9 @@ export function validateIntent(raw: unknown, actor: string | null): Action {
       return { type: 'kick', player: playerId(a.player) };
     case 'addBot':
       return { type: 'addBot', name: str(a.name, 100, 'name'), via: str(a.via, 100, 'via') };
+    case 'takeSeat':
+      if (actor !== null) bad('action');
+      return { type: 'takeSeat', player: playerId(a.player), seatKey: key(a.seatKey, SEAT_KEY, 'seat'), name: str(a.name, 100, 'name') };
     case 'start':
     case 'mulligan':
     case 'keep':
@@ -333,10 +336,10 @@ export function validateIntent(raw: unknown, actor: string | null): Action {
       return out;
     }
     case 'chat':
-      return { type: 'chat', text: str(a.text, MAX_BOT_CHAT, 'message') };
+      return { type: 'chat', text: str(a.text, MAX_CHAT, 'message') };
     case 'watcherChat':
       if (actor !== null) bad('action');
-      return { type: 'watcherChat', name: str(a.name, 100, 'name'), text: str(a.text, MAX_BOT_CHAT, 'message') };
+      return { type: 'watcherChat', name: str(a.name, 100, 'name'), text: str(a.text, MAX_CHAT, 'message') };
     case 'addDie': {
       const out: Action = {
         type: 'addDie',
