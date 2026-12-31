@@ -157,6 +157,8 @@ export interface LogEntry {
   /** Def ids referenced by the entry, rendered as hoverable thumbnails. */
   cards?: string[];
   kind?: 'chat' | 'system' | 'action';
+  /** The spectator who said this (`actor` is null): AI players don't listen to them. */
+  from?: string;
   /** Structured outcome of a die roll / coin flip, for the table animation. */
   roll?: LogRoll;
   /** A table-wide effect to play when this entry arrives. */

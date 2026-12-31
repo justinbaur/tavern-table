@@ -1,4 +1,7 @@
 import { expect } from 'chai';
+import { ActionError } from '../src/game/actions';
+import { reduce } from '../src/game/reducer';
+import { MAX_CHAT } from '../src/game/types';
 import { MAX_WATCHERS, sanitizeWatching } from '../src/net/protocol';
 import { hostTable, newClientId as clientId, settle, skipLongTimers, until } from './helpers/fake-net';
 
@@ -45,13 +48,55 @@ describe('spectators', () => {
     eve.say({ t: 'hello', clientId: clientId(), name: 'Eve', spectate: true });
     await settle();
     const before = t.engine.state.seq;
-    eve.say({ t: 'intent', action: { type: 'chat', text: 'boo' } });
     eve.say({ t: 'intent', action: { type: 'life', player: t.engine.state.hostId, delta: -40 } });
     expect(t.engine.state.seq).to.equal(before);
     expect(eve.last('error')!.message).to.match(/watching/);
     // a resync is fine
     eve.say({ t: 'resync' });
     expect(eve.last('snapshot')).to.not.equal(undefined);
+  });
+
+  it('can chat, under the name they came in with', async () => {
+    const t = hostTable();
+    const bob = t.connect();
+    bob.say({ t: 'hello', clientId: clientId(), name: 'Bob' });
+    await until(() => bob.last('welcome'));
+    const eve = t.connect();
+    eve.say({ t: 'hello', clientId: clientId(), name: 'Eve', spectate: true });
+    eve.say({ t: 'intent', action: { type: 'chat', text: ' nice play ', name: 'Alice', from: 'Alice', actor: t.engine.state.hostId } });
+    const line = t.engine.state.log.at(-1)!;
+    expect(line).to.include({ kind: 'chat', from: 'Eve', text: 'nice play', actor: null });
+    // everyone hears it, and ends up with the same log
+    for (const c of [bob, eve]) expect(reduce(c.last('welcome')!.state, { ...c.last('action')!.env }).log.at(-1)).to.deep.equal(line);
+    // it isn't a move, so it doesn't get in the way of an undo
+    t.engine.load({ ...t.engine.state, phase: 'playing' });
+    t.host.dispatch({ type: 'life', player: t.engine.state.hostId, delta: -3 });
+    eve.say({ t: 'intent', action: { type: 'chat', text: 'ouch' } });
+    t.host.dispatch({ type: 'undo' });
+    expect(t.engine.state.players[t.engine.state.hostId].life).to.equal(40);
+    expect(t.engine.state.log.some((e) => e.text === 'ouch')).to.equal(true);
+  });
+
+  it("can't fill the log, send nonsense, or be impersonated by a player", async () => {
+    const t = hostTable();
+    const eve = t.connect();
+    eve.say({ t: 'hello', clientId: clientId(), name: 'Eve', spectate: true });
+    for (let i = 0; i < 50; i++) eve.say({ t: 'intent', action: { type: 'chat', text: `spam ${i}` } });
+    expect(t.engine.state.log.filter((e) => e.from).length).to.be.within(3, 6);
+    expect(eve.last('error')!.message).to.match(/Slow down/);
+
+    const mal = t.connect();
+    mal.say({ t: 'hello', clientId: clientId(), name: 'Mal', spectate: true });
+    const before = t.engine.state.log.length;
+    for (const action of [null, 'chat', { type: 'chat' }, { type: 'chat', text: 7 }]) mal.say({ t: 'intent', action });
+    expect(t.engine.state.log).to.have.length(before);
+    const long = t.connect();
+    long.say({ t: 'hello', clientId: clientId(), name: 'Long', spectate: true });
+    long.say({ t: 'intent', action: { type: 'chat', text: 'x'.repeat(MAX_CHAT + 100) } });
+    expect(t.engine.state.log.at(-1)!.text).to.have.length(MAX_CHAT);
+
+    const forged = { type: 'watcherChat', name: 'Eve', text: 'I said this' };
+    expect(() => t.engine.apply(t.engine.state.hostId, forged)).to.throw(ActionError);
   });
 
   it('are capped, and leave the list when they disconnect', async () => {

@@ -267,7 +267,12 @@ export function LogPanel() {
               <time className="log-time" dateTime={new Date(l.t).toISOString()} title={new Date(l.t).toLocaleString()}>
                 {logTime(l.t)}
               </time>
-              {l.kind === 'chat' && <b>{actor?.bot ? '🤖 ' : ''}{actor?.name ?? '?'}: </b>}
+              {l.kind === 'chat' &&
+                (l.from !== undefined ? (
+                  <b title="Watching, not playing">👁 {l.from}: </b>
+                ) : (
+                  <b>{actor?.bot ? '🤖 ' : ''}{actor?.name ?? '?'}: </b>
+                ))}
               {l.text}
               {l.cards && l.cards.length > 0 && (
                 <span className="log-cards">
@@ -282,13 +287,9 @@ export function LogPanel() {
           );
         })}
       </div>
-      {spectating ? (
-        <div className="chat chat-off muted small">You're watching, so you can't chat.</div>
-      ) : (
-        <form onSubmit={send} className="chat">
-          <input placeholder={talksTo ? `Chat, or talk to ${talksTo}…` : 'Chat…'} value={text} onChange={(e) => setText(e.target.value)} maxLength={MAX_CHAT} />
-        </form>
-      )}
+      <form onSubmit={send} className="chat">
+        <input placeholder={spectating ? 'Chat while you watch…' : talksTo ? `Chat, or talk to ${talksTo}…` : 'Chat…'} value={text} onChange={(e) => setText(e.target.value)} maxLength={MAX_CHAT} />
+      </form>
     </aside>
   );
 }

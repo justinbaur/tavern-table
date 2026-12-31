@@ -9,7 +9,7 @@ import type { NetLink } from './latency';
 
 export type ClientMsg =
   /**
-   * `spectate`: watch the table without a seat (read-only).
+   * `spectate`: watch the table without a seat: read-only, but for chat.
    * `session` + `attempt`: a random id per client session and a count of the
    * connections it has opened, so the host can tell a late hello from an old
    * attempt (ignored) from a reconnect or another tab (replaces the old link).

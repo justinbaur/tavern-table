@@ -3328,10 +3328,6 @@ body.dragging * {
   align-self: center;
   margin-right: 4px;
 }
-.chat-off {
-  padding: 10px 12px;
-  font-style: italic;
-}
 .watch-note h3 {
   margin-top: 0;
 }

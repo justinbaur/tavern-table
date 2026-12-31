@@ -74,7 +74,7 @@ interface Store {
   me: PlayerId | null;
   game: GameState | null;
   online: PlayerId[];
-  /** Watching without a seat: everything is read-only. */
+  /** Watching without a seat: everything but the chat is read-only. */
   spectating: boolean;
   /** The names of everyone spectating this table. */
   watching: string[];
@@ -360,8 +360,8 @@ export const useStore = create<Store>((set, get) => {
     },
 
     dispatch(action) {
-      // spectators can't change anything; the UI hides the controls, so stray hotkeys just do nothing
-      if (get().spectating) return;
+      // spectators can only chat; the UI hides the other controls, so stray hotkeys just do nothing
+      if (get().spectating && action.type !== 'chat') return;
       if (host) host.dispatch(action);
       else if (client) client.dispatch(action);
     },

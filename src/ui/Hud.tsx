@@ -114,7 +114,7 @@ export function TopBar() {
         </span>
       )}
       {spectating ? (
-        <span className="tag watch-tag" title="You're watching: you see the table, not anyone's hand, and can't change anything">
+        <span className="tag watch-tag" title="You're watching: you see the table, not anyone's hand. You can chat (L), but not change anything">
           Watching
         </span>
       ) : (

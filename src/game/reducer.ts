@@ -1222,6 +1222,11 @@ function apply(d: D, a: Action, actor: PlayerId | null, t: number) {
       if (text) log(d, actor, t, text, { kind: 'chat' });
       return;
     }
+    case 'watcherChat': {
+      const text = a.text.trim().slice(0, MAX_CHAT);
+      if (text) log(d, null, t, text, { kind: 'chat', from: a.name.trim().slice(0, 24) || 'Someone' });
+      return;
+    }
     case 'undo':
       fail('Undo is handled by the host');
   }

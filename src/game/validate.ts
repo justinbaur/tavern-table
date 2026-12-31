@@ -334,6 +334,9 @@ export function validateIntent(raw: unknown, actor: string | null): Action {
     }
     case 'chat':
       return { type: 'chat', text: str(a.text, MAX_BOT_CHAT, 'message') };
+    case 'watcherChat':
+      if (actor !== null) bad('action');
+      return { type: 'watcherChat', name: str(a.name, 100, 'name'), text: str(a.text, MAX_BOT_CHAT, 'message') };
     case 'addDie': {
       const out: Action = {
         type: 'addDie',

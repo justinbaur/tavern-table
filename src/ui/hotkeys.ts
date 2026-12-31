@@ -19,11 +19,14 @@ function hotTargets(): CardId[] {
   return s.selection.filter(own);
 }
 
+/** Keys that only change what you see, so spectators have them too: log, help, glossary, fit the table, close. */
+const LOOKING = new Set(['l', '?', 'G', '0', 'Escape']);
+
 export function useHotkeys() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const s = useStore.getState();
-      if (!s.game || !s.me) return;
+      if (!s.game || !(s.me || LOOKING.has(e.key))) return;
       if ((e.target as Element).closest('input, textarea, select')) return;
 
       if (e.key === 'Escape') {
@@ -151,7 +154,7 @@ export function useHotkeys() {
         case '3':
         case '4': {
           const order = s.game.order;
-          const start = order.indexOf(s.me);
+          const start = order.indexOf(s.me!);
           const pid = order[(start + Number(k) - 1) % order.length];
           if (Number(k) <= order.length && areaRects(order, s.me)[pid]) s.focus(pid);
           break;

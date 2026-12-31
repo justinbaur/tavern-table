@@ -270,8 +270,8 @@ export function Room() {
             <div className="watch-note">
               <h3>👁 You're watching</h3>
               <p className="muted">
-                You'll see everything on the table as the game goes, but not anyone's hand or library, and you can't move cards
-                or chat. To play instead, leave and join with the room code.
+                You'll see everything on the table as the game goes, but not anyone's hand or library. Once it starts you can chat,
+                but not move cards. To play instead, leave and join with the room code.
               </p>
             </div>
           ) : (

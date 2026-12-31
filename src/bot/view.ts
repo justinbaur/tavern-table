@@ -201,7 +201,8 @@ export function buildView(s: GameState, me: PlayerId, opts: { logLines?: number;
   }
 
   const lines = opts.logLines ?? LOG_LINES;
-  const log = s.log.slice(-lines);
+  // spectators aren't in the game: what they say shouldn't sway it
+  const log = s.log.filter((e) => e.from === undefined).slice(-lines);
   if (log.length) {
     out.push('', '== Recent table log (oldest first) ==');
     for (const e of log) {

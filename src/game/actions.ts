@@ -79,6 +79,8 @@ export type Action =
   | { type: 'planarRoll'; result?: 'blank' | 'chaos' | 'planeswalk' }
   | { type: 'planeswalk' }
   | { type: 'chat'; text: string }
+  /** A line from a spectator, who has no seat to say it from. Only the host's own code makes these (`NetHost`), like `join`. */
+  | { type: 'watcherChat'; name: string; text: string }
   // ---- dice on the table (owner only) ----
   /**
    * Put a die on your mat at area-local (x, y), or on one of your battlefield

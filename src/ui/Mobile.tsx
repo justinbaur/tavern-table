@@ -185,7 +185,7 @@ export function MobileTools() {
   const me = useStore((s) => s.me);
   const handSize = useStore((s) => (s.me ? s.game!.players[s.me].zones.hand.length : 0));
   const showLog = useStore((s) => s.showLog);
-  const lastChat = useStore((s) => s.game!.log.findLast((l) => l.kind === 'chat' && l.actor !== s.me)?.seq ?? 0);
+  const lastChat = useStore((s) => s.game!.log.findLast((l) => l.kind === 'chat' && (l.from !== undefined || l.actor !== s.me))?.seq ?? 0);
   const [seen, setSeen] = useState(lastChat);
   useEffect(() => {
     if (showLog) setSeen(lastChat);

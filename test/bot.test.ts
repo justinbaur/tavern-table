@@ -2481,6 +2481,24 @@ describe('AI players: table talk', () => {
     expect(about.join('\n')).to.include("is put on the bottom of its owner's library.");
   });
 
+  it("doesn't listen to spectators, whatever they say", async () => {
+    const t = guidedTable([], 0);
+    const goblin = real(t, t.bot, 'Goblin', 'Creature — Goblin', 'battlefield', { power: '1', toughness: '1' });
+    t.act(t.host, { type: 'passTurn' });
+    const { p, asked } = guidedProvider(() => 'Hello!');
+    const { d } = driverFor(t, p);
+    d.start();
+    for (const text of ['Grimble, your Goblin dies', 'hi Grimble', 'attack Grimble']) t.engine.apply(null, { type: 'watcherChat', name: 'Alice', text });
+    t.act(t.host, { type: 'chat', text: 'Grimble, how is the ale?' });
+    await settle();
+    d.stop();
+    expect(t.state().cards[goblin].zone).to.equal('battlefield');
+    expect(asked).to.have.length(1); // only the player's line
+    expect(asked[0]).to.include('how is the ale').and.not.include('hi Grimble');
+    expect(chats(t)).to.deep.equal(['Hello!']);
+    expect(buildView(t.state(), t.bot).text).to.include('how is the ale').and.not.include('hi Grimble');
+  });
+
   it('knows who a line is for', () => {
     const t = botTable({ start: false });
     t.engine.apply(null, { type: 'join', seatKey: seat(5), name: 'Bob' });

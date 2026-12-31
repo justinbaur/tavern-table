@@ -45,11 +45,14 @@ const CLIENT_RETRY_MAX_MS = 5000;
 export const CONNECT_TIMEOUT_MS = 8000;
 /** PeerJS errors about the signaling server, not about a connection to another peer. */
 const SIGNALING_ERRORS = new Set(['network', 'disconnected', 'server-error', 'socket-error', 'socket-closed']);
+const WATCHING = "You're watching this table: you can chat, but not change anything";
 /** Most characters in a hello's session id. */
 const MAX_SESSION = 40;
 /** Per-connection token bucket: bursts of 40 messages, 10/second sustained. */
 const RATE_BURST = 40;
 const RATE_PER_SEC = 10;
+/** What a spectator's line costs from that: five at once, then about one a second, so they can't push the game out of the log. */
+const WATCHER_CHAT_COST = 8;
 /** A guest that asks for the whole state again waits this long after the last copy. */
 export const RESYNC_GAP_MS = 2000;
 /** Connections being told "busy" at once; any more are closed without a word. */
@@ -63,7 +66,7 @@ const SERIALIZATION = 'raw';
 
 interface ConnInfo {
   player: PlayerId | null;
-  /** A spectator's name: they get every update but can't act. */
+  /** A spectator's name: they get every update and can chat, but can't act. */
   watcher: string | null;
   /** hello is accepted once per connection. */
   greeted: boolean;
@@ -310,7 +313,7 @@ export class NetHost {
       info.link.pong((msg as { id?: unknown }).id, performance.now());
       return;
     }
-    if (!this.allow(info, conn, messageCost(msg))) return;
+    if (!this.allow(info, conn, info.watcher !== null && msg.t === 'intent' ? WATCHER_CHAT_COST : messageCost(msg))) return;
     switch (msg.t) {
       case 'hello': {
         if (info.greeted) return;
@@ -326,7 +329,7 @@ export class NetHost {
       case 'intent':
         // the action is untrusted; HostEngine validates it
         if (info.player) this.run(info.player, (msg as { action?: unknown }).action, conn);
-        else if (info.watcher !== null) send(conn, { t: 'error', message: "You're watching this table, so you can't change anything" });
+        else if (info.watcher !== null) this.watcherIntent(info.watcher, (msg as { action?: unknown }).action, conn);
         return;
       case 'resync':
         if (joined(info)) this.resync(conn, info);
@@ -349,6 +352,13 @@ export class NetHost {
     info.watcher = rawName.trim().slice(0, 24) || 'Someone';
     send(conn, { t: 'welcome', you: null, state: this.engine.state, online: this.online(), watching: this.watching() });
     this.presence();
+  }
+
+  /** All a spectator can do is chat, under the name they came in with. */
+  private watcherIntent(name: string, raw: unknown, conn: DataConnection) {
+    const { type, text } = (raw ?? {}) as { type?: unknown; text?: unknown };
+    if (type === 'chat') this.run(null, { type: 'watcherChat', name, text }, conn);
+    else send(conn, { t: 'error', message: WATCHING });
   }
 
   private async hello(conn: DataConnection, clientId: string, name: string) {
@@ -385,7 +395,7 @@ export class NetHost {
     this.presence();
   }
 
-  private run(actor: PlayerId, action: unknown, conn: DataConnection | null) {
+  private run(actor: PlayerId | null, action: unknown, conn: DataConnection | null) {
     try {
       const res = this.engine.apply(actor, action);
       this.broadcast(res);
@@ -526,7 +536,7 @@ export class NetClient {
   }
 
   dispatch(action: Action) {
-    if (this.spectate) this.cb.onError("You're watching this table, so you can't change anything");
+    if (this.spectate && action.type !== 'chat') this.cb.onError(WATCHING);
     else if (this.conn?.open) send(this.conn, { t: 'intent', action });
     else this.cb.onError('Not connected to the host');
   }
