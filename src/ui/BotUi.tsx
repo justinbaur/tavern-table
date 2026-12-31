@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { makeProvider, loadBotSettings, saveBotSettings, type BotSettings, type ReactionLevel } from '../bot/providers';
 import { DEFAULT_CLAUDE_MODEL } from '../bot/providers/anthropic';
 import { DEFAULT_LOCAL_MODEL, DEFAULT_LOCAL_URL } from '../bot/providers/openaiCompat';
+import { isMobile } from '../mobile';
 import { MAX_PLAYERS, type PlayerId } from '../game/types';
 import { listDecks } from '../storage';
 import { actAsBot, addBot, pokeBots, useStore } from '../store';
@@ -166,7 +167,10 @@ export function BotNotice({ compact = false }: { compact?: boolean }) {
         {local
           ? "The model runs on the host's computer; nothing leaves it."
           : `What it can see of the game, and the table chat, is sent to ${vias.filter((v) => v !== "the host's computer").join(' and ')}.`}
-        {compact && ' To attack it, right-click your creatures and pick Attack (or press A).'}
+        {compact &&
+          (isMobile()
+            ? ' Hold a creature to attack it, or drop a spell on its cards or mat. Talk to it in the log.'
+            : ' Right-click a creature to attack it, or drop a spell on its cards or mat. Talk to it in the log (L).')}
         {compact && (mine ? ' If it gets something wrong, right-click its cards to fix them.' : ` If it gets something wrong, ask ${host} to fix it.`)}
       </span>
       {compact && (

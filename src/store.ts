@@ -34,6 +34,8 @@ export interface MenuItem {
   hint?: string;
   onClick?: () => void;
   submenu?: MenuItem[];
+  /** The submenu takes the menu's place when clicked, for lists too long to fly out. */
+  replace?: boolean;
   disabled?: boolean;
   divider?: boolean;
 }

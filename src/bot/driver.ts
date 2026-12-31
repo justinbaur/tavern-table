@@ -7,9 +7,14 @@
 // Any other provider plays through the tools itself (`loop`).
 //
 // Triggers: the bot's own turn, an attack on it (the Attack action, or one
-// declared in chat), a chat line that mentions it, and (if the host allows) a
+// declared in chat), a spell pointed at it, a chat line for it, and (if the host allows) a
 // chance to respond on other players' turns. Mulligans are decided in
 // code with no model call.
+//
+// Two things don't wait their turn behind the others, because at a table
+// nobody does: chat, and spells people point at the bot. They have a line of
+// their own each (`Lane`), and may run in the middle of the bot's turn. So any
+// run has to look at the board again after every wait.
 
 import type { Action } from '../game/actions';
 import { isOut } from '../game/status';
@@ -21,6 +26,8 @@ import { ProviderError } from './providers/types';
 import { cloneMemo, newTurnMemo, briefing, optionsText, type PendingAttack, type TurnMemo } from './options';
 import { runTool, toolsFor, unfinished, type ToolCtx } from './tools';
 import { arrivals, castTriggers, deaths, deathTriggers, enterTriggers, type Trigger } from './triggers';
+import { answerTo, type Aimed, type Answers, type Question } from './incoming';
+import { listeners, type Partner } from './talk';
 import { combatFingerprint, describeCombat, lastSeq, saidDone } from './combat';
 import { turnTriggers } from './effects';
 import { manaSources } from './mana';
@@ -67,6 +74,8 @@ export const LIMITS = {
   waiting: 5,
   /** Chat lines one person can have answered per minute, since each can be a model run on the host's computer or bill. */
   chatPerMinute: 10,
+  /** Spells and abilities one person can have answered per minute. */
+  aimsPerMinute: 40,
   /** Triggers waiting to be carried out, for all bots together. */
   triggers: 40,
   /** Guided play: how long one question may take before the standard play is used. */
@@ -78,7 +87,9 @@ type Job = {
   epoch?: number;
 } & (
   | { key: string; kind: 'turn'; bot: PlayerId; turn: number }
-  | { key: string; kind: 'chat'; bot: PlayerId; from: string; text: string }
+  | { key: string; kind: 'chat'; bot: PlayerId; from: string; text: string; seq: number }
+  /** A spell or ability was pointed at it; `pick`: the card the caster chose from its hand. */
+  | { key: string; kind: 'aim'; bot: PlayerId; aim: Aimed; answers?: Answers; pick?: { question: Extract<Question, { kind: 'card' }>; card: CardId } }
   | { key: string; kind: 'react'; bot: PlayerId; turn: number; step: string }
   | { key: string; kind: 'block'; bot: PlayerId; attack: IncomingAttack }
   /** Something of its triggered. */
@@ -159,22 +170,31 @@ export function canRespond(s: GameState, bot: PlayerId): boolean {
   return instant || ability;
 }
 
-/** Does this chat line address the bot? Its name as a word, or @name. */
-export function mentions(text: string, name: string): boolean {
-  const n = name.trim().toLowerCase();
-  if (!n) return false;
-  const esc = n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(^|[^\\p{L}\\p{N}])@?${esc}($|[^\\p{L}\\p{N}])`, 'iu').test(text.toLowerCase());
+/** Jobs that run one after another, whatever else is going on. */
+interface Lane {
+  jobs: Job[];
+  busy: boolean;
 }
 
 export class BotDriver {
   private queue: Job[] = [];
+  private chatLane: Lane = { jobs: [], busy: false };
+  private aimLane: Lane = { jobs: [], busy: false };
+  /** What a bot has asked about a spell pointed at it, until the caster says. */
+  private asked = new Map<PlayerId, Question>();
+  /** Which bot each person last spoke with. */
+  private partners = new Map<PlayerId, Partner>();
+  /** Chat lines whose "your Bear dies" has been done. */
+  private heeded = new Set<number>();
+  /** Counts spells being answered, so waiting for blocks doesn't take one for an answer to the attack. */
+  private aims = 0;
   private seen = new Set<string>();
   /** When each person's recent lines to a bot were taken up. */
   private talked = new Map<PlayerId, number[]>();
+  private shot = new Map<PlayerId, number[]>();
   private running = false;
   private stopped = false;
-  private abort: AbortController | null = null;
+  private aborts = new Set<AbortController>();
   private unsub: (() => void) | null = null;
   private lastLogSeq = 0;
   private lastStep = '';
@@ -210,9 +230,11 @@ export class BotDriver {
 
   stop() {
     this.stopped = true;
-    this.abort?.abort();
+    this.aborts.forEach((a) => a.abort());
     this.unsub?.();
     this.queue = [];
+    this.chatLane.jobs = [];
+    this.aimLane.jobs = [];
   }
 
   /** Resume after a pause or a settings change: look again at what's owed. */
@@ -238,7 +260,7 @@ export class BotDriver {
     const play = id ? this.plays.get(id) : undefined;
     if (!play || !this.deps.takeBack) return 'There is no AI play to take back';
     this.epoch++;
-    this.abort?.abort();
+    this.aborts.forEach((a) => a.abort());
     const err = this.deps.takeBack(play.what);
     if (err) return err;
     const s = this.deps.getState()!;
@@ -279,16 +301,16 @@ export class BotDriver {
    * they like, so it's capped. (Each log entry is looked at once, so these
    * don't go into `seen`, which would grow all game.)
    */
-  private room(job: Job): boolean {
-    return !this.queue.some((j) => j.key === job.key) && this.queue.filter((j) => j.kind === job.kind && j.bot === job.bot).length < LIMITS.waiting;
+  private room(job: Job, queue = this.queue): boolean {
+    return !queue.some((j) => j.key === job.key) && queue.filter((j) => j.kind === job.kind && j.bot === job.bot).length < LIMITS.waiting;
   }
 
-  /** Counts a line this person wants answered; false once they've had their share for the minute. */
-  private mayTalk(from: PlayerId): boolean {
+  /** Counts something this person wants answered; false once they've had their share for the minute. */
+  private mayTalk(from: PlayerId, had = this.talked, share = LIMITS.chatPerMinute): boolean {
     const now = this.now();
-    const recent = (this.talked.get(from) ?? []).filter((t) => now - t < 60_000);
-    this.talked.set(from, recent);
-    if (recent.length >= LIMITS.chatPerMinute) return false;
+    const recent = (had.get(from) ?? []).filter((t) => now - t < 60_000);
+    had.set(from, recent);
+    if (recent.length >= share) return false;
     recent.push(now);
     return true;
   }
@@ -303,6 +325,14 @@ export class BotDriver {
       // going back isn't dying, and what the undone actions set off never happened
       this.triggers = this.triggers.filter((t) => t.seq < Math.min(...undone));
       return;
+    }
+    // summoning sickness: whatever came to the bot whose turn it is, however it got there
+    const active = s.turn.active;
+    if (active && bots.includes(active) && prev.turn.number === s.turn.number) {
+      for (const id of s.battlefield) {
+        const [c, was] = [s.cards[id], prev.cards[id]];
+        if (c?.controller === active && !(was?.zone === 'battlefield' && was.controller === active)) this.memoFor(active, s.turn.number).entered.add(id);
+      }
     }
     const dead = deaths(prev, s, fresh);
     const came = arrivals(prev, s);
@@ -339,18 +369,25 @@ export class BotDriver {
         if (e.attack && bots.includes(e.attack.defender)) {
           this.blockFirst({ key: `block:${e.seq}`, kind: 'block', bot: e.attack.defender, attack: { attacker: e.actor, cards: e.attack.cards, seq: e.seq } });
         }
+        if (e.aim) this.takeAim(s, e, bots);
         if (e.kind !== 'chat') continue;
+        if (this.answered(s, e)) continue;
         const foes = s.order.filter((id) => id !== e.actor && !isOut(s.players[id]));
+        const meant = listeners(s, e, bots, this.partners.get(e.actor));
         for (const bot of bots) {
-          const named = mentions(e.text, s.players[bot].name);
+          const named = meant.includes(bot);
           // "attack Grimble with Bear"; with only the bot to attack, its name can be left out
           const cards = s.turn.active === e.actor && s.phase === 'playing' && (named || foes.length === 1) ? declaredInChat(s, e.actor, e.text) : null;
           if (cards) {
             if (cards.length) this.blockFirst({ key: `block:${e.seq}`, kind: 'block', bot, attack: { attacker: e.actor, cards: cards.map((c) => c.id) } });
             else if (this.mayTalk(e.actor)) this.deps.act(bot, { type: 'chat', text: 'Attack me with what? Right-click your creatures and pick Attack, or name them.' });
           } else if (named) {
-            const job: Job = { key: `chat:${bot}:${e.seq}`, kind: 'chat', bot, from: s.players[e.actor].name, text: e.text };
-            if (this.room(job) && this.mayTalk(e.actor)) this.queue.push(job);
+            const job: Job = { key: `chat:${bot}:${e.seq}`, kind: 'chat', bot, from: s.players[e.actor].name, text: e.text, seq: e.seq };
+            // a model that plays through the tools does so here too, and one of those runs at a time is enough
+            const provider = this.deps.provider();
+            const queue = typeof provider === 'string' || provider.guided ? this.chatLane.jobs : this.queue;
+            this.partners.set(e.actor, { bot, t: e.t });
+            if (this.room(job, queue) && this.mayTalk(e.actor)) queue.push(job);
           }
         }
       }
@@ -385,8 +422,73 @@ export class BotDriver {
         }
       }
     }
+    void this.runLane(this.aimLane);
+    void this.runLane(this.chatLane);
     void this.pump();
   }
+
+  /** A spell or ability was pointed at bots or their permanents. */
+  private takeAim(s: GameState, e: LogEntry, bots: PlayerId[]) {
+    const { card, players, cards } = e.aim!;
+    for (const bot of bots) {
+      const own = cards.filter((id) => s.cards[id]?.controller === bot);
+      if (!own.length && !players.includes(bot)) continue;
+      const job: Job = { key: `aim:${bot}:${e.seq}`, kind: 'aim', bot, aim: { from: e.actor!, card, players: players.filter((id) => id === bot), cards: own, seq: e.seq } };
+      if (!this.room(job, this.aimLane.jobs) || !this.mayTalk(e.actor!, this.shot, LIMITS.aimsPerMinute)) continue;
+      this.asked.delete(bot);
+      this.partners.set(e.actor!, { bot, t: e.t });
+      this.aims++;
+      this.aimLane.jobs.push(job);
+    }
+  }
+
+  /** Is this line the answer to what a bot asked about a spell? */
+  private answered(s: GameState, e: LogEntry): boolean {
+    for (const [bot, q] of this.asked) {
+      if (q.turn !== s.turn.number || calledOff(s, q.aim) || !this.bots(s).includes(bot)) {
+        this.asked.delete(bot);
+        continue;
+      }
+      if (q.aim.from !== e.actor) continue;
+      const a = answerTo(q, e.text);
+      if (a === null) continue;
+      this.asked.delete(bot);
+      this.aims++;
+      const job = { key: `aim:${bot}:${e.seq}`, kind: 'aim' as const, bot, aim: q.aim };
+      if (q.kind === 'card') this.aimLane.jobs.push({ ...job, pick: { question: q, card: a as CardId } });
+      else this.aimLane.jobs.push({ ...job, answers: { ...q.answers, ...(q.kind === 'mode' ? { mode: a as number } : { n: a as number }) } });
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Run what's waiting in a lane. These jobs have no epoch: taking back a play
+   * of the bot's doesn't undo what someone said or cast.
+   */
+  private async runLane(lane: Lane) {
+    if (lane.busy) return;
+    lane.busy = true;
+    try {
+      while (lane.jobs.length && !this.stopped && !this.deps.paused()) {
+        const job = lane.jobs.shift()!;
+        try {
+          await this.runJob(job);
+        } catch (e) {
+          if ((e as Error)?.name !== 'AbortError') {
+            this.deps.onError('AI player: something went wrong');
+            console.error(e);
+          }
+        } finally {
+          if (job.kind === 'aim') this.aims++;
+        }
+      }
+    } finally {
+      lane.busy = false;
+    }
+  }
+
+  private stale = (job: Job) => job.epoch !== undefined && job.epoch !== this.epoch;
 
   private async pump() {
     if (this.running || this.stopped || this.deps.paused()) return;
@@ -413,7 +515,7 @@ export class BotDriver {
 
   /** Is the job still worth doing? (The game moves on while it waits.) */
   private stillValid(job: Job, s: GameState): boolean {
-    if (job.epoch !== undefined && job.epoch !== this.epoch) return false; // a play was taken back
+    if (this.stale(job)) return false; // a play was taken back
     const p = s.players[job.bot];
     if (job.kind === 'out') return !!p?.bot && isOut(p) && s.phase === 'playing' && s.turn.active === job.bot && s.turn.number === job.turn;
     if (!p?.bot || isOut(p)) return false;
@@ -421,6 +523,7 @@ export class BotDriver {
     if (job.kind === 'react') return s.phase === 'playing' && s.turn.number === job.turn && s.turn.step === job.step && s.turn.active !== job.bot;
     if (job.kind === 'mulligan') return s.phase === 'mulligan';
     // still owed if they've already passed the turn
+    if (job.kind === 'aim') return s.phase === 'playing' && !calledOff(s, job.aim);
     if (job.kind === 'block') return s.phase === 'playing' && !calledOff(s, job.attack);
     return s.phase !== 'lobby';
   }
@@ -457,6 +560,8 @@ export class BotDriver {
     }
 
     if (job.kind === 'block' || job.kind === 'trigger') return this.answerAttack(job);
+    // code reads the spell: a wrong guess by a model would cost someone a card
+    if (job.kind === 'aim') return this.guided(job, null);
 
     const provider = this.deps.provider();
     if (typeof provider === 'string') {
@@ -543,6 +648,7 @@ export class BotDriver {
       return describeCombat(this.deps.getState()!, a, job.bot, true);
     }
     let last = combatFingerprint(s0, a, job.bot);
+    let aims = this.aims;
     let quiet = 0;
     let acted = false;
     let settled = false;
@@ -553,48 +659,56 @@ export class BotDriver {
       const s = this.deps.getState();
       if (!s || this.stopped || this.deps.paused() || !this.stillValid(job, s)) break;
       const now = combatFingerprint(s, a, job.bot);
-      if (now !== last) {
+      if (aims !== this.aims) {
+        // a spell on one of the attackers isn't yet the answer to the attack
+        aims = this.aims;
+        last = now;
+        quiet = 0;
+      } else if (now !== last) {
         last = now;
         acted = true;
         quiet = 0;
       } else quiet++;
       settled = saidDone(s, a, job.bot) || (acted && quiet >= LIMITS.combatQuietPolls);
     }
-    if (!settled && job.epoch === this.epoch) this.unsettled.set(job.bot, a);
+    if (!settled && !this.stale(job)) this.unsettled.set(job.bot, a);
     const s = this.deps.getState();
     return s ? describeCombat(s, a, job.bot, settled) : '';
   }
 
+  private memoFor(bot: PlayerId, turn: number): TurnMemo {
+    const key = `${bot}:${turn}`;
+    const had = this.memos.get(key);
+    if (had) return had;
+    // only the current turn matters
+    for (const k of this.memos.keys()) if (!k.endsWith(`:${turn}`)) this.memos.delete(k);
+    const memo = newTurnMemo();
+    this.memos.set(key, memo);
+    return memo;
+  }
+
   /** The tools' context for one run, sharing this turn's memo with the bot's other runs. */
   private context(job: Job): ToolCtx {
-    const s0 = this.deps.getState()!;
-    const memoKey = `${job.bot}:${s0.turn.number}`;
-    let memo = this.memos.get(memoKey);
-    if (!memo) {
-      memo = newTurnMemo();
-      // only the current turn matters
-      for (const k of this.memos.keys()) if (!k.endsWith(`:${s0.turn.number}`)) this.memos.delete(k);
-      this.memos.set(memoKey, memo);
-    }
+    const memo = this.memoFor(job.bot, this.deps.getState()!.turn.number);
     let play: string | undefined;
     return {
       me: job.bot,
       state: () => this.deps.getState()!,
       act: (a) => {
-        if (job.epoch !== this.epoch) return 'A play was taken back';
+        if (this.stale(job)) return 'A play was taken back';
         // moving the turn along belongs to no play
         if (a.type === 'nextStep' || a.type === 'passTurn') play = undefined;
         return this.deps.act(job.bot, a, play);
       },
       begin: (what, ban) => {
-        if (job.epoch !== this.epoch) return;
+        if (this.stale(job)) return;
         play = `play${++this.playSeq}`;
         this.plays.set(play, { bot: job.bot, what, ban, memos: new Map([...this.memos].map(([k, m]) => [k, cloneMemo(m)])) });
         if (this.plays.size > MAX_PLAYS) this.plays.delete(this.plays.keys().next().value!);
       },
       cast: (id) => {
         const s = this.deps.getState()!;
-        if (job.epoch === this.epoch) this.triggers.push(...castTriggers(s, job.bot, id, s.seq));
+        if (!this.stale(job)) this.triggers.push(...castTriggers(s, job.bot, id, s.seq));
       },
       book: newBook(),
       findToken: this.deps.findToken,
@@ -612,6 +726,9 @@ export class BotDriver {
       const s = this.deps.getState();
       return !this.stopped && !this.deps.paused() && !!s && this.stillValid(job, s);
     };
+    // the lanes run beside the bot's turn, which has its own status to show
+    const lane = job.kind === 'aim' || job.kind === 'chat';
+    const status = (text: string) => lane || this.deps.onStatus(job.bot, text);
     const play = new GuidedPlay({
       ctx,
       live,
@@ -623,17 +740,19 @@ export class BotDriver {
       },
       tricks: (a) => this.trickWindow(job, a),
       nextTrigger: () => this.nextTrigger(job.bot),
+      heed: (seq) => !this.heeded.has(seq) && !!this.heeded.add(seq),
       complete: async (system, messages, tools, opts) => {
         if (!model || !live()) return null;
-        const abort = (this.abort = new AbortController());
+        const abort = new AbortController();
+        this.aborts.add(abort);
         const timer = setTimeout(() => abort.abort(), LIMITS.askMs);
-        this.deps.onStatus(job.bot, 'thinking…');
+        status('thinking…');
         try {
           return await model.complete(system, messages, tools, abort.signal, opts);
         } catch (e) {
           // the game goes on without it: standard plays for the rest of this run
           model = null;
-          if (job.epoch !== this.epoch) return null;
+          if (this.stale(job)) return null;
           if (e instanceof ProviderError) {
             if (!this.warned) this.deps.onError(`AI player: ${e.message} Playing on without the model.`);
             this.warned = true;
@@ -641,20 +760,25 @@ export class BotDriver {
           return null;
         } finally {
           clearTimeout(timer);
-          this.abort = null;
-          this.deps.onStatus(job.bot, 'playing…');
+          this.aborts.delete(abort);
+          status('playing…');
         }
       },
     });
-    this.deps.onStatus(job.bot, 'playing…');
+    status('playing…');
     if (job.kind === 'trigger') await play.triggers();
     else if (job.kind === 'turn') {
       const late = this.unsettled.get(job.bot);
       this.unsettled.delete(job.bot);
       await play.turn(late);
     } else if (job.kind === 'react') await play.react();
-    else if (job.kind === 'chat') await play.chat(job.from, job.text);
+    else if (job.kind === 'chat') await play.chat(job.from, job.text, job.seq);
     else if (job.kind === 'block') await play.block(job.attack);
+    else if (job.kind === 'aim') {
+      if (job.pick) return play.handOver(job.pick.question, job.pick.card);
+      const q = await play.struck(job.aim, job.answers);
+      if (q) this.asked.set(job.bot, q);
+    }
   }
 
   private async loop(job: Job, provider: Provider) {
@@ -674,9 +798,9 @@ export class BotDriver {
       const s = this.deps.getState();
       if (!s || !this.stillValid(job, s)) break;
       this.deps.onStatus(job.bot, 'thinking…');
-      this.abort = new AbortController();
-      const res = await provider.complete(systemPrompt(name), messages, tools, this.abort.signal);
-      this.abort = null;
+      const abort = new AbortController();
+      this.aborts.add(abort);
+      const res = await provider.complete(systemPrompt(name), messages, tools, abort.signal).finally(() => this.aborts.delete(abort));
       if (res.text) this.deps.trace?.(name, `thinks: ${res.text.slice(0, 300)}`);
       if (!res.toolCalls.length) this.deps.trace?.(name, `stopped without a tool call (${res.stop})`);
       if (res.stop === 'refusal') break;

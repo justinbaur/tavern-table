@@ -80,6 +80,11 @@ const makeCardOps = (send: (a: Action) => void, holder: () => PlayerId) => {
       const cards = ids.filter((id) => game().cards[id]?.zone === 'battlefield' && isCreatureCard(game(), game().cards[id]));
       if (cards.length) send({ type: 'attack', cards, player });
     },
+    /** Cast a spell on players or their permanents, or point an ability at them. */
+    aim(card: CardId, players: PlayerId[], cards: CardId[]) {
+      send({ type: 'aim', card, players, cards });
+      S().set({ selection: S().selection.filter((id) => id !== card) });
+    },
     /** Toggle the 45° summoning-sickness reminder: straighten them all if any are tilted. */
     sick(ids: CardId[]) {
       const cards = ids.map((id) => game().cards[id]).filter((c) => c?.zone === 'battlefield');

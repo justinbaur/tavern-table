@@ -13,6 +13,7 @@ import { bySelf, callsFor, conditionOf, entryOf, extraCost, forEach, fullyCovere
 import { numberOf, readCondition, readFilter, thingDef, thingOf, type Condition, type Filter } from './filter';
 import { costNow, costValue, manaAbility, manaCostOf, manaSources, manaTotal, painWith, parseCost, payWith, sourceOf, spentWith, usable, type Cost, type ManaSource } from './mana';
 import { attackPlans, castableNow, isCreature, ptNums, type AttackPlan, type TurnMemo } from './options';
+import { isSick } from './sickness';
 import { frontFace, isInstantSpeed, isLand } from './view';
 
 const defOf = (s: GameState, c: CardInstance): CardDef | undefined => s.defs[c.defId];
@@ -73,11 +74,11 @@ export function pickLand(s: GameState, me: PlayerId, memo: TurnMemo): CardInstan
   const lands = hand.filter((c) => isLand(defOf(s, c)!) && !memo.banned.has(defOf(s, c)!.name));
   if (!lands.length) return null;
   const sources = manaSources(s, me, memo.entered);
-  const have = new Set(controlledBy(s, me).flatMap((c) => (defOf(s, c) ? (sourceOf(c, defOf(s, c)!, new Set())?.colors ?? []) : [])));
+  const have = new Set(controlledBy(s, me).flatMap((c) => (defOf(s, c) ? (sourceOf(c, defOf(s, c)!)?.colors ?? []) : [])));
   const pips = hand.flatMap((c) => costOf(defOf(s, c)!).pips);
   const score = (c: CardInstance) => {
     const def = defOf(s, c)!;
-    const src = sourceOf(c, def, new Set());
+    const src = sourceOf(c, def);
     const tapped = comesIn(s, me, def, c.id).tapped;
     const now = spellLines(s, me, memo, tapped || !src ? sources : [...sources, src])[0]?.mana ?? 0;
     const missing = pips.filter((p) => !p.some((x) => have.has(x)) && p.some((x) => src?.colors.includes(x))).length;
@@ -461,12 +462,12 @@ export function bestFinds(s: GameState, me: PlayerId, found: CardInstance[], to:
   const hand = s.players[me].zones.hand.map((id) => s.cards[id]).filter((c) => defOf(s, c));
   const lands = mine.filter((c) => isLand(defOf(s, c)!)).length;
   const coming = lands + hand.filter((c) => isLand(defOf(s, c)!)).length;
-  const have = mine.flatMap((c) => sourceOf(c, defOf(s, c)!, new Set())?.colors ?? []);
+  const have = mine.flatMap((c) => sourceOf(c, defOf(s, c)!)?.colors ?? []);
   const pips = hand.flatMap((c) => costOf(defOf(s, c)!).pips);
   const worth = (c: CardInstance) => {
     const def = defOf(s, c)!;
     if (isLand(def)) {
-      const colors = sourceOf(c, def, new Set())?.colors ?? [];
+      const colors = sourceOf(c, def)?.colors ?? [];
       const missing = colors.filter((x) => !have.includes(x));
       return (coming < 4 ? 20 : 0) + pips.filter((p) => p.some((x) => missing.includes(x))).length * 2 + missing.length + colors.length / 10;
     }
@@ -607,7 +608,7 @@ export function spareAbilities(s: GameState, me: PlayerId, memo: TurnMemo, early
       const a = spareAbility(bySelf(frontFace(def, c.transformed), raw));
       if (!a || (early && (a.cost || !a.gone || !findsLand(a))) || (a.holds && !a.holds(s, me, c.id))) continue;
       const { taps } = a;
-      if (taps && (c.tapped || (isCreature(def, c) && memo.entered.has(c.id) && !hasKeyword(def, c, 'Haste')))) continue;
+      if (taps && (c.tapped || isSick(s, c, memo.entered))) continue;
       const from = sources.filter((x: ManaSource) => (!taps && !a.gone) || x.id !== c.id);
       const pay = payWith(parseCost(a.cost), from);
       const ways = a.pay.map((p) => wayToPay(s, me, [p], c.id));

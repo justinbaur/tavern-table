@@ -8,6 +8,7 @@ import { isOut } from '../game/status';
 import { ABILITY_MARKERS, MAX_DICE, type CardId, type PileZone, type PlayerId } from '../game/types';
 import { isMobile } from '../mobile';
 import { dispatch, useStore, type MenuItem } from '../store';
+import { aimChoices, reachOf } from './aim';
 import { hasRoom } from './roomRoutes';
 import { askNumber, canFix, cardOps, dispatchFor, fixOps, fixTargets, libraryOps, openViewer, targets, type CardOps } from './ops';
 
@@ -101,6 +102,23 @@ export function attackItems(ids: CardId[]): MenuItem[] {
     .map((pid, _, all) => ({ label: `⚔️ Attack ${game.players[pid].name}${many}`, hint: all.length === 1 ? 'A' : undefined, onClick: () => cardOps.attack(creatures, pid) }));
 }
 
+/** Everyone and everything this card of yours could be cast on or pointed at. */
+export function aimItems(id: CardId): MenuItem[] {
+  const { game, me } = S();
+  return game && me ? aimChoices(game, id, me, (players, cards) => cardOps.aim(id, players, cards)) : [];
+}
+
+/** "🎯 Cast on…", when there is something to cast it on. */
+function aimEntry(ids: CardId[]): MenuItem[] {
+  const { game, me } = S();
+  const items = ids.length === 1 ? aimItems(ids[0]) : [];
+  if (!game || !me || !items.length) return [];
+  const zone = game.cards[ids[0]].zone;
+  // a spell in the graveyard has been cast: this is for its next target
+  const cast = zone === 'hand' || zone === 'command' || (zone === 'battlefield' && reachOf(game, ids[0], me)?.spell);
+  return [{ label: cast ? '🎯 Cast on…' : '🎯 Aim at…', hint: 'A', submenu: items, replace: true }];
+}
+
 function moveMenu(ids: CardId[], from: string, ops: CardOps = cardOps): MenuItem[] {
   const items: MenuItem[] = [];
   if (from !== 'battlefield') {
@@ -180,6 +198,8 @@ export function cardMenu(id: CardId): MenuItem[] {
   if (c.zone === 'battlefield') {
     const items: MenuItem[] = [
       ...attackItems(ids),
+      // A attacks when it can
+      ...(attackItems(ids).length ? noHints(aimEntry(ids)) : aimEntry(ids)),
       { label: (c.tapped || c.sick ? 'Untap' : 'Tap') + many, hint: 'T', onClick: () => cardOps.tap(ids) },
       {
         label: (c.sick ? 'Straighten (no longer summoning sick)' : 'Summoning sick (tilt 45°)') + many,
@@ -217,6 +237,7 @@ export function cardMenu(id: CardId): MenuItem[] {
 
   if (c.zone === 'hand') {
     const items: MenuItem[] = [
+      ...aimEntry(ids),
       { label: 'Play' + many, hint: 'dbl-click', onClick: () => cardOps.toBattlefield(ids) },
       { label: 'Play face down', onClick: () => cardOps.toBattlefield(ids, true) },
       { label: 'Reveal' + many, hint: 'R', onClick: () => cardOps.reveal(ids) },
@@ -231,7 +252,7 @@ export function cardMenu(id: CardId): MenuItem[] {
   }
 
   // library (in viewer), graveyard, exile, command
-  const items: MenuItem[] = [...moveMenu(ids, c.zone)];
+  const items: MenuItem[] = [...aimEntry(ids), ...moveMenu(ids, c.zone)];
   if (c.zone === 'library') items.push({ label: 'Reveal', onClick: () => cardOps.reveal([id]) });
   if (link) items.push({ divider: true, label: '' }, link);
   return items;

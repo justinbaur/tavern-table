@@ -10,6 +10,9 @@ import { CARD_H, CARD_W, areaRects, snap as snapTo, worldToArea } from '../game/
 import type { CardId, PileZone, PlayerId } from '../game/types';
 import { isMobile } from '../mobile';
 import { dispatch, useStore } from '../store';
+import { reachOf } from './aim';
+import { aimItems } from './menus';
+import { cardOps } from './ops';
 import { cardTapped, claimFinger, DRAG_LIFT, TOUCH_SLOP } from './touch';
 
 export interface DragInfo {
@@ -145,6 +148,22 @@ function drop(ev: { clientX: number; clientY: number; altKey: boolean }, drag: D
   const [kind, a, b] = spec.split(':');
 
   if (kind === 'area') {
+    // a spell dropped on someone else's side is cast on what it was dropped on
+    const first = game.cards[drag.primary];
+    if (a !== s.me && drag.cards.length === 1 && first.zone !== 'battlefield') {
+      const reach = game.phase === 'playing' ? reachOf(game, drag.primary, s.me) : null;
+      if (reach?.spell) {
+        const under = document.elementFromPoint(ev.clientX, ev.clientY)?.closest<HTMLElement>('[data-card]')?.dataset.card;
+        const hit = under ? game.cards[under] : undefined;
+        if (hit && hit.controller === a && reach.fits?.(hit)) return cardOps.aim(drag.primary, [], [hit.id]);
+        if (!hit && reach.players) return cardOps.aim(drag.primary, [a], []);
+        // not something it can hit: show what it can
+        const items = aimItems(drag.primary);
+        if (items.length) s.set({ menu: { x: ev.clientX, y: ev.clientY, items } });
+        else s.toast('There is nothing to cast that on.', 'info');
+        return;
+      }
+    }
     const viewport = document.getElementById('table-viewport');
     if (!viewport) return;
     const vr = viewport.getBoundingClientRect();

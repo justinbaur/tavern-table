@@ -163,6 +163,8 @@ export interface LogEntry {
   fx?: 'tableFlip';
   /** A declared attack, so an AI defender can answer it. */
   attack?: { defender: PlayerId; cards: CardId[] };
+  /** A spell or ability pointed at players or their permanents, so an AI player can answer it. */
+  aim?: { card: CardId; players: PlayerId[]; cards: CardId[] };
   /** On an undo line: the `seq` of the action it took back (that action's own line stays in the log). */
   undoes?: number;
   /** Where tokens that ceased to exist were headed (a token that died went to the graveyard). */
@@ -183,6 +185,8 @@ export type LogRoll =
   | { kind: 'planar'; results: ('blank' | 'chaos' | 'planeswalk')[] };
 
 export const MAX_DICE = 20;
+/** Most permanents one spell can be pointed at. */
+export const MAX_AIMS = 10;
 
 export interface GameState {
   seq: number;

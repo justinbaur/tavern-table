@@ -419,7 +419,7 @@ export function ContextMenu() {
   if (!menu) return null;
   return (
     <div
-      className={`ctx-menu${flip ? ' flip' : ''}`}
+      className={`ctx-menu${flip ? ' flip' : ''}${menu.items.some((it) => it.submenu && !it.replace) ? '' : ' flat'}`}
       ref={ref}
       style={{ left: pos.x, top: pos.y }}
       onContextMenu={(e) => e.preventDefault()}
@@ -438,8 +438,14 @@ function MenuList({ items, close }: { items: MenuItem[]; close: () => void }) {
         ) : (
           <li
             key={i}
-            className={`${it.submenu ? 'has-sub' : ''}${it.disabled ? ' disabled' : ''}`}
+            className={`${it.submenu && !it.replace ? 'has-sub' : ''}${it.disabled ? ' disabled' : ''}`}
             onClick={(e) => {
+              if (it.replace && it.submenu) {
+                e.stopPropagation();
+                const { menu, set } = useStore.getState();
+                if (menu) set({ menu: { ...menu, items: it.submenu } });
+                return;
+              }
               if (it.submenu || it.disabled) return;
               e.stopPropagation();
               close();
@@ -449,7 +455,7 @@ function MenuList({ items, close }: { items: MenuItem[]; close: () => void }) {
             <span>{it.label}</span>
             {it.hint && <kbd>{it.hint}</kbd>}
             {it.submenu && <span className="arrow">›</span>}
-            {it.submenu && (
+            {it.submenu && !it.replace && (
               <div className="ctx-menu sub">
                 <MenuList items={it.submenu} close={close} />
               </div>

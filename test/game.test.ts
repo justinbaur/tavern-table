@@ -651,6 +651,73 @@ describe('declaring an attack', () => {
   });
 });
 
+describe('casting a spell on someone', () => {
+  const token = (name: string, typeLine: string) => def(name, name, typeLine, { isToken: true, faces: [{ name, typeLine }] });
+  const spell = { id: 'zap', name: 'Zap', layout: 'normal', typeLine: 'Instant', cmc: 1, colorIdentity: [], images: [], faces: [{ name: 'Zap', typeLine: 'Instant' }] };
+
+  /** Turn a card of theirs into an instant, in their hand. */
+  function withSpell(faces = spell.faces, typeLine = spell.typeLine) {
+    const g = playing(3);
+    const [a] = g.ids;
+    const id = g.engine.state.players[a].zones.hand[0];
+    const s = structuredClone(g.engine.state);
+    s.defs.zap = { ...spell, typeLine, faces };
+    s.cards[id].defId = 'zap';
+    g.engine.load(s);
+    return { ...g, id };
+  }
+
+  it('puts the spell in the graveyard and says who and what it is on; one undo takes it back', () => {
+    const { engine, run, ids, id } = withSpell();
+    const [a, b, c] = ids;
+    run(b, { type: 'createToken', def: token('Bear', 'Token Creature — Bear'), controller: b, count: 1 });
+    const bear = engine.state.battlefield[0];
+    run(a, { type: 'aim', card: id, players: [c], cards: [bear] });
+    expect(engine.state.cards[id].zone).to.equal('graveyard');
+    const entry = engine.state.log.at(-1)!;
+    expect(entry.text).to.match(/casts Zap on .* and .*'s Bear/);
+    expect(entry.aim).to.deep.equal({ card: id, players: [c], cards: [bear] });
+    // its next target
+    run(a, { type: 'aim', card: id, players: [b], cards: [] });
+    expect(engine.state.log.at(-1)!.text).to.match(/aims Zap at/);
+    run(a, { type: 'undo' });
+    run(a, { type: 'undo' });
+    expect(engine.state.cards[id].zone).to.equal('hand');
+  });
+
+  it('exiles an Adventure, and leaves a permanent where it is', () => {
+    const { engine, run, ids, id } = withSpell([{ name: 'Giant', typeLine: 'Creature — Giant' }, { name: 'Stomp', typeLine: 'Instant — Adventure' }], 'Creature — Giant // Instant — Adventure');
+    const [a, b] = ids;
+    run(a, { type: 'aim', card: id, players: [b], cards: [] });
+    expect(engine.state.cards[id].zone).to.equal('exile');
+    expect(engine.state.log.at(-1)!.text).to.match(/casts Stomp on/);
+    run(a, { type: 'move', cards: [id], to: { zone: 'battlefield', controller: a } });
+    run(a, { type: 'aim', card: id, players: [b], cards: [] });
+    expect(engine.state.cards[id].zone).to.equal('battlefield');
+    expect(engine.state.log.at(-1)!.text).to.match(/aims Zap at/);
+  });
+
+  it("refuses other people's spells, cards still in a library, hidden targets and too many of them", () => {
+    const { engine, run, ids, id } = withSpell();
+    const [a, b, c] = ids;
+    const theirs = engine.state.players[b].zones.hand[0];
+    expect(() => run(b, { type: 'aim', card: id, players: [a], cards: [] })).to.throw(ActionError, /another player/);
+    expect(() => run(a, { type: 'aim', card: engine.state.players[a].zones.library[0], players: [b], cards: [] })).to.throw(ActionError, /library/);
+    expect(() => run(a, { type: 'aim', card: id, players: [], cards: [theirs] })).to.throw(ActionError, /battlefield/);
+    expect(() => run(a, { type: 'aim', card: id, players: [], cards: [] })).to.throw(ActionError, /target/);
+    expect(() => run(a, { type: 'aim', card: id, players: [a], cards: [] })).to.throw(ActionError, /another player/);
+    expect(() => run(a, { type: 'aim', card: id, players: [], cards: Array(50).fill(theirs) })).to.throw(ActionError, /targets/);
+    run(c, { type: 'concede' });
+    expect(() => run(a, { type: 'aim', card: id, players: [c], cards: [] })).to.throw(ActionError, /out of the game/);
+    // a face-down target stays a secret
+    run(b, { type: 'move', cards: [theirs], to: { zone: 'battlefield', controller: b }, faceDown: true });
+    run(a, { type: 'aim', card: id, players: [], cards: [theirs] });
+    const entry = engine.state.log.at(-1)!;
+    expect(entry.text).to.match(/face-down card/);
+    expect(entry.cards).to.deep.equal(['zap']);
+  });
+});
+
 describe('hands off other players\' boards', () => {
   it('rejects acting on cards you neither own nor control', () => {
     const { engine, run, ids } = playing(2);
