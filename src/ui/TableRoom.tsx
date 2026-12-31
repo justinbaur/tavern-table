@@ -15,9 +15,10 @@ import { Crowd, SPEED, type Slide, type Someone } from './roomCrowd';
 import { PET_SIZE, PET_SPEED, SPOTS, type Pet } from './roomPets';
 import { BAR, CHAIR_SCALE, FADE, FURNITURE, LIGHTS, PERSON_SCALE, PLACES, ROOM, SEATS, SHELF, TABLE, UNIT, chairAt, doorsUsed, seatOf, type Journey } from './roomRoutes';
 import { Floating } from './roomFx';
-import { Doors, Walls, swing } from './roomWalls';
+import { Doors, Night, Walls, swing, wallImage } from './roomWalls';
 import { RoomSound } from './roomSound';
 import { startRoomFires } from './roomFires';
+import { pictureRoom } from './roomPicture';
 import { REDUCED, passBy, subscribeReduced } from './TableLife';
 import { TableSeats, seatsReact, useStirring } from './TableSeats';
 import { tableEvents } from './tableEvents';
@@ -44,7 +45,8 @@ const overlap = (a: Rect, b: Rect) => a.x < b.x + b.w && b.x < a.x + a.w && a.y 
 const box = (x: number, y: number, w: number, h: number): CSSProperties => ({ left: x * UNIT, top: y * UNIT, width: w * UNIT, height: h * UNIT });
 const at = (s: { x: number; y: number; turn: number }) => `translate(${s.x * UNIT}px, ${s.y * UNIT}px) rotate(${s.turn}deg)`;
 
-export function TableRoom({ viewport }: { viewport: RefObject<HTMLDivElement | null> }) {
+/** Memo: the table around it renders on every step of a pan. */
+export const TableRoom = memo(function TableRoom({ viewport }: { viewport: RefObject<HTMLDivElement | null> }) {
   const reduced = useSyncExternalStore(subscribeReduced, () => matchMedia(REDUCED).matches);
   const { people, bartender, slides, pets } = useRoom();
   const root = useRef<HTMLDivElement>(null);
@@ -93,6 +95,8 @@ export function TableRoom({ viewport }: { viewport: RefObject<HTMLDivElement | n
     };
   }, [reduced, viewport, sound]);
 
+  useEffect(() => pictureRoom(root.current!, Promise.all([floorImage(), wallImage()])), []);
+
   return (
     <div className="tavern-room" ref={root} aria-hidden>
       <Scenery />
@@ -121,7 +125,7 @@ export function TableRoom({ viewport }: { viewport: RefObject<HTMLDivElement | n
       })}
     </div>
   );
-}
+});
 
 /** The room's sounds, while the player wants them. They follow what the room shows. */
 function useRoomSound(viewport: RefObject<HTMLDivElement | null>) {
@@ -179,7 +183,8 @@ function Scenery() {
     () => (
       <>
         <RoomDefs />
-        <div className="room-layer">
+        <Night />
+        <div className="room-layer scenery">
           <div
             style={{
               ...box(ROOM.x, ROOM.y, ROOM.w, ROOM.h),
@@ -193,7 +198,7 @@ function Scenery() {
           </div>
         </div>
         <LightPools />
-        <div className="room-layer">
+        <div className="room-layer scenery">
           <Walls />
           {FURNITURE.map(({ kind, x, y, r, turn }) => (
             <div key={`${kind}${x},${y}`} style={{ ...box(x - r * 1.3, y - r * 1.3, r * 2.6, r * 2.6), transform: `rotate(${turn}deg)` }}>

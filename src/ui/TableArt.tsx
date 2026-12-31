@@ -10,7 +10,8 @@ import { visibleTiles, type Tile } from './tableTiles';
 
 const FILES = import.meta.glob<string>('../assets/table/*/*.webp', { eager: true, query: '?url', import: 'default' });
 
-export function TableArt({ viewport }: { viewport: RefObject<HTMLDivElement | null> }) {
+/** Memo: the table around it renders on every step of a pan. */
+export const TableArt = memo(function TableArt({ viewport }: { viewport: RefObject<HTMLDivElement | null> }) {
   const [view, setView] = useState({ w: window.innerWidth, h: window.innerHeight });
   useEffect(() => {
     const el = viewport.current;
@@ -31,7 +32,7 @@ export function TableArt({ viewport }: { viewport: RefObject<HTMLDivElement | nu
       <TableLife view={view} />
     </div>
   );
-}
+});
 
 const TileImage = memo(
   function TileImage({ t }: { t: Tile }) {

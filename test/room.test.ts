@@ -1,7 +1,8 @@
 import { expect } from 'chai';
-import { BAR, BAR_LANTERN, CHAIR_BACK, CHAIR_HALF, DOORS, FURNITURE, LIGHTS, OUTSIDE, PERSON_HALF, PERSON_SCALE, PLACES, PX_PER_CM, ROOM, ROOM_CANDLES, ROUND, ROUTES, SEATS, SHELF, TABLE, TRAY, chairAt, doorsUsed, evenly, gaze, hasRoom, inFront, journey, meet, nearestStep, placeAt, roundLegs, routeInView, routeLength, seatOf, sitterAt, sitterOf, walk } from '../src/ui/roomRoutes';
+import { BAR, BAR_LANTERN, CHAIR_BACK, CHAIR_HALF, DOORS, FURNITURE, LIGHTS, OUTSIDE, PERSON_HALF, PERSON_SCALE, PLACES, PX_PER_CM, ROOM, ROOM_CANDLES, ROUND, ROUTES, SEATS, SHELF, TABLE, TRAY, UNIT, chairAt, doorsUsed, evenly, gaze, hasRoom, inFront, journey, meet, nearestStep, placeAt, roundLegs, routeInView, routeLength, seatOf, sitterAt, sitterOf, walk } from '../src/ui/roomRoutes';
 import { Crowd, FULL, HAND, MAX_GUESTS, MAX_WALKING, OUTFITS } from '../src/ui/roomCrowd';
 import { PET_GAP, PET_SIZE, SPOTS, petWay } from '../src/ui/roomPets';
+import { pictureWillDo, sizeFor } from '../src/ui/roomPicture';
 import type { Rect } from '../src/game/geometry';
 import { PILLARS, type Pt } from '../src/ui/tableProps';
 
@@ -402,5 +403,20 @@ describe('the people in the tavern', () => {
       if (Math.abs(now - she.start - she.done[3]) < 100 && empty) expect(dry).to.equal(0);
     }
     expect([...tray]).to.include.members([0, 3]);
+  });
+});
+
+describe("the room's pictures", () => {
+  it('stand in when far out, in the size that needs shrinking least', () => {
+    // one picture pixel per screen pixel at this zoom
+    const even = 1 / UNIT;
+    expect(pictureWillDo(even, 1, 1)).to.equal(true);
+    expect(pictureWillDo(even * 1.3, 1, 1)).to.equal(false);
+    // a sharper screen, or a smaller picture, needs the drawing sooner
+    expect(pictureWillDo(even, 2, 1)).to.equal(false);
+    expect(pictureWillDo(even, 1, 0.5)).to.equal(false);
+    expect([1, 0.5, 0.25, 0.1].map((k) => sizeFor(even * k, 1, 1))).to.deep.equal([1, 0.5, 0.25, 0.25]);
+    // closer in than any will do: the biggest one, while the drawing is on its way
+    expect(sizeFor(even * 5, 1, 1)).to.equal(1);
   });
 });

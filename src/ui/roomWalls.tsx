@@ -39,7 +39,7 @@ const stonework = (() => {
   out += `<rect x="-5" y="90" width="${STONES.w + 10}" height="${WALL - 90}" fill="#6d4526" stroke="${INK}" stroke-width="2.9"/><path d="M0 95H${STONES.w}" stroke="#b98955" stroke-opacity=".6" stroke-width="2.6"/><path d="M40 102q70 -4 150 0M300 103q90 3 190 -1M560 102q60 4 130 0" stroke="#3a2413" stroke-width="1.8" fill="none"/>`;
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${STONES.w}" height="${WALL}" viewBox="0 0 ${STONES.w} ${WALL}">${out}</svg>`;
 })();
-const wallImage = bitmap(stonework, STONES.w * 2, WALL * 2);
+export const wallImage = bitmap(stonework, STONES.w * 2, WALL * 2);
 
 const box = (x: number, y: number, w: number, h: number): CSSProperties => ({ left: x * UNIT, top: y * UNIT, width: w * UNIT, height: h * UNIT });
 /** A box around a place in a wall, turned so that outdoors is up. `up` and `down` are how far it reaches out and in. */
@@ -212,14 +212,21 @@ const Leaf = ({ long }: { long: number }) => {
   );
 };
 
+/** Here and not in styles.css, or the room's picture (roomPicture.ts) would miss it. */
+const MOONLIGHT = 'radial-gradient(ellipse 50% 100% at 50% 0, rgba(150, 186, 232, 0.2), rgba(130, 166, 220, 0.08) 50%, transparent 100%)';
+
+/** It's dark outside, as far as you can see past the walls. */
+export function Night() {
+  const past = WALL + 1500;
+  return <div style={{ ...box(ROOM.x - past, ROOM.y - past, ROOM.w + past * 2, ROOM.h + past * 2), boxSizing: 'border-box', border: `${1500 * UNIT}px solid ${NIGHT}` }} />;
+}
+
 /** The walls and all that never moves in them. Part of a `.room-layer`. */
 export const Walls = memo(function Walls() {
   const stones = useBitmap(wallImage);
   const [x, y, w, h] = [ROOM.x - WALL, ROOM.y - WALL, ROOM.w + WALL * 2, ROOM.h + WALL * 2];
-  const past = 1500;
   return (
     <>
-      <div style={{ ...box(x - past, y - past, w + past * 2, h + past * 2), boxSizing: 'border-box', border: `${past * UNIT}px solid ${NIGHT}` }} />
       {WALLS.map((s) => (
         <div
           key={`${s.x},${s.y}`}
@@ -239,7 +246,7 @@ export const Walls = memo(function Walls() {
       ))}
       {WINDOWS.map((s, i) => (
         <Fragment key={`${s.x},${s.y}`}>
-          <div className="moonlight" style={inWall(s, 260, 0, 460)} />
+          <div style={{ ...inWall(s, 260, 0, 460), background: MOONLIGHT }} />
           <div style={inWall(s, 170, 120, 10)}><Window plant={i % 2 === 0} /></div>
         </Fragment>
       ))}

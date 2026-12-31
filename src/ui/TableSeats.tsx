@@ -7,7 +7,7 @@
 // edge of the table. A table flip would take them along, so there's a second,
 // invisible copy down in the room that takes over while the table is in the air.
 
-import { useEffect, useMemo } from 'react';
+import { memo, useEffect, useMemo } from 'react';
 import { TAVERN_BG } from '../game/geometry';
 import { isOut } from '../game/status';
 import type { PlayerId } from '../game/types';
@@ -26,7 +26,7 @@ const BIG_HIT = 5;
 /** Seconds between someone at the table stirring by themselves, at least and at most. */
 const STIR_S = [3.5, 9] as const;
 
-export function TableSeats({ where }: { where: 'room' | 'table' }) {
+export const TableSeats = memo(function TableSeats({ where }: { where: 'room' | 'table' }) {
   const game = useStore((s) => s.game);
   const me = useStore((s) => s.me);
   const acrossTable = useStore((s) => s.acrossTable);
@@ -68,7 +68,7 @@ export function TableSeats({ where }: { where: 'room' | 'table' }) {
       })}
     </div>
   );
-}
+});
 
 // ------------------------------------------------------------------ movement
 
