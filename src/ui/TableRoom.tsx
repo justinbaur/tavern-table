@@ -4,7 +4,7 @@
 // Everyone sees their own crowd; nothing is synced. Walks are plain transform
 // animations that the browser plays by itself.
 
-import { memo, useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type CSSProperties, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type RefObject } from 'react';
 import { create } from 'zustand';
 import type { Rect } from '../game/geometry';
 import { useStore } from '../store';
@@ -12,9 +12,9 @@ import { BAR_MARGIN, CHAIR_ART_HALF, Chair, Counter, FLOOR_TILE, Furniture, Loos
 import { PetArt } from './petArt';
 import { Person } from './roomPeople';
 import { Crowd, SPEED, type Slide, type Someone } from './roomCrowd';
-import { PET_SIZE, PET_SPEED, SPOTS, type Pet } from './roomPets';
+import { PETTING_MS, PET_SIZE, PET_SPEED, SPOTS, type Pet, type PetKind } from './roomPets';
 import { BAR, CHAIR_SCALE, FADE, FURNITURE, LIGHTS, PERSON_SCALE, PLACES, ROOM, SEATS, SHELF, TABLE, UNIT, chairAt, doorsUsed, seatOf, type Journey } from './roomRoutes';
-import { Floating } from './roomFx';
+import { Floating, Hearts } from './roomFx';
 import { Doors, Night, Walls, swing, wallImage } from './roomWalls';
 import { RoomSound } from './roomSound';
 import { startRoomFires } from './roomFires';
@@ -22,6 +22,7 @@ import { pictureRoom } from './roomPicture';
 import { REDUCED, passBy, subscribeReduced } from './TableLife';
 import { TableSeats, seatsReact, useStirring } from './TableSeats';
 import { tableEvents } from './tableEvents';
+import { TOUCH_SLOP } from './touch';
 
 /** How often the crowd is moved on. Movement itself is the browser's; this only starts and ends it. */
 const TICK_MS = 200;
@@ -51,6 +52,10 @@ export const TableRoom = memo(function TableRoom({ viewport }: { viewport: RefOb
   const { people, bartender, slides, pets } = useRoom();
   const root = useRef<HTMLDivElement>(null);
   const fires = useRef<HTMLDivElement>(null);
+  const living = useRef<Crowd | null>(null);
+  const stroke = useCallback((kind: PetKind) => {
+    if (living.current?.pets.stroke(kind, Date.now())) show(living.current);
+  }, []);
   const tableShows = useCallback(() => !!viewport.current && overlap(inView(viewport.current), TABLE), [viewport]);
   useStirring(!reduced, tableShows);
   const sound = useRoomSound(viewport);
@@ -58,7 +63,7 @@ export const TableRoom = memo(function TableRoom({ viewport }: { viewport: RefOb
 
   useEffect(() => {
     const burning = startRoomFires(fires.current!, () => ({ w: viewport.current?.clientWidth ?? 0, h: viewport.current?.clientHeight ?? 0 }), reduced);
-    const crowd = new Crowd(Date.now());
+    const crowd = (living.current = new Crowd(Date.now()));
     show(crowd);
     if (reduced) return burning.stop; // the regulars just sit there
     let doors: ReturnType<typeof setTimeout>[] = [];
@@ -107,7 +112,7 @@ export const TableRoom = memo(function TableRoom({ viewport }: { viewport: RefOb
       <TableSeats where="room" />
       <Doors />
       {pets.map((p) => (
-        <PetView key={p.kind} p={p} />
+        <PetView key={p.kind} p={p} onPet={stroke} />
       ))}
       {bartender && <PersonView p={bartender} />}
       {people.map((p) => (
@@ -123,6 +128,7 @@ export const TableRoom = memo(function TableRoom({ viewport }: { viewport: RefOb
         const { x, y } = p.steps[p.steps.length - 1];
         return <Floating key={p.id} x={x * UNIT} y={y * UNIT} size={FLOATING * UNIT} music={plays} sleeps={sleeps} says={p.says} />;
       })}
+      {pets.map((p) => p.strokes > 0 && <Hearts key={`${p.kind}${p.strokes}`} x={p.strokedAt[0] * UNIT} y={p.strokedAt[1] * UNIT} size={FLOATING * UNIT} />)}
     </div>
   );
 });
@@ -274,15 +280,38 @@ const PersonView = memo(function PersonView({ p, music = false }: { p: Someone; 
   );
 });
 
-const PetView = memo(function PetView({ p }: { p: Pet }) {
+/** Whoever is only watching has no colour of their own. */
+const PLAIN_SLEEVE = '#7a6a58';
+
+/** The one thing in the room you can click: it likes to be petted. */
+const PetView = memo(function PetView({ p, onPet }: { p: Pet; onPet: (kind: PetKind) => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const { steps, ms, stops, done, kind } = p;
   useEffect(() => play(ref.current!, { steps, ms, stops, done }), [steps, ms, stops, done]);
+  const sleeve = useStore((s) => (s.me && s.game?.players[s.me]?.color) || PLAIN_SLEEVE);
+  const [petted, setPetted] = useState(false);
+  const strokes = useRef(p.strokes);
+  useEffect(() => {
+    if (p.strokes === strokes.current) return;
+    strokes.current = p.strokes;
+    setPetted(true);
+    const t = setTimeout(setPetted, PETTING_MS, false);
+    return () => clearTimeout(t);
+  }, [p.strokes]);
+  const pressed = useRef({ x: 0, y: 0 });
   const size = PERSON_SCALE * PET_SIZE[kind];
   const half = PERSON_ART_HALF * size * UNIT;
+  const pose = p.resting ? SPOTS[p.spot].pose : null;
   return (
     <div className="walker is-pet" ref={ref} style={{ width: half * 2, height: half * 2, marginLeft: -half, marginTop: -half, ['--stride' as string]: `${(100 * size) / PET_SPEED[kind]}s` }}>
-      <PetArt kind={kind} pose={p.resting ? SPOTS[p.spot].pose : null} cheers={p.cheers} />
+      <PetArt kind={kind} pose={pose} joys={p.cheers + p.strokes} petted={petted ? sleeve : null} />
+      <div
+        className={`pet-touch${pose === 'curl' ? ' round' : ''}`}
+        title={`Pet the ${kind}`}
+        onPointerDown={(e) => (pressed.current = { x: e.clientX, y: e.clientY })}
+        // dragging the table along by it isn't petting
+        onClick={(e) => Math.hypot(e.clientX - pressed.current.x, e.clientY - pressed.current.y) <= TOUCH_SLOP && onPet(kind)}
+      />
     </div>
   );
 });

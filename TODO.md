@@ -1,5 +1,3 @@
-- Right clicking on a card in hand needs the menu to float up, not down
-- All menus should float up if the card is below half of the Y axis of the visible screen
 - AI Bot needs to block more often
 - Allow us to pet the dog
 - The big gray dog doesn't move its legs

@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import { BAR, BAR_LANTERN, CHAIR_BACK, CHAIR_HALF, DOORS, FURNITURE, LIGHTS, OUTSIDE, PERSON_HALF, PERSON_SCALE, PLACES, PX_PER_CM, ROOM, ROOM_CANDLES, ROUND, ROUTES, SEATS, SHELF, TABLE, TRAY, UNIT, chairAt, doorsUsed, evenly, gaze, hasRoom, inFront, journey, meet, nearestStep, placeAt, roundLegs, routeInView, routeLength, seatOf, sitterAt, sitterOf, walk } from '../src/ui/roomRoutes';
 import { Crowd, FULL, HAND, MAX_GUESTS, MAX_WALKING, OUTFITS } from '../src/ui/roomCrowd';
-import { PET_GAP, PET_SIZE, SPOTS, petWay } from '../src/ui/roomPets';
+import { PETTING_MS, PET_GAP, PET_SIZE, Pets, SPOTS, petWay } from '../src/ui/roomPets';
 import { pictureWillDo, sizeFor } from '../src/ui/roomPicture';
 import type { Rect } from '../src/game/geometry';
 import { PILLARS, type Pt } from '../src/ui/tableProps';
@@ -293,6 +293,26 @@ describe('the people in the tavern', () => {
     }
     for (const kind of home.keys()) expect(moved.get(kind), kind).to.be.above(5);
     expect(atHome / ticks, 'the cat stays by the fire').to.be.above(0.5);
+  });
+
+  it('lets you pet the animals, one stroke at a time, and they stay for more', () => {
+    const pets = new Pets(0, () => 0); // everyone wants to get up at 10 s
+    const get = (kind: string) => pets.all.find((p) => p.kind === kind)!;
+    expect(pets.stroke('hound', 9_000)).to.equal(true);
+    expect(pets.stroke('hound', 9_000 + PETTING_MS - 1), 'still at it').to.equal(false);
+    expect(pets.stroke('cat', 9_000), 'another one can be petted meanwhile').to.equal(true);
+    expect(pets.all.map((p) => [p.kind, p.strokes])).to.deep.equal([['cat', 1], ['hound', 1], ['collie', 0], ['terrier', 0]]);
+    expect(get('hound').strokedAt).to.deep.equal([SPOTS[get('hound').spot].x, SPOTS[get('hound').spot].y]);
+    pets.tick(10_000, []);
+    expect(pets.all.filter((p) => !p.resting).map((p) => p.kind), 'the cat would have been first').to.deep.equal(['collie']);
+
+    // on its way: it's petted where it is by then, and walks on
+    const { steps, start, ms } = get('collie');
+    expect(pets.stroke('collie', start + ms / 2)).to.equal(true);
+    const half = placeAt(steps, 0.5);
+    expect(get('collie').strokedAt).to.deep.equal([half.x, half.y]);
+    expect(get('collie').steps).to.equal(steps);
+    expect(get('collie').resting).to.equal(false);
   });
 
   it('gives guests something to do: each on their own, or two together until one of them stops', () => {

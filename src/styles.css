@@ -2901,6 +2901,32 @@ body.dragging * {
   transform-origin: 13% 87%;
   animation: fx-bubble 2.6s ease-out both;
 }
+.heart {
+  opacity: 0;
+  animation: fx-heart 1.4s ease-out both;
+}
+@keyframes fx-heart {
+  0% {
+    transform: translate(-50%, -90%) scale(0.2);
+    opacity: 0;
+  }
+  25% {
+    transform: translate(-50%, -140%) scale(1.1);
+    opacity: 1;
+  }
+  60% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(var(--to), -290%) scale(0.9);
+    opacity: 0;
+  }
+}
+@keyframes fx-fade {
+  50% {
+    opacity: 1;
+  }
+}
 @keyframes fx-note {
   0% {
     transform: translate(-60%, -120%) scale(0.5);
@@ -2971,8 +2997,80 @@ body.dragging * {
 .is-pet .pet-head {
   transform-origin: 50% 33%;
 }
+.is-pet .curled .tail {
+  transform-origin: 48% 66%;
+}
+.is-pet .curled .pet-head {
+  transform-origin: 39% 48%;
+}
+/* petting them: what you can click, the hand, and the head that leans into it */
+.tavern-room .pet-touch {
+  position: absolute;
+  left: 31%;
+  top: 17%;
+  width: 38%;
+  height: 62%;
+  border-radius: 50%;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.tavern-room .pet-touch.round {
+  left: 24%;
+  top: 26%;
+  width: 50%;
+  height: 50%;
+}
+.petting-hand {
+  --from: 3%, -18%;
+  --to: 3%, 3%;
+  mask-image: radial-gradient(closest-side, #000 45%, transparent 92%);
+  animation: pet-hand 2s ease-in-out both;
+}
+.begs .petting-hand {
+  --from: 3%, -8%;
+  --to: 3%, 7%;
+}
+.curled .petting-hand {
+  --from: -8%, -3%;
+  --to: 4%, -15%;
+}
+/* three strokes the way the fur lies, lifted on the way back */
+@keyframes pet-hand {
+  0% {
+    transform: translate(var(--from)) scale(1.25);
+    opacity: 0;
+  }
+  10%,
+  38%,
+  66% {
+    transform: translate(var(--from));
+    opacity: 1;
+  }
+  28%,
+  56%,
+  88% {
+    transform: translate(var(--to));
+    opacity: 1;
+  }
+  33%,
+  61% {
+    transform: translate(var(--from)) scale(1.1);
+  }
+  100% {
+    transform: translate(var(--to)) scale(1.25);
+    opacity: 0;
+  }
+}
+@keyframes pet-leans {
+  to {
+    transform: rotate(11deg) scale(1.04);
+  }
+}
 .is-pet .begs .pet-head {
   animation: pet-begs 7s ease-in-out infinite;
+}
+.is-pet .petted .pet-head {
+  animation: pet-leans 0.5s ease-in-out 4 alternate;
 }
 .is-pet .breathes {
   animation: pet-breathes 4.2s ease-in-out infinite;
@@ -3197,6 +3295,17 @@ body.dragging * {
   .walker.still .arm.wipes,
   .is-pet * {
     animation: none !important;
+  }
+  .petting-hand {
+    transform: translate(var(--to));
+  }
+  /* one heart that comes and goes where it is */
+  .heart {
+    transform: translate(-50%, -140%);
+    animation: fx-fade 1.9s ease-in-out !important;
+  }
+  .heart ~ .heart {
+    display: none;
   }
   .sitter * {
     transition: none !important;

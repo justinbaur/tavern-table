@@ -4,7 +4,7 @@
 
 import type { Rect } from '../game/geometry';
 import { HAND, LAYING_MS, MUG, SIPPING_MS, type Look, type Slide, type Someone, type Topic } from './roomCrowd';
-import type { Pet } from './roomPets';
+import type { Pet, PetKind } from './roomPets';
 import { inFront, placeAt } from './roomRoutes';
 import type { Pt } from './tableProps';
 
@@ -17,7 +17,8 @@ export interface Room {
 
 /** `after`: milliseconds from now, to fall together with the movement. */
 export type Cue = { at: Pt; after: number } & (
-  | { kind: 'mug' | 'card' | 'gather' | 'cheer' | 'woof' }
+  | { kind: 'mug' | 'card' | 'gather' | 'cheer' | 'purr' }
+  | { kind: 'woof'; who: PetKind }
   | { kind: 'slide' | 'pour'; ms: number }
   | { kind: 'says'; look: Look; topic: Topic }
 );
@@ -56,7 +57,11 @@ export function roomCues(prev: Room, next: Room): Cue[] {
   if (cheered.length) {
     for (const at of [[-500, 285], [2130, 390]] as Pt[]) cues.push({ kind: 'cheer', at, after: 250 });
     const dog = cheered.find((p) => p.kind === 'terrier');
-    if (dog) cues.push({ kind: 'woof', at: [placeAt(dog.steps, 1).x, placeAt(dog.steps, 1).y], after: 1100 });
+    if (dog) cues.push({ kind: 'woof', who: dog.kind, at: [placeAt(dog.steps, 1).x, placeAt(dog.steps, 1).y], after: 1100 });
+  }
+  for (const p of next.pets) {
+    if (p.strokes <= (prev.pets.find((o) => o.kind === p.kind)?.strokes ?? p.strokes)) continue;
+    cues.push(p.kind === 'cat' ? { kind: 'purr', at: p.strokedAt, after: 200 } : { kind: 'woof', who: p.kind, at: p.strokedAt, after: 500 });
   }
   return cues;
 }

@@ -6,11 +6,12 @@
 import type { Rect } from '../game/geometry';
 import { CYCLES, chatter, hearing, humming, roomCues, type Cue, type Humming, type Room } from './roomCues';
 import type { Look, Someone } from './roomCrowd';
+import { PETTING_MS, type PetKind } from './roomPets';
 import { DOORS, FURNITURE, placeAt, type DoorName } from './roomRoutes';
 import { DOOR_MS } from './roomWalls';
 import { BAR, EIGHTH_S, TUNE_BARS, tune, type Note } from './roomTune';
 import { audio, burst, envelope, jitter, noise, sweep } from './sound';
-import { cheer, crackling, groan, hertz, laugh, mumble, murmur, pluck } from './synth';
+import { cheer, crackling, groan, hertz, laugh, mumble, murmur, pluck, purr } from './synth';
 import type { Pt } from './tableProps';
 
 /** Enough for voices and a fire, and a third of the work of the full rate. The murmur is duller still. */
@@ -28,6 +29,9 @@ const [BAR_TALK, TABLE_TALK]: Pt[] = [[-600, 285], [2130, 390]];
 const BRAZIER = FURNITURE.filter((f) => f.kind === 'brazier').map(({ x, y }): Pt => [x, y])[0];
 /** Everyone's voice, in hertz. */
 const PITCH: Record<Look, number> = { barmaid: 205, bartender: 105, traveller: 128, dwarf: 88, wizard: 112, rogue: 178, bard: 150, merchant: 190 };
+
+/** How high each bark is, against the terrier's. The cat has other ways. */
+const BARK: Record<PetKind, number> = { terrier: 1, collie: 0.8, hound: 0.55, cat: 1 };
 
 /** The volume slider goes by ear, so more finely where it's quiet. Halfway is well under the turn sounds; all the way up, about level. */
 export const loudness = (volume: number) => Math.max(0, Math.min(1, volume)) ** 1.4 * 4.2;
@@ -255,8 +259,10 @@ export class RoomSound {
       case 'cheer':
         return this.play(buffer(ac, cheer(RATE, Math.random), RATE), out, at);
       case 'woof':
-        woof(ac, out, at);
-        return woof(ac, out, at + jitter(0.34, 0.1));
+        woof(ac, out, at, BARK[c.who]);
+        return woof(ac, out, at + jitter(0.34, 0.1), BARK[c.who]);
+      case 'purr':
+        return this.play(buffer(ac, purr(RATE, PETTING_MS / 1000, Math.random), RATE), out, at, 0.7);
     }
   }
 
@@ -432,15 +438,15 @@ function ting(ac: AudioContext, out: AudioNode, at: number, pitch: number, peak:
   }
 }
 
-function woof(ac: AudioContext, out: AudioNode, at: number) {
+function woof(ac: AudioContext, out: AudioNode, at: number, pitch: number) {
   const osc = ac.createOscillator();
   osc.type = 'sawtooth';
-  osc.frequency.setValueAtTime(jitter(300), at);
-  osc.frequency.exponentialRampToValueAtTime(jitter(460), at + 0.04);
-  osc.frequency.exponentialRampToValueAtTime(210, at + 0.17);
+  osc.frequency.setValueAtTime(jitter(300) * pitch, at);
+  osc.frequency.exponentialRampToValueAtTime(jitter(460) * pitch, at + 0.04);
+  osc.frequency.exponentialRampToValueAtTime(210 * pitch, at + 0.17);
   const mouth = ac.createBiquadFilter();
   mouth.type = 'bandpass';
-  mouth.frequency.value = 850;
+  mouth.frequency.value = 850 * Math.sqrt(pitch); // a bigger mouth
   mouth.Q.value = 1.4;
   osc.connect(mouth).connect(envelope(ac, out, at, 0.5, 0.17, 0.02));
   osc.start(at);

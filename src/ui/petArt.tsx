@@ -3,8 +3,10 @@
 // on 0,0, and the parts that move are pictures of their own.
 
 import { memo, useEffect, useRef, type ReactNode } from 'react';
+import { REDUCED } from './TableLife';
 import { Art, INK, PERSON_ART_HALF, SHADE, Shadow } from './roomArt';
-import type { PetKind, Pose } from './roomPets';
+import { Hand } from './roomPeople';
+import { PET_SIZE, type PetKind, type Pose } from './roomPets';
 
 const FINE = { fill: 'none', strokeWidth: 1.4 } as const;
 const half = PERSON_ART_HALF;
@@ -114,16 +116,23 @@ const Paw = ({ x, y, c, turn = 0 }: { x: number; y: number; c: Coat; turn?: numb
   </g>
 );
 
-/** Curled up asleep: the back goes round on the right, and the head lies on the hind legs with the tail around it. */
-function Curled({ c }: { c: Coat }) {
-  const body = 'M-22 -60 C22 -76 68 -46 68 2 C68 46 30 70 -10 64 C-36 60 -52 46 -52 28 C-40 10 -36 -4 -52 -20 C-54 -40 -42 -54 -22 -60 Z';
-  const tail = 'M-6 56 C-48 74 -92 46 -78 -4';
+/** Round the outside of a curled-up one. */
+function CurledTail({ c }: { c: Coat }) {
+  const d = 'M-6 56 C-48 74 -92 46 -78 -4';
   const w = { cat: 13, folded: 20, long: 11, pricked: 12 }[c.ears];
   return (
     <>
-      <path d={tail} fill="none" strokeWidth={w + 5} />
-      <path d={tail} fill="none" stroke={c.coat} strokeWidth={w} />
+      <path d={d} fill="none" strokeWidth={w + 5} />
+      <path d={d} fill="none" stroke={c.coat} strokeWidth={w} />
       {c.ears === 'cat' ? <path d="M-34 54 l-3 13 M-54 46 l-9 10 M-69 30 l-12 5 M-74 12 l-13 0" stroke={c.dark} strokeWidth={4} /> : <path d="M-79 14 C-81 8 -80 2 -78 -4" fill="none" stroke={c.light} strokeWidth={w - 2} />}
+    </>
+  );
+}
+/** Curled up asleep: the back goes round on the right, and the head (drawn over it) lies on the hind legs. */
+function Curled({ c }: { c: Coat }) {
+  const body = 'M-22 -60 C22 -76 68 -46 68 2 C68 46 30 70 -10 64 C-36 60 -52 46 -52 28 C-40 10 -36 -4 -52 -20 C-54 -40 -42 -54 -22 -60 Z';
+  return (
+    <>
       <path d={body} fill={c.coat} />
       {c.ears === 'cat' ? (
         <path d="M-2 -60 C-5 -52 -4 -44 0 -38 M20 -59 C16 -52 16 -44 18 -36 M41 -46 C35 -40 32 -34 32 -26 M57 -24 C48 -21 42 -16 40 -8 M63 4 C54 4 46 8 42 14 M56 32 C50 30 42 30 36 34" fill="none" stroke={c.dark} strokeWidth={5.4} />
@@ -138,36 +147,55 @@ function Curled({ c }: { c: Coat }) {
       <path d="M8 -62 C38 -58 58 -34 59 -4" {...FINE} stroke={c.shine} strokeOpacity={0.6} strokeWidth={5} />
       <path d="M20 -40 l5 6 M32 -26 l3 8 M38 -8 l1 9 M16 -22 l5 7 M22 -4 l1 9 M4 -12 l5 7" {...FINE} stroke={c.shine} strokeOpacity={0.45} strokeWidth={2.2} />
       <path d={body} fill={SHADE} />
-      <g transform="translate(-38 6) rotate(172)">
-        <Head c={c} asleep />
-      </g>
     </>
   );
 }
 
 const Part = ({ children, className }: { children: ReactNode; className?: string }) => <Art half={half} className={className}>{children}</Art>;
 
-/** `pose` is null while walking. */
-export const PetArt = memo(function PetArt({ kind, pose, cheers }: { kind: PetKind; pose: Pose | null; cheers: number }) {
+/** A gloved hand going from its crown down its neck, again and again, in the colour of whoever is petting it. */
+const Stroking = ({ kind, sleeve }: { kind: PetKind; sleeve: string }) => (
+  <div className="petting-hand">
+    <Art half={half}>
+      <g transform={`scale(${1 / PET_SIZE[kind]}) rotate(-58)`}>
+        <path d="M2 22 C6 60 0 90 4 170" fill="none" strokeWidth={37} />
+        <path d="M2 22 C6 60 0 90 4 170" fill="none" stroke={sleeve} strokeWidth={33} />
+        <path d="M-12 46 C-4 50 6 50 16 45 M-12 74 C-2 70 8 71 18 76" {...FINE} strokeOpacity={0.5} />
+        <path d="M-17 21 H20" stroke={INK} strokeWidth={13} />
+        <path d="M-16 21 H19" stroke="#e8d7b0" strokeWidth={9} />
+        <Hand fill="#dcb67e" />
+      </g>
+    </Art>
+  </div>
+);
+
+/** `pose` is null while walking. `joys` goes up when the tail should go. `petted`: the sleeve of the hand that's petting it. */
+export const PetArt = memo(function PetArt({ kind, pose, joys, petted }: { kind: PetKind; pose: Pose | null; joys: number; petted: string | null }) {
   const c = COATS[kind];
   const tail = useRef<HTMLDivElement>(null);
-  const seen = useRef(cheers);
+  const seen = useRef(joys);
   useEffect(() => {
-    if (cheers === seen.current) return;
-    seen.current = cheers;
-    tail.current?.animate(Array.from({ length: 13 }, (_, i) => ({ transform: `rotate(${i % 12 === 0 ? 0 : i % 2 ? 24 : -24}deg)` })), { duration: 2600 });
-  }, [cheers]);
+    if (joys === seen.current) return;
+    seen.current = joys;
+    if (matchMedia(REDUCED).matches) return;
+    const far = pose === 'curl' ? 9 : 24; // curled up, there's no room for more
+    tail.current?.animate(Array.from({ length: 13 }, (_, i) => ({ transform: `rotate(${i % 12 === 0 ? 0 : i % 2 ? far : -far}deg)` })), { duration: 2600 });
+  }, [joys]);
+  const hand = petted && <Stroking kind={kind} sleeve={petted} />;
   if (pose === 'curl') {
     return (
-      <div className="walker-parts">
+      <div className={`walker-parts curled${petted ? ' petted' : ''}`}>
         <Part><Shadow rx={84} ry={80} x={6} y={10} /></Part>
+        <div className="tail" ref={tail}><Art half={half}><CurledTail c={c} /></Art></div>
         <Part className="breathes"><Curled c={c} /></Part>
+        <Part className="pet-head"><g transform="translate(-38 6) rotate(172)"><Head c={c} asleep={!petted} /></g></Part>
+        {hand}
       </div>
     );
   }
   const sits = pose === 'sit';
   return (
-    <div className={`walker-parts pet${sits ? ' begs' : ''}`}>
+    <div className={`walker-parts pet${sits ? ' begs' : ''}${petted ? ' petted' : ''}`}>
       <Part><Shadow rx={62} ry={sits ? 80 : 104} x={8} y={14} /></Part>
       {!pose && (
         <>
@@ -188,8 +216,9 @@ export const PetArt = memo(function PetArt({ kind, pose, cheers }: { kind: PetKi
         <g transform={sits ? 'translate(0 8) scale(1.05 0.72)' : undefined}><Trunk c={c} /></g>
       </Part>
       <Part className="pet-head">
-        <g transform={sits ? 'translate(0 -42) scale(1.14)' : 'translate(0 -78)'}><Head c={c} asleep={pose === 'lie'} /></g>
+        <g transform={sits ? 'translate(0 -42) scale(1.14)' : 'translate(0 -78)'}><Head c={c} asleep={pose === 'lie' && !petted} /></g>
       </Part>
+      {hand}
     </div>
   );
 });

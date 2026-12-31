@@ -70,7 +70,7 @@ const dots = (at: [number, number][], r: number, fill: string) => at.map(([x, y]
 // ------------------------------------------------------------------ arms and hands
 
 /** A right hand around 0,0, its fingers up the screen. */
-function Hand({ fill, x = 0, y = 0, turn = 0 }: { fill: string; x?: number; y?: number; turn?: number }) {
+export function Hand({ fill, x = 0, y = 0, turn = 0 }: { fill: string; x?: number; y?: number; turn?: number }) {
   const palm = 'M-14 3 C-17 -7 -9 -15 0 -14 C11 -14 16 -5 14 4 C12 13 3 16 -3 14 C-10 16 -13 9 -14 3 Z';
   return (
     <g transform={`translate(${x} ${y}) rotate(${turn})`}>

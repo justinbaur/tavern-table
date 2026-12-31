@@ -1,10 +1,12 @@
 // What floats over the guests: notes from the bard's lute, a sleeper's Zs, and a
-// bubble with a picture of what somebody's talking about. Always upright on the
+// bubble with a picture of what somebody's talking about; and hearts over an
+// animal being petted. Always upright on the
 // screen, whichever way they sit.
 
-import { memo, type ReactNode } from 'react';
+import { memo, useEffect, useState, type ReactNode } from 'react';
 import { Art, INK } from './roomArt';
 import type { Topic } from './roomCrowd';
+import { PETTING_MS } from './roomPets';
 
 const HALF = 60;
 const BRASS = '#ffdf9a';
@@ -54,6 +56,25 @@ const TOPIC_ART: Record<Topic, ReactNode> = {
     </>
   ),
 };
+
+/** Over an animal that's being petted. Gone again afterwards. */
+export const Hearts = memo(function Hearts({ x, y, size }: { x: number; y: number; size: number }) {
+  const [over, setOver] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(setOver, PETTING_MS, true);
+    return () => clearTimeout(t);
+  }, []);
+  if (over) return null;
+  return (
+    <div className="room-fx" style={{ transform: `translate(${x}px, ${y}px)` }}>
+      {[0, 1, 2].map((i) => (
+        <div key={i} className="heart" style={{ width: size, height: size, ['--to' as string]: `${[-95, 25, -40][i]}%`, animationDelay: `${i * 0.28}s` }}>
+          <Art half={HALF}><g transform="scale(1.7)">{TOPIC_ART.heart}</g></Art>
+        </div>
+      ))}
+    </div>
+  );
+});
 
 /** `size` is how wide one of them is, in the table's units. */
 export const Floating = memo(function Floating({ x, y, size, music, sleeps, says }: { x: number; y: number; size: number; music: boolean; sleeps: boolean; says: Topic | null }) {

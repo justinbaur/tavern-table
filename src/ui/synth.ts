@@ -143,6 +143,22 @@ export function murmur(rate: number, seconds: number, rnd: Rnd): Float32Array {
   return normalise(soften(out, rate, 1500), 0.8);
 }
 
+/** A cat that likes it: a rattle some 25 times a second, stronger breathing in than out. */
+export function purr(rate: number, seconds: number, rnd: Rnd): Float32Array {
+  const out = new Float32Array(Math.round(rate * seconds));
+  let [phase, low, lower] = [0, 0, 0];
+  for (let i = 0; i < out.length; i++) {
+    const t = i / rate;
+    const breath = Math.sin((TAU * t) / 1.1);
+    phase = (phase + (breath > 0 ? 26 : 23) / rate) % 1;
+    low += (rnd() * 2 - 1 - low) * 0.22;
+    lower += (low - lower) * 0.02; // taking the slowest part out again
+    const swell = Math.min(1, t / 0.15, (seconds - t) / 0.4);
+    out[i] = (low - lower) * Math.exp(-phase * 5) * (0.55 + 0.45 * breath) * swell;
+  }
+  return normalise(out, 0.8);
+}
+
 // ------------------------------------------------------------------ the fire
 
 /** A fire burning, as a loop: a low flutter, a little hiss, and wood that cracks. */

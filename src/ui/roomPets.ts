@@ -13,6 +13,9 @@ export const PET_SIZE: Record<PetKind, number> = { cat: 0.95, hound: 1.2, collie
 export const PET_SPEED: Record<PetKind, number> = { cat: 250, hound: 240, collie: 320, terrier: 380 };
 /** How far they stay from people while walking about, middle to middle. */
 export const PET_GAP = 270;
+/** How long petting one takes, and how long it then stays where it is, hoping for more. */
+export const PETTING_MS = 2000;
+const HOPES_MS = 8000;
 
 export type Pose = 'curl' | 'lie' | 'sit';
 export interface Spot {
@@ -92,17 +95,21 @@ export interface Pet extends Journey {
   resting: boolean;
   /** Goes up when there's something to be happy about. */
   cheers: number;
+  /** How often it has been petted, and where it was the last time. */
+  strokes: number;
+  strokedAt: Pt;
 }
 
 export class Pets {
   all: Pet[];
   private until = new Map<PetKind, number>();
+  private petted = new Map<PetKind, number>();
 
   constructor(now: number, private rnd: () => number) {
     this.all = (Object.keys(HOME) as PetKind[]).map((kind) => {
       const { x, y, turn } = SPOTS[HOME[kind]];
       this.until.set(kind, now + between(10, 70, rnd()) * 1000);
-      return { kind, start: now, spot: HOME[kind], resting: true, cheers: 0, ms: 0, stops: [], done: [], steps: [{ x, y, turn, at: 0 }, { x, y, turn, at: 1 }] };
+      return { kind, start: now, spot: HOME[kind], resting: true, cheers: 0, strokes: 0, strokedAt: [x, y], ms: 0, stops: [], done: [], steps: [{ x, y, turn, at: 0 }, { x, y, turn, at: 1 }] };
     });
   }
 
@@ -113,6 +120,17 @@ export class Pets {
   /** A commander, or a win: tails go. */
   cheer() {
     this.all = this.all.map((p) => ({ ...p, cheers: p.cheers + 1 }));
+  }
+
+  /** Somebody pets it. One on its way somewhere enjoys it and walks on. False while it's still being petted. */
+  stroke(kind: PetKind, now: number): boolean {
+    if (now < (this.petted.get(kind) ?? -Infinity) + PETTING_MS) return false;
+    this.petted.set(kind, now);
+    const p = this.all.find((x) => x.kind === kind)!;
+    const { x, y } = placeAt(p.steps, p.resting ? 1 : Math.min(1, (now - p.start) / p.ms));
+    if (p.resting) this.until.set(kind, Math.max(this.until.get(kind)!, now + HOPES_MS));
+    this.set(kind, { strokes: p.strokes + 1, strokedAt: [x, y] });
+    return true;
   }
 
   /** Moves them on to `now`, keeping clear of those walking. Says whether anything changed. */

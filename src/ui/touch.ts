@@ -192,7 +192,7 @@ export function useTouchCamera(ref: RefObject<HTMLDivElement | null>, limits: ()
       if (fingers.size === 0) {
         moved = false;
         claimed = null;
-        blank = !(e.target as Element).closest('button, input, .card, .pile, .board-die');
+        blank = !(e.target as Element).closest('button, input, .card, .pile, .board-die, .pet-touch');
       } else {
         e.stopPropagation();
         cancelPress();

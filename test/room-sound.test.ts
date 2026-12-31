@@ -3,7 +3,7 @@ import { Crowd } from '../src/ui/roomCrowd';
 import { chatter, hearing, humming, roomCues, type Cue, type Room } from '../src/ui/roomCues';
 import { ROOM, SEATS, TABLE } from '../src/ui/roomRoutes';
 import { BAR, CHORDS, SCALE, TUNE_BARS, tune } from '../src/ui/roomTune';
-import { cheer, crackling, groan, hertz, laugh, mumble, murmur, pluck } from '../src/ui/synth';
+import { cheer, crackling, groan, hertz, laugh, mumble, murmur, pluck, purr } from '../src/ui/synth';
 
 /** The same numbers every time. */
 const dice = (seed: number) => () => {
@@ -59,6 +59,17 @@ describe('what you hear in the tavern', () => {
       expect(c.at[0]).to.be.within(ROOM.x, ROOM.x + ROOM.w);
       expect(c.at[1]).to.be.within(ROOM.y, ROOM.y + ROOM.h);
     }
+  });
+
+  it('has a petted dog bark and the cat purr, where they are', () => {
+    const crowd = new Crowd(0, dice(3));
+    const was = roomOf(crowd);
+    crowd.pets.stroke('hound', 1000);
+    crowd.pets.stroke('cat', 1000);
+    const cues = roomCues(was, roomOf(crowd));
+    expect(cues.map((c) => (c.kind === 'woof' ? c.who : c.kind))).to.have.members(['purr', 'hound']);
+    for (const c of cues) expect(crowd.pets.all.map((p) => p.strokedAt)).to.deep.include(c.at);
+    expect(roomCues(roomOf(crowd), roomOf(crowd)), 'once').to.deep.equal([]);
   });
 
   it('has something to hear from everyone who keeps busy, and sleepers only snore', () => {
@@ -142,6 +153,7 @@ describe('the sounds themselves', () => {
     groan: groan(rate, 90, dice(3)),
     cheer: cheer(rate, dice(4)),
     murmur: murmur(rate, 8, dice(5)),
+    purr: purr(rate, 2, dice(7)),
     fire: crackling(rate, 6, dice(6)),
   };
 
