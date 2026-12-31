@@ -78,6 +78,19 @@ describe('parseText', () => {
     ]);
   });
 
+  it('starts the main deck at the blank line after the commander when there is no "// DECK"', () => {
+    const sections = (text: string) => parseText(text).lines.map((l) => l.section);
+    expect(sections('// COMMANDER\n1 Tymna the Weaver\n1 Thrasios, Triton Hero\n\n1 Sol Ring\n\n30 Island\n\n// SIDEBOARD\n1 Duress')).to.deep.equal([
+      'commander',
+      'commander',
+      'main',
+      'main',
+      'side',
+    ]);
+    // a gap before the commander isn't the end of it, and pasted text may have Windows line ends or stray spaces
+    expect(sections('// COMMANDER\r\n\r\n1 Krenko, Mob Boss\r\n  \r\n1 Sol Ring')).to.deep.equal(['commander', 'main']);
+  });
+
   it('handles *CMDR* markers, SB: prefixes and Arena "About" blocks', () => {
     const { lines } = parseText('About\nName My Deck\n\nDeck\n1 Krenko, Mob Boss *CMDR*\nSB: 1 Abrade\n1 Mountain');
     expect(lines.map((l) => [l.name, l.section])).to.deep.equal([

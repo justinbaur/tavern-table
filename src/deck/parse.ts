@@ -89,7 +89,11 @@ export function parseText(text: string): ParseResult {
   let section: DeckSection | 'ignore' = 'main';
   for (const raw of text.split(/\r?\n/)) {
     let line = raw.trim();
-    if (!line) continue;
+    if (!line) {
+      // some ManaBox exports leave out "// DECK": a gap after the commander starts the deck
+      if (section === 'commander' && lines.at(-1)?.section === 'commander') section = 'main';
+      continue;
+    }
     const header = sectionHeader(line);
     if (header) {
       section = header;
